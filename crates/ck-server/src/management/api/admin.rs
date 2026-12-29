@@ -183,6 +183,9 @@ pub(super) fn fail(state: &Management, e: &CommitError) -> AdminError {
         "unordered_kind" => "only list resources can be reordered",
         "invalid_config" => "the configuration is invalid",
         "sensitive_value" => SENSITIVE,
+        "invalid_value" if e.fault.message == ck_config::resources::REENTER_PASSWORD => {
+            ck_config::resources::REENTER_PASSWORD
+        }
         "invalid_value" => "the server cannot use the value at the pointer",
         "duplicate_key" => "another client key entry holds the value at the pointer",
         "passkey_exists" => PASSKEY_EXISTS,

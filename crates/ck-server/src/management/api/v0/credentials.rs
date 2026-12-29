@@ -9,6 +9,7 @@
 pub(super) mod batch;
 mod conditions;
 mod paging;
+pub(super) mod test;
 pub(in crate::management::api) mod types;
 
 use std::sync::{Arc, PoisonError};
@@ -25,7 +26,8 @@ use utoipa::IntoParams;
 use self::conditions::{CredentialId, DocumentHash, UploadCondition};
 use self::paging::{PageQuery, page, skip_models};
 use self::types::{
-    CooldownReset, Credential, CredentialModels, CredentialPatch, Credentials, ModelDefinitions, Uploaded,
+    CooldownReset, Credential, CredentialDetail, CredentialModel, CredentialModels, CredentialPatch, Credentials,
+    ModelDefinitions, Uploaded,
 };
 use super::{Errors, Link};
 use crate::http::body_limit;
@@ -79,8 +81,13 @@ fn held(state: &Management, id: &str) -> Result<Arc<Held>, AdminError> {
     found.ok_or_else(|| Refusal::missing().answer(state))
 }
 
+enum View {
+    Detail,
+    Summary,
+}
+
 /// The credential `id` as it is now, with its hash as `ETag`.
-fn answer(state: &Management, id: &str) -> Result<Response, AdminError> {
+fn answer(state: &Management, id: &str, view: View) -> Result<Response, AdminError> {
     let (all, digests) = state.rt.store().snapshot_with_source_digests();
     let found = all.iter().find(|c| c.id == id);
     let c = found.ok_or_else(|| Refusal::missing().answer(state))?;
@@ -88,13 +95,18 @@ fn answer(state: &Management, id: &str) -> Result<Response, AdminError> {
         state,
         c,
         auth_files::document_hash(state, c, digests.get(&c.revision)),
+        view,
     ))
 }
 
 /// `c`, whose document has `hash`, with that as `ETag`.
-fn shown(state: &Management, c: &Held, hash: Option<String>) -> Response {
+fn shown(state: &Management, c: &Held, hash: Option<String>, view: View) -> Response {
     let etag = hash.as_deref().map(etag);
-    let mut response = Json(auth_files::entry(state, c, hash)).into_response();
+    let entry = auth_files::entry(state, c, hash);
+    let mut response = match view {
+        View::Detail => Json(auth_files::detail(entry, c)).into_response(),
+        View::Summary => Json(entry).into_response(),
+    };
     if let Some(etag) = etag {
         response.headers_mut().insert(header::ETAG, etag);
     }
@@ -247,7 +259,7 @@ pub(crate) async fn upload(
     tag = "credentials",
     params(("id" = String, Path, description = "Its `id`, percent-encoded.")),
     responses(
-        (status = 200, description = "The credential.", body = Credential,
+        (status = 200, description = "The credential.", body = CredentialDetail,
             headers(
                 ("X-Request-Id" = String, description = "Id of this request, also in the access log."),
                 ("ETag" = String, description = "Its `document_hash`, quoted."),
@@ -262,13 +274,14 @@ pub(crate) async fn get(
     State(state): State<Arc<Management>>,
     CredentialId(id): CredentialId,
 ) -> Result<Response, AdminError> {
-    answer(&state, &id)
+    answer(&state, &id, View::Detail)
 }
 
 /// Edit a credential
 ///
 /// Writes fields into the credential document. An API key of the configuration takes
-/// `disabled` alone.
+/// `disabled` alone. Return `$secret` unchanged to keep a masked proxy or header value.
+/// A refused request setting has a JSON pointer to the field or member.
 #[utoipa::path(
     patch,
     path = "/admin/v0/credentials/{id}",
@@ -280,7 +293,7 @@ pub(crate) async fn get(
     ),
     request_body = CredentialPatch,
     responses(
-        (status = 200, description = "The credential after the edit.", body = Credential,
+        (status = 200, description = "The credential after the edit.", body = CredentialDetail,
             headers(
                 ("X-Request-Id" = String, description = "Id of this request, also in the access log."),
                 ("ETag" = String, description = "Its new `document_hash`, quoted."),
@@ -305,7 +318,7 @@ pub(crate) async fn patch(
 ) -> Result<Response, AdminError> {
     let edited = auth_files::patch(&state, id, expected, &body).await;
     let Committed { credential, hash } = edited.map_err(|refused| refused.answer(&state))?;
-    Ok(shown(&state, &credential, Some(hash)))
+    Ok(shown(&state, &credential, Some(hash), View::Detail))
 }
 
 /// Delete a credential
@@ -346,7 +359,7 @@ pub(crate) async fn delete(
 
 /// Models of a credential
 ///
-/// The models that a credential serves.
+/// List the models this credential would serve without exclusions. Excluded models count toward the page limit.
 #[utoipa::path(
     get,
     path = "/admin/v0/credentials/{id}/models",
@@ -368,9 +381,28 @@ pub(crate) async fn models(
     CredentialId(id): CredentialId,
     AdminQuery(query): AdminQuery<PageQuery>,
 ) -> Result<Json<CredentialModels>, AdminError> {
-    let mut models = auth_files::models_for(&state, &*held(&state, &id)?);
-    skip_models(&state, &mut models, query.marker.as_deref(), |model| &model.id)?;
-    let links = page(&state, &mut models, query.limit, |model| &model.id, &[])?;
+    let snapshot = state.rt.routing_snapshot();
+    let c = snapshot
+        .credentials
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| Refusal::missing().answer(&state))?;
+    let cfg = snapshot.view.config();
+    let mut entries = auth_files::model_listing(&state, cfg, c);
+    skip_models(&state, &mut entries, query.marker.as_deref(), |(m, _)| &m.id)?;
+    let links = page(&state, &mut entries, query.limit, |(m, _)| &m.id, &[])?;
+    let aliases = ck_provider::registry::dynamic::global_aliases(cfg);
+    let models = entries
+        .into_iter()
+        .map(|(m, excluded)| CredentialModel {
+            excluded,
+            testable: !excluded && crate::flow::account_test::test_model(&aliases, c, &m).is_some(),
+            id: m.id,
+            display_name: m.display_name,
+            kind: m.kind,
+            owned_by: m.owned_by,
+        })
+        .collect();
     Ok(Json(CredentialModels { models, links }))
 }
 
@@ -444,9 +476,9 @@ pub(crate) async fn refresh(
 ) -> Result<Response, AdminError> {
     held(&state, &id)?;
     match state.rt.refresh_credential(&id).await {
-        Ok((c, Some(stored))) => Ok(shown(&state, &c, Some(auth_files::hex(&stored)))),
+        Ok((c, Some(stored))) => Ok(shown(&state, &c, Some(auth_files::hex(&stored)), View::Summary)),
         // Nothing was stored, so the credential is what a read finds.
-        Ok((_, None)) => answer(&state, &id),
+        Ok((_, None)) => answer(&state, &id, View::Summary),
         Err(failed) => {
             let reason = String::from_utf8_lossy(&failed.body).into_owned();
             let reason = ck_config::sensitive::masked(reason);
@@ -490,7 +522,7 @@ pub(super) fn end_cooldowns(state: &Management, target: &Held) -> Vec<String> {
         return models;
     }
     // Go falls back to the models registered for the credential.
-    let registered = auth_files::models_for(state, target);
+    let registered = auth_files::models_for(state, &state.rt.config(), target);
     registered.into_iter().map(|m| m.id).collect()
 }
 

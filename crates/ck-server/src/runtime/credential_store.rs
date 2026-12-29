@@ -114,6 +114,7 @@ pub struct CredentialStore {
     /// Serializes snapshot submission; SQLite writes happen on one coalescing worker.
     cooldown_write: Mutex<Option<Writer>>,
     activity: Mutex<HashMap<String, CredentialActivity>>,
+    verification: Mutex<HashMap<String, String>>,
     /// Credential revisions whose file already holds Go's persisted form.
     persisted: Mutex<HashMap<String, u64>>,
     /// At most one normalization job and one latest revision per credential.
@@ -245,6 +246,7 @@ impl CredentialStore {
             backend,
             cooldown_write: Mutex::default(),
             activity: Mutex::default(),
+            verification: Mutex::default(),
             persisted: Mutex::default(),
             persisting: Mutex::default(),
             persistence_tasks: tokio_util::task::TaskTracker::new(),
@@ -410,6 +412,10 @@ impl CredentialStore {
     fn reconcile_selection(&self, creds: &[Arc<Credential>]) {
         let ids: Vec<&str> = creds.iter().map(|c| c.id.as_str()).collect();
         self.control.selector().reconcile(&ids);
+        self.verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|id, _| ids.contains(&id.as_str()));
     }
 
     /// The provider rules of the installed configuration.

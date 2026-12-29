@@ -304,7 +304,7 @@ fn escaped(s: &str, should_escape: fn(u8) -> bool) -> Option<String> {
 }
 
 /// Go `unescape(s, encodePath)` as bytes.
-fn unescape_bytes(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unescape_bytes(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(b.len());

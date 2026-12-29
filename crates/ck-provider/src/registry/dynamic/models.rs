@@ -65,10 +65,44 @@ pub fn account_models(
     now: i64,
     catalogs: &crate::copilot::Catalogs,
 ) -> Vec<Spec> {
+    register(cfg, aliases, c, now, catalogs, &excluded_for(cfg, c))
+}
+
+/// Each public name in registration order and whether exclusions remove it.
+/// Compare after aliasing and prefixing: an exclusion matches the source, not its copies.
+pub fn account_model_listing(
+    cfg: &Config,
+    aliases: &HashMap<String, Vec<OAuthAlias>>,
+    c: &Credential,
+    now: i64,
+    catalogs: &crate::copilot::Catalogs,
+) -> impl Iterator<Item = (Spec, bool)> {
+    let excluded = excluded_for(cfg, c);
+    let served = (!excluded.is_empty()).then(|| {
+        register(cfg, aliases, c, now, catalogs, &excluded)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    register(cfg, aliases, c, now, catalogs, &[])
+        .into_iter()
+        .map(move |model| {
+            let excluded = served.as_ref().is_some_and(|ids| !ids.contains(&model.id));
+            (model, excluded)
+        })
+}
+
+fn register(
+    cfg: &Config,
+    aliases: &HashMap<String, Vec<OAuthAlias>>,
+    c: &Credential,
+    now: i64,
+    catalogs: &crate::copilot::Catalogs,
+    excluded: &[String],
+) -> Vec<Spec> {
     if c.disabled {
         return Vec::new();
     }
-    let excluded = excluded_for(cfg, c);
     let configured = config_models(c);
     let api_key = is_api_key(c);
     let provider = c.provider.trim().go_lower();
@@ -121,7 +155,7 @@ pub fn account_models(
     if provider == "vertex" {
         set_vertex_methods(c, &mut models);
     }
-    let models = apply_excluded(models, &excluded);
+    let models = apply_excluded(models, excluded);
     let models = apply_aliases(&oauth_aliases_for(aliases, c), models);
     apply_prefix(models, credential_prefix(c), cfg.routing.force_model_prefix)
 }

@@ -81,7 +81,9 @@ pub(super) struct ConfigResource {
     created_rev: u64,
     /// Free text of the operator.
     description: String,
-    /// The settings of the resource. A secret reads as `$secret` unless it was asked for.
+    /// Secrets read as `$secret` unless requested. In `proxy-url` only the password is masked
+    /// unless the URL is invalid or contains a query or fragment. Keep the scheme, user name,
+    /// host and port unchanged to reuse a masked password.
     #[schema(value_type = serde_json::Value)]
     spec: Value,
     /// Of a `client-key`, what tells the key from another: an ellipsis and its last four
@@ -144,7 +146,7 @@ impl ConfigResource {
 
     pub(super) fn masked(resource: &Resource) -> Self {
         Self {
-            spec: resources::redacted(resource).spec,
+            spec: resources::spec_for_read(resource),
             ..Self::revealed(resource)
         }
     }

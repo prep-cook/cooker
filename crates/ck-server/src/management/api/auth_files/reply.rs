@@ -1,6 +1,6 @@
 //! Refusals and UTC timestamps.
 use crate::management::api::Management;
-use crate::management::api::admin::AdminError;
+use crate::management::api::admin::{AdminError, error_at};
 use std::sync::Arc;
 
 /// Why a credential operation did nothing. Plain data, as most of them end on a blocking
@@ -10,12 +10,23 @@ pub(in crate::management::api) struct Refusal {
     pub(in crate::management::api) status: u16,
     pub(in crate::management::api) code: &'static str,
     pub(in crate::management::api) detail: String,
+    pointer: Option<String>,
 }
 
 impl Refusal {
     pub(in crate::management::api) fn new(status: u16, code: &'static str, detail: impl Into<String>) -> Self {
         let detail = detail.into();
-        Self { status, code, detail }
+        Self {
+            status,
+            code,
+            detail,
+            pointer: None,
+        }
+    }
+
+    pub(super) fn at(mut self, pointer: impl Into<String>) -> Self {
+        self.pointer = Some(pointer.into());
+        self
     }
 
     /// The request body or the document it would make is not valid.
@@ -43,7 +54,15 @@ impl Refusal {
     }
 
     pub(in crate::management::api) fn answer(self, state: &Management) -> AdminError {
-        AdminError::new(state, self.status, self.code, &self.detail)
+        AdminError(Box::new(error_at(
+            state,
+            self.status,
+            self.code,
+            &self.detail,
+            None,
+            self.pointer.as_deref(),
+            &[],
+        )))
     }
 }
 

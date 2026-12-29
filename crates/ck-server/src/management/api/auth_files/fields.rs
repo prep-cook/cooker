@@ -7,6 +7,8 @@ use super::secrets::{SENSITIVE_NOTE, UNUSABLE_PROXY, note_holds_secret, unusable
 use super::values::{go_bool, int_value};
 use crate::management::api::Management;
 use crate::runtime::credential_store::PatchError;
+use axum::http::{HeaderName, HeaderValue};
+use ck_config::resources::{SECRET, resolve_proxy_password};
 use ck_provider::credential::{Credential, Source, canonical_metadata_key};
 use ck_provider::credentials;
 use ck_provider::gostr::GoStr;
@@ -20,12 +22,16 @@ use std::sync::{Arc, PoisonError};
 fn sync_patched_attributes(c: &mut Credential, roots: &[String]) {
     let touched = |r: &str| roots.iter().any(|x| x == r);
     let text = |c: &Credential, key: &str| c.metadata.get(key).and_then(Value::as_str).map(|s| s.trim().to_owned());
-    let flag = go_bool;
     for key in ["prefix", "proxy_url"] {
-        if touched(key)
-            && let Some(v) = text(c, key)
-        {
-            c.attributes.insert(key.into(), v);
+        if touched(key) {
+            match text(c, key) {
+                Some(v) => {
+                    c.attributes.insert(key.into(), v);
+                }
+                None => {
+                    c.attributes.remove(key);
+                }
+            }
         }
     }
     if touched("excluded_models") {
@@ -41,17 +47,7 @@ fn sync_patched_attributes(c: &mut Credential, roots: &[String]) {
         }
     }
     if touched("headers") {
-        c.attributes.retain(|k, _| !k.starts_with("header:"));
-        if let Some(Value::Object(headers)) = c.metadata.get("headers") {
-            let pairs: Vec<(String, String)> = headers
-                .iter()
-                .filter_map(|(k, v)| {
-                    let (k, v) = (k.trim(), v.as_str()?.trim());
-                    (!k.is_empty() && !v.is_empty()).then(|| (format!("header:{k}"), v.to_owned()))
-                })
-                .collect();
-            c.attributes.extend(pairs);
-        }
+        sync_headers(c);
     }
     if touched("priority") {
         match c.metadata.get("priority").and_then(int_value) {
@@ -88,7 +84,7 @@ fn sync_patched_attributes(c: &mut Credential, roots: &[String]) {
         }
     }
     if touched("websockets") {
-        match flag(c.metadata.get("websockets")) {
+        match go_bool(c.metadata.get("websockets")) {
             Some(w) => {
                 c.attributes.insert("websockets".into(), w.to_string());
             }
@@ -98,9 +94,19 @@ fn sync_patched_attributes(c: &mut Credential, roots: &[String]) {
         }
     }
     if touched("disabled")
-        && let Some(d) = flag(c.metadata.get("disabled"))
+        && let Some(d) = go_bool(c.metadata.get("disabled"))
     {
         c.disabled = d;
+    }
+}
+
+fn sync_headers(c: &mut Credential) {
+    c.attributes.retain(|k, _| !k.starts_with("header:"));
+    if let Some(Value::Object(headers)) = c.metadata.get("headers") {
+        c.attributes.extend(headers.iter().filter_map(|(k, v)| {
+            let (k, v) = (k.trim(), v.as_str()?.trim());
+            (!k.is_empty() && !v.is_empty()).then(|| (format!("header:{k}"), v.to_owned()))
+        }));
     }
 }
 
@@ -276,14 +282,38 @@ impl Edit {
         if path.is_empty() {
             return refuse("field name is required");
         }
-        if root(path) == "excluded_models" {
-            if path != "excluded_models" {
-                return refuse("excluded_models does not support nested fields");
+        match root(path) {
+            "excluded_models" => validate_rules(path, value)?,
+            "prefix" => {
+                let valid = value
+                    .as_str()
+                    .is_some_and(|s| !s.chars().any(char::is_control) && !s.trim().trim_matches('/').contains('/'));
+                if path != "prefix" || !(value.is_null() || valid) {
+                    return Err(Refusal::invalid("prefix must be a single model prefix or null").at("/prefix"));
+                }
             }
-            let strings = value.as_array().is_some_and(|l| l.iter().all(Value::is_string));
-            if !value.is_null() && !strings {
-                return refuse("excluded_models must be a string array or null");
+            "proxy_url" if path != "proxy_url" => {
+                return Err(Refusal::new(400, "invalid_value", UNUSABLE_PROXY).at("/proxy_url"));
             }
+            "proxy_url" if value == SECRET => {
+                let stored = self.meta.get(path).and_then(Value::as_str);
+                if stored.is_none_or(|url| url.trim().is_empty() || url == SECRET) {
+                    return Err(Refusal::invalid("no stored proxy to keep").at("/proxy_url"));
+                }
+                return Ok(());
+            }
+            "proxy_url" => {
+                let stored = self.meta.get(path).and_then(Value::as_str);
+                if let Some(text) = value.as_str()
+                    && let Some(proxy) = resolve_proxy_password(text, stored)
+                        .map_err(|detail| Refusal::invalid(detail).at("/proxy_url"))?
+                {
+                    self.meta.insert(path.clone(), proxy.into());
+                    return Ok(());
+                }
+            }
+            "headers" => return merge_headers(&mut self.meta, path, value),
+            _ => {}
         }
         let flag = value.is_null() || value.is_boolean();
         if root(path) == "use_siwc" && !(path == "use_siwc" && flag) {
@@ -300,11 +330,6 @@ impl Edit {
             }
         } else if root(path) == "weight" {
             return refuse("weight does not support nested fields");
-        } else if path == "headers" {
-            if merge_headers(&mut self.meta, value) {
-                // Go stores anything but a string map as decoded.
-                self.literals.push((vec!["headers".to_owned()], raw.clone()));
-            }
         } else {
             let parts: Vec<&str> = path.split('.').map(str::trim).collect();
             if parts.iter().any(|p| p.is_empty()) {
@@ -379,7 +404,9 @@ fn unsaveable(changed: bool, meta: &Map<String, Value>, stored: &Map<String, Val
         value != stored.get(field) && value.is_some_and(bad)
     };
     let note = added("note", note_holds_secret).then(|| Refusal::new(400, "sensitive_value", SENSITIVE_NOTE));
-    note.or_else(|| added("proxy_url", unusable_proxy).then(|| Refusal::new(400, "invalid_value", UNUSABLE_PROXY)))
+    note.or_else(|| {
+        added("proxy_url", unusable_proxy).then(|| Refusal::new(400, "invalid_value", UNUSABLE_PROXY).at("/proxy_url"))
+    })
 }
 
 fn set_path(meta: &mut Map<String, Value>, parts: &[&str], value: Value) {
@@ -395,44 +422,76 @@ fn set_path(meta: &mut Map<String, Value>, parts: &[&str], value: Value) {
     current.insert((*last).to_owned(), value);
 }
 
-/// Go `applyAuthFileHeadersPatch`: string maps merge (empty values delete); anything
-/// else replaces `headers` verbatim, and the result is `true`.
-fn merge_headers(meta: &mut Map<String, Value>, value: &Value) -> bool {
-    let Some(patch) = value.as_object().filter(|m| m.values().all(Value::is_string)) else {
-        meta.insert("headers".into(), value.clone());
-        return true;
+fn validate_rules(path: &str, value: &Value) -> Result<(), Refusal> {
+    if path != "excluded_models" {
+        return Err(Refusal::invalid("excluded_models does not support nested fields").at("/excluded_models"));
+    }
+    if value.is_null() {
+        return Ok(());
+    }
+    let invalid = || Refusal::invalid("excluded_models must be a string array or null");
+    let items = value.as_array().ok_or_else(|| invalid().at("/excluded_models"))?;
+    if let Some(index) = items.iter().position(|item| !item.is_string()) {
+        return Err(invalid().at(format!("/excluded_models/{index}")));
+    }
+    Ok(())
+}
+
+/// A mask can keep only a header of the same name. Never store it as a new value.
+fn set_header(next: &mut Map<String, Value>, name: &str, value: &Value) -> Result<(), Refusal> {
+    let invalid = || {
+        let escaped = name.replace('~', "~0").replace('/', "~1");
+        Refusal::invalid("invalid request header name or value").at(format!("/headers/{escaped}"))
     };
-    let mut next: BTreeMap<String, String> = BTreeMap::new();
+    let text = value.as_str().ok_or_else(invalid)?;
+    if HeaderName::from_bytes(name.as_bytes()).is_err() || HeaderValue::from_bytes(text.as_bytes()).is_err() {
+        return Err(invalid());
+    }
+    match text.trim() {
+        SECRET if next.get(name).is_none_or(|v| v == SECRET) => return Err(invalid()),
+        SECRET => (),
+        "" => {
+            next.remove(name);
+        }
+        v => {
+            next.insert(name.into(), v.into());
+        }
+    }
+    Ok(())
+}
+
+fn merge_headers(meta: &mut Map<String, Value>, path: &str, value: &Value) -> Result<(), Refusal> {
+    if path == "headers" && value.is_null() {
+        meta.insert("headers".into(), Value::Null);
+        return Ok(());
+    }
+    let mut next = Map::new();
     if let Some(Value::Object(existing)) = meta.get("headers") {
         for (k, v) in existing {
             if let (k, Some(v)) = (k.trim(), v.as_str().map(str::trim))
                 && !k.is_empty()
                 && !v.is_empty()
             {
-                next.insert(k.to_owned(), v.to_owned());
+                next.insert(k.to_owned(), v.into());
             }
         }
     }
-    for (k, v) in patch {
-        let (k, v) = (k.trim(), v.as_str().unwrap_or_default().trim());
-        if k.is_empty() {
-            continue;
-        }
-        if v.is_empty() {
-            next.remove(k);
-        } else {
-            next.insert(k.to_owned(), v.to_owned());
+    if let Some(name) = path.strip_prefix("headers.") {
+        set_header(&mut next, name, value)?;
+    } else {
+        let patch = value
+            .as_object()
+            .ok_or_else(|| Refusal::invalid("headers must be an object or null").at("/headers"))?;
+        for (name, value) in patch {
+            set_header(&mut next, name, value)?;
         }
     }
     if next.is_empty() {
         meta.remove("headers");
     } else {
-        meta.insert(
-            "headers".into(),
-            Value::Object(next.into_iter().map(|(k, v)| (k, v.into())).collect()),
-        );
+        meta.insert("headers".into(), Value::Object(next));
     }
-    false
+    Ok(())
 }
 
 #[cfg(test)]

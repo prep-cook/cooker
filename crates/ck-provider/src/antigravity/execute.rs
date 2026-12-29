@@ -34,14 +34,33 @@ impl AntigravityExecutor {
             return self.compact(credential, req, cfg).await;
         }
         let model = parse_suffix(&req.model).model_name;
-        self.check_cooldown(credential, cfg, &model)?;
-        if req.stream {
+        let testing = credential.attributes.contains_key("account_test");
+        let waiting = if testing {
+            cooldown_key(credential, &model).and_then(|key| {
+                let waits = self.cooldowns.lock().unwrap_or_else(PoisonError::into_inner);
+                waits.get(&key).copied().map(|until| (key, until))
+            })
+        } else {
+            self.check_cooldown(credential, cfg, &model)?;
+            None
+        };
+        let result = if req.stream {
             self.stream(credential, req, cfg, &model).await
         } else if ag::merges_stream(&model) {
             self.merged(credential, req, cfg, &model).await
         } else {
             self.generate(credential, req, cfg, &model).await
+        };
+        // Only the wait that preceded this test is answered by its success.
+        if result.is_ok()
+            && let Some((key, until)) = waiting
+        {
+            let mut waits = self.cooldowns.lock().unwrap_or_else(PoisonError::into_inner);
+            if waits.get(&key) == Some(&until) {
+                waits.remove(&key);
+            }
         }
+        result
     }
 
     /// The request side shared by every generate attempt: signature cleanup of the

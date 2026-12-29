@@ -81,7 +81,7 @@ pub(super) enum Tried {
 pub(super) enum Ran {
     Repair(Lease),
     Committed(Response),
-    Judged(Option<u32>),
+    Judged(Option<u32>, u16),
     Unavailable,
     Failed(ExecError, Lease, Option<CountRejection>),
     Stop(ExecError, Lease),
@@ -435,7 +435,7 @@ impl Run<'_> {
             let (error, rejection) = match self.attempt_model(lease, ask, &mut refreshed, sent).await {
                 Ran::Repair(_) => return Tried::Stop(defective().into()),
                 Ran::Committed(response) => return Tried::Done(response),
-                Ran::Judged(grade) => return Tried::Judged(grade),
+                Ran::Judged(grade, _) => return Tried::Judged(grade),
                 Ran::Unavailable => {
                     return last
                         .map(Tried::Next)
@@ -485,7 +485,7 @@ impl Run<'_> {
 
     /// The attempts at one model: a second one without the native reference its upstream did not
     /// confirm, and one more with a refreshed credential.
-    async fn attempt_model(
+    pub(super) async fn attempt_model(
         &mut self,
         mut lease: Lease,
         mut ask: Ask<'_>,
@@ -513,7 +513,7 @@ impl Run<'_> {
 
     /// Ends the lease of an attempt that stopped the request. One that its own client or shutdown
     /// ended has no result: its lease drops as `Cancelled`.
-    fn release_stopped(&self, stopped: Lease, error: &ExecError) {
+    pub(super) fn release_stopped(&self, stopped: Lease, error: &ExecError) {
         if stopped.started && !owner_stopped(error) {
             let classified = candidate::classify(error, &stopped.candidate.credential, &self.rules);
             stopped.complete(Selected::Neutral(classified));
@@ -521,7 +521,7 @@ impl Run<'_> {
     }
 
     /// What a failed attempt means for its credential, and whether it stops the request.
-    fn verdict(&self, lease: &Lease, upstream: &str, error: &ExecError) -> (Selected, bool) {
+    pub(super) fn verdict(&self, lease: &Lease, upstream: &str, error: &ExecError) -> (Selected, bool) {
         let credential = &lease.candidate.credential;
         let action = self.rules.error_action(credential, error);
         // A missing operation endpoint is not evidence that the credential should cool.

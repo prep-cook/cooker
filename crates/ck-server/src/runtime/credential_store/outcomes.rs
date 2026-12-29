@@ -19,6 +19,35 @@ const SIGN_IN_NEEDED: &str = "unauthorized (refresh token invalid)";
 const ON_HOLD: &str = "unauthorized (account on hold)";
 
 impl CredentialStore {
+    pub(crate) fn verification_url(&self, id: &str) -> Option<String> {
+        self.verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    pub(super) fn clear_verification(&self, id: &str) {
+        self.verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+
+    pub(crate) fn note_verification(&self, c: &Credential, url: String) {
+        let inner = self.read();
+        if inner
+            .creds
+            .iter()
+            .any(|live| live.id == c.id && live.revision == c.revision)
+        {
+            self.verification
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(c.id.clone(), url);
+        }
+    }
+
     /// The dispatch fence: the selected revision still exists and is not disabled or
     /// rejected (including an unreconciled OAuth grant). Mark the dispatch before any
     /// network I/O, without holding the store lock over an await.
@@ -162,6 +191,9 @@ impl CredentialStore {
         let upstream = self.control.selector().upstream();
         let before = persist.then(|| upstream.records(&credential.id, &credential.provider, now, wall));
         select();
+        if matches!(outcome, Outcome::Success) && ck_provider::antigravity::handles(&credential.provider) {
+            self.clear_verification(&credential.id);
+        }
         let failed = matches!(outcome, Outcome::Failure(_) | Outcome::Neutral(_))
             && self.error_events.get().is_some_and(|queue| queue.wants_errors());
         let failed = failed.then(|| upstream.records(&credential.id, &credential.provider, now, wall));

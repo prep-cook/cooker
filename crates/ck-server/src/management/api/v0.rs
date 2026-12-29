@@ -40,7 +40,7 @@ mod usage_costs;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.17";
+pub const API_VERSION: &str = "0.18";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -216,6 +216,7 @@ fn operations(
     let shared = ComponentsBuilder::new()
         .schema_from::<ErrorObject>()
         .schema_from::<session::SignIn>()
+        .schema_from::<credentials::test::CredentialTest>()
         .response_from::<Errors>()
         .security_scheme(MANAGEMENT_KEY, SecurityScheme::Http(key))
         .security_scheme(SESSION_COOKIE, SecurityScheme::ApiKey(ApiKey::Cookie(cookie)))
@@ -253,6 +254,7 @@ fn operations(
         .routes(routes!(credentials::list, credentials::upload).map(&guard))
         .routes(routes!(credentials::batch::batch).map(&guard))
         .routes(routes!(credentials::get, credentials::patch, credentials::delete).map(&guard))
+        .routes(routes!(credentials::test::test_credential).map(&guard))
         .routes(routes!(credentials::models).map(&guard))
         .routes(routes!(credentials::download).map(&guard))
         .routes(routes!(credentials::refresh).map(&guard))
@@ -430,6 +432,7 @@ pub(crate) fn document() -> String {
     complete_operations(&mut api);
     describe_nullable_fields(&mut api, "ModelPriceRow");
     describe_nullable_fields(&mut api, "KeyCounts");
+    describe_nullable_fields(&mut api, "CredentialTestResult");
     describe_version(&mut api);
     serde_json::to_string_pretty(&api).expect("a document of strings and maps") + "\n"
 }

@@ -104,6 +104,10 @@ Edit these credential metadata fields through the account's dashboard panel or i
 
 `proxy_url` sends that account's requests through its own proxy (`http://`, `https://`, `socks5://`, or `socks5h://`); `"direct"` skips every proxy. Without it, the account uses the configured `requests.proxy-url`. When neither is set, most providers follow the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables, while Claude accounts connect directly. For a provider API-key resource, the corresponding field is `proxy-url` on the key's entry.
 
+Percent-encode reserved characters in the user name and password separately. For example, write `@` as `%40`, `:` as `%3A`, `/` as `%2F`, `#` as `%23` and `%` as `%25`. Encode non-ASCII characters as UTF-8 bytes, such as `%C3%A9` for `é`. If the proxy refuses the connection, check the address and credentials. The request does not fall back to a direct connection.
+
+The [credential detail](API.md#credentials) shows the example above as `socks5://user:$secret@proxy.example.com:1080` and masks all custom header values. Leave `$secret` unchanged to keep a stored value. Enter the proxy password again if you change the scheme, user name, host or port. You do not need to download tokens to edit these settings.
+
 Claude's default `auto` shaping mode can rewrite system prompts for clients other than Claude Code. Turn it off with credential metadata `"cloak_mode": "never"`, or with the OAuth-scoped setting `upstream.claude.disable-claude-cloak-mode: true`. The rewrite does not make using a Claude subscription in another tool permitted; use an API key or supported cloud provider there.
 
 ## Codex over WebSocket

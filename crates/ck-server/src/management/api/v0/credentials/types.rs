@@ -11,6 +11,25 @@ use utoipa::{PartialSchema, ToSchema};
 
 use super::Link;
 
+/// A single credential with its own request settings, including inherited key group settings.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CredentialDetail {
+    /// The same fields as in the listing.
+    #[serde(flatten)]
+    pub(crate) credential: Credential,
+    /// Model patterns excluded by this credential, without provider defaults.
+    pub(crate) excluded_models: Vec<String>,
+    /// Custom request header names. Every value is `$secret`.
+    pub(crate) headers: BTreeMap<String, String>,
+    /// Model prefix, or null when unset.
+    #[schema(required = true)]
+    pub(crate) prefix: Option<String>,
+    /// Proxy setting, or null when unset. Only the password reads as `$secret`. An invalid URL or one
+    /// with a query or fragment reads as `$secret` in full.
+    #[schema(required = true)]
+    pub(crate) proxy_url: Option<String>,
+}
+
 /// One credential as the server holds it. It holds no secret; `GET
 /// /admin/v0/credentials/{id}/download` returns the stored document.
 #[derive(Serialize, ToSchema)]
@@ -116,6 +135,9 @@ pub(crate) struct Credential {
     pub(crate) status: &'static str,
     /// Why the status is what it is; may be empty.
     pub(crate) status_message: &'static str,
+    /// Where to verify the account, when the upstream requires it.
+    #[schema(required = true)]
+    pub(crate) verification_url: Option<String>,
     /// Successful requests since the server started.
     pub(crate) success: u64,
     /// Whether the document declares a quota request of its own.
@@ -225,11 +247,15 @@ pub(crate) struct Credentials {
     pub(crate) observed_at: String,
 }
 
-/// A model that a credential serves.
+/// A model available to a credential before exclusions.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct CredentialModel {
     /// Name of the model in requests.
     pub(crate) id: String,
+    /// The credential or its provider configuration excludes this model.
+    pub(crate) excluded: bool,
+    /// The credential test accepts this name for a text request. Always false for excluded models.
+    pub(crate) testable: bool,
     /// Display name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) display_name: String,
@@ -241,7 +267,7 @@ pub(crate) struct CredentialModel {
     pub(crate) owned_by: String,
 }
 
-/// A page of the models that a credential serves.
+/// A page of the credential's models, including excluded models.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct CredentialModels {
     /// The models, in the order they are registered.
@@ -321,7 +347,7 @@ pub(crate) struct BatchResult {
 /// What a cooldown reset covered.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct CooldownReset {
-    /// The models whose cooldown ended, or every model of the credential when none was cooling
+    /// The models whose cooldown ended, or every model the credential serves when none was cooling
     /// down.
     pub(crate) models: Vec<String>,
 }
@@ -357,12 +383,13 @@ impl PartialSchema for CredentialPatch {
             .property("excluded_models", rules)
             .property(
                 "headers",
-                field(Type::Object, "Request headers to merge; an empty value removes one."),
+                field(Type::Object, "Merge request headers. `$secret` keeps a value, an empty string removes it and null clears the map.")
+                .additional_properties(Some(ObjectBuilder::new().schema_type(Type::String))),
             )
             .property("note", field(Type::String, "The operator's note."))
-            .property("prefix", field(Type::String, "Model prefix."))
+            .property("prefix", field(Type::String, "One model prefix without an internal slash, or null to clear it."))
             .property("priority", field(Type::Integer, "Priority."))
-            .property("proxy_url", field(Type::String, "Proxy for the credential's requests."))
+            .property("proxy_url", field(Type::String, "Proxy URL, direct or none. A `$secret` password keeps the stored password only for the same scheme, user name, host and port. `$secret` alone keeps the whole setting. Null clears it."))
             .property(
                 "request_retry",
                 field(Type::Integer, "Further attempts; null or a negative number removes it."),

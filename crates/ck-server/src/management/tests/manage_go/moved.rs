@@ -51,6 +51,16 @@ fn without_name(body: &str, name: &str) -> String {
     body.replacen(&format!("{member},"), "", 1).replacen(&member, "", 1)
 }
 
+/// The recorded account serves every listed model and accepts text tests on all of them.
+fn recorded_models(answer: &Value) -> Value {
+    let mut models = answer["models"].clone();
+    for model in models.as_array_mut().unwrap() {
+        model["excluded"] = false.into();
+        model["testable"] = true.into();
+    }
+    models
+}
+
 /// Go's catalog names in the spelling of the new API.
 fn snake_case(models: &Value) -> Value {
     let renamed = |key: &str| {
@@ -164,7 +174,7 @@ pub(super) async fn send(
             let got = server.call("GET", &tail, &[], String::new()).await;
             let mut models = got.json()["models"].take();
             super::creds::drop_later_models(&mut models);
-            assert_eq!((got.status, &models), (go, &want["models"]), "{at}");
+            assert_eq!((got.status, models), (go, recorded_models(want)), "{at}");
         }
         ("POST", "/credentials/refresh") => {
             let id = named().unwrap_or_default();
@@ -257,6 +267,7 @@ async fn list(server: &Server<'_>, path: &str, step: &Value, at: &str, show: imp
     }
     for row in got["credentials"].as_array_mut().unwrap() {
         let row = row.as_object_mut().unwrap();
+        assert_eq!(row.shift_remove("verification_url"), Some(Value::Null), "{at}");
         assert!(row.shift_remove("document_hash").is_some(), "{at}: {row:?} has no hash");
         // Go marks a credential with a `quota_probe` on its v0 route only, which is not recorded.
         let probed = row.shift_remove("supports_quota").is_some();

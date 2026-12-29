@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value as Json};
 
+use super::proxy::{REENTER_PASSWORD, masked_password, masked_proxy, resolve_proxy_password};
 use super::{Fault, Kind, Resource, SECRET, bounded, document, strip_provider_read_annotations, valid_id};
 
 fn secret_field(name: &str) -> bool {
@@ -78,12 +79,30 @@ pub fn masked_key(key: &str) -> String {
     std::iter::once('\u{2026}').chain(key.chars().skip(tail)).collect()
 }
 
-fn mask_provider(value: &mut Json) {
+/// Only settings with a proxy field get the partial mask. A header named `proxy-url`
+/// or the same name in a payload rule is not a proxy setting.
+fn mask_entry(value: &mut Json, provider: bool, show_proxy: bool) {
+    let proxy = value
+        .get("proxy-url")
+        .and_then(Json::as_str)
+        .filter(|_| show_proxy)
+        .map(masked_proxy);
+    if provider {
+        mask_annotated_entry(value);
+    } else {
+        mask(value, "", false);
+    }
+    if let Some(proxy) = proxy {
+        value["proxy-url"] = proxy.into();
+    }
+}
+
+fn mask_provider(value: &mut Json, show_proxy: bool) {
     let mut keys = value.as_object_mut().and_then(|map| map.remove("keys"));
-    mask_annotated_entry(value);
+    mask_entry(value, true, show_proxy);
     if let Some(keys) = &mut keys {
         if let Some(entries) = keys.as_array_mut() {
-            entries.iter_mut().for_each(mask_annotated_entry);
+            entries.iter_mut().for_each(|entry| mask_entry(entry, true, show_proxy));
         } else {
             mask(keys, "keys", false);
         }
@@ -93,15 +112,25 @@ fn mask_provider(value: &mut Json) {
     }
 }
 
-/// Every ordinary read and history representation uses the same secret policy.
+/// History, exports and debug output hide the entire authenticated proxy URL.
 pub fn redacted(r: &Resource) -> Resource {
     let mut r = r.clone();
     if r.kind == Kind::Provider {
-        mask_provider(&mut r.spec);
+        mask_provider(&mut r.spec, false);
     } else {
         mask(&mut r.spec, "", false);
     }
     r
+}
+
+pub fn spec_for_read(r: &Resource) -> Json {
+    let mut spec = r.spec.clone();
+    if r.kind == Kind::Provider {
+        mask_provider(&mut spec, true);
+    } else {
+        mask_entry(&mut spec, false, r.kind == Kind::Setting && r.id == "requests");
+    }
+    spec
 }
 
 pub fn document_for_read(resources: &[Resource]) -> Json {
@@ -115,7 +144,14 @@ pub fn redact_document(doc: &mut Json) {
     let mut providers = doc.as_object_mut().and_then(|map| map.remove("api-keys"));
     let annotated =
         ["/access/api-keys", "/model-routers"].map(|path| (path, doc.pointer_mut(path).map(std::mem::take)));
+    let proxy = doc
+        .pointer("/requests/proxy-url")
+        .and_then(Json::as_str)
+        .map(masked_proxy);
     mask(doc, "", false);
+    if let Some(proxy) = proxy {
+        doc["requests"]["proxy-url"] = proxy.into();
+    }
     for (path, value) in annotated {
         if let Some(mut value) = value {
             if let Some(entries) = value.as_array_mut() {
@@ -129,7 +165,7 @@ pub fn redact_document(doc: &mut Json) {
     if let Some(providers) = &mut providers {
         if let Some(families) = providers.as_object_mut() {
             for entries in families.values_mut().filter_map(Json::as_array_mut) {
-                entries.iter_mut().for_each(mask_provider);
+                entries.iter_mut().for_each(|entry| mask_provider(entry, true));
             }
         } else {
             mask(providers, "key", false);
@@ -216,13 +252,71 @@ fn contains_secret(value: &Json) -> bool {
     }
 }
 
+fn missing_secret(at: String) -> Fault {
+    let mut fault = Fault::new(
+        None,
+        format!("{at}: masked value has no unambiguous stored identity; send the value"),
+    );
+    fault.pointer = Some(at);
+    fault
+}
+
+fn missing_password(at: &str) -> Fault {
+    let mut fault = Fault::new(None, REENTER_PASSWORD);
+    fault.pointer = Some(format!("{at}/proxy-url"));
+    fault.code = Some(super::INVALID_VALUE);
+    fault
+}
+
+/// Check the proxy before comparing destinations. An unchanged password mask is
+/// then an ordinary placeholder, subject to all the existing resend checks.
+fn resolve_proxy(value: &mut Json, stored: Option<&Json>, at: &str) -> Result<(), Fault> {
+    let Some(Json::String(proxy)) = value.get_mut("proxy-url") else {
+        return Ok(());
+    };
+    let old = stored.and_then(|s| s.get("proxy-url")).and_then(Json::as_str);
+    if let Some(resolved) = resolve_proxy_password(proxy, old).map_err(|_| missing_password(at))? {
+        *proxy = if Some(resolved.as_str()) == old {
+            SECRET.into()
+        } else {
+            resolved
+        };
+    }
+    Ok(())
+}
+
+fn matching_entries<'a>(child: &Json, old: Option<&'a Vec<Json>>) -> Vec<(usize, &'a Json)> {
+    let id = child.get("@id").and_then(Json::as_str);
+    let mut public = child.clone();
+    mask(&mut public, "", false);
+    old.into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            if let Some(id) = id {
+                return candidate.get("@id").and_then(Json::as_str) == Some(id);
+            }
+            let mut candidate = Json::clone(candidate);
+            if let Some(m) = candidate.as_object_mut() {
+                m.remove("@id");
+            }
+            mask(&mut candidate, "", false);
+            candidate == public
+        })
+        .collect()
+}
+
 fn resolve(
     value: &mut Json,
     stored: Option<&Json>,
     at: &str,
+    proxy: bool,
     changed_destination: bool,
     resend: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
+    if proxy {
+        resolve_proxy(value, stored, at)?;
+    }
     let changed_destination =
         changed_destination || value.as_object().is_some_and(|map| destination_changed(map, stored));
     if changed_destination && contains_secret(value) {
@@ -233,7 +327,7 @@ fn resolve(
         *value = stored
             .filter(|v| v.as_str() != Some(SECRET))
             .cloned()
-            .ok_or_else(|| at.to_owned())?;
+            .ok_or_else(|| missing_secret(at.to_owned()))?;
         return Ok(());
     }
     match value {
@@ -243,6 +337,7 @@ fn resolve(
                     child,
                     stored.and_then(|s| s.get(key)),
                     &format!("{at}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    proxy && at.is_empty() && key == "keys",
                     changed_destination,
                     resend,
                 )?;
@@ -252,34 +347,26 @@ fn resolve(
             let old = stored.and_then(Json::as_array);
             let mut used = HashSet::new();
             for (i, child) in items.iter_mut().enumerate() {
-                let matched = if contains_secret(child) {
-                    let id = child.get("@id").and_then(Json::as_str);
-                    let mut public = child.clone();
-                    mask(&mut public, "", false);
-                    let candidates: Vec<_> = old
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .filter(|(_, candidate)| {
-                            if let Some(id) = id {
-                                return candidate.get("@id").and_then(Json::as_str) == Some(id);
-                            }
-                            let mut candidate = Json::clone(candidate);
-                            if let Some(m) = candidate.as_object_mut() {
-                                m.remove("@id");
-                            }
-                            mask(&mut candidate, "", false);
-                            candidate == public
-                        })
-                        .collect();
+                let password = proxy
+                    && child
+                        .get("proxy-url")
+                        .and_then(Json::as_str)
+                        .is_some_and(masked_password);
+                let matched = if password || contains_secret(child) {
+                    let candidates = matching_entries(child, old);
                     if candidates.len() != 1 || !used.insert(candidates[0].0) {
-                        return Err(format!("{at}/{i}"));
+                        let path = format!("{at}/{i}");
+                        return Err(if password {
+                            missing_password(&path)
+                        } else {
+                            missing_secret(path)
+                        });
                     }
                     Some(candidates[0].1)
                 } else {
                     None
                 };
-                resolve(child, matched, &format!("{at}/{i}"), changed_destination, resend)?;
+                resolve(child, matched, &format!("{at}/{i}"), proxy, changed_destination, resend)?;
             }
         }
         _ => {}
@@ -298,12 +385,9 @@ pub fn resolve_secrets(r: &mut Resource, stored: Option<&Resource>) -> Result<()
         strip_provider_read_annotations(map);
     }
     let mut resend = Vec::new();
-    resolve(&mut r.spec, stored.map(|s| &s.spec), "", false, &mut resend).map_err(|at| {
-        let mut fault = Fault::new(
-            Some(r.key()),
-            format!("{at}: masked value has no unambiguous stored identity; send the value"),
-        );
-        fault.pointer = Some(at);
+    let proxy = r.kind == Kind::Provider || r.kind == Kind::Setting && r.id == "requests";
+    resolve(&mut r.spec, stored.map(|s| &s.spec), "", proxy, false, &mut resend).map_err(|mut fault| {
+        fault.resource = Some(r.key());
         fault
     })?;
     if !resend.is_empty() {

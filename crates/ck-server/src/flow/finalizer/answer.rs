@@ -17,7 +17,13 @@ impl Finalizer {
         seen: &mut Progress<'_>,
     ) -> Result<(), ExecError> {
         match answer {
-            Err(error) => {
+            Err(mut error) => {
+                let c = &target.candidate.credential;
+                if ck_provider::antigravity::handles(&c.provider)
+                    && let Some(url) = ck_provider::antigravity::take_verification(&mut error)
+                {
+                    self.rt.store.note_verification(c, url);
+                }
                 self.report_refusal(&error, started, seen);
                 Err(error)
             }

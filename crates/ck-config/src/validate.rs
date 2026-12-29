@@ -272,7 +272,7 @@ fn live_media_relay(section: Option<&Value>) -> Result<()> {
 }
 
 /// Whether the code that opens a proxy takes `raw`: nothing, `direct`, `none`, or an http,
-/// https, socks5 or socks5h URL with a host.
+/// https, socks5 or socks5h URL with a host and no path beyond `/`.
 pub fn usable_proxy(raw: &str) -> bool {
     parse_proxy_url(raw).is_ok()
 }
@@ -286,8 +286,10 @@ pub fn parse_proxy_url(raw: &str) -> Result<Option<Url>, String> {
     // The HTTP client needs a written authority and port digits after a colon,
     // even where the URL parser would repair the input.
     let (_, rest) = raw.split_once("://").ok_or("proxy URL missing scheme/host")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.ends_with(':') {
+    // A path can be part of an unescaped password. Check before URL normalization.
+    let address = rest.split(['?', '#']).next().unwrap_or_default();
+    let authority = address.strip_suffix('/').unwrap_or(address);
+    if authority.is_empty() || authority.ends_with(':') || authority.contains(['/', '\\']) {
         return Err("parse proxy URL failed".into());
     }
     let url = Url::parse(raw).map_err(|_| "parse proxy URL failed")?;

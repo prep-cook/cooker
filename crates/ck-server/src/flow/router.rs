@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::inference::model_router::{self, BenchmarkCatalog, Decision, Rated, Router, Settings};
-use crate::observability::usage_record::SessionFacts;
 use ck_data_control::select::{balance, strategy};
 use ck_provider::codec::internal;
 use ck_provider::exec::{ResolvedModel, ResolvedSource};
@@ -316,66 +315,35 @@ impl Run<'_> {
     }
 
     async fn judge_chat(&self, model: &str, task: &str) -> Option<f64> {
-        let call = self.judge_call(model, task)?;
-        let request = self.rt.control.private_exchange().ok()?;
-        let request_id = local_id();
-        let store = &*self.rt.streams;
-        let mut upload = store.create().ok()?;
-        let identity = Identity {
-            request_id,
-            stream_id: local_id(),
-            attempt: 0,
-            direction: Direction::Request,
-        };
-        let owned = match Protocol::Chat.ingress(&mut upload, store, identity, 16384, &call, (None, Default::default()))
-        {
-            Ok(owned) => owned,
-            Err(_) => {
-                upload.finish(Terminal::Gone);
-                return None;
-            }
-        };
-        let upload = Arc::new(Upload(upload));
-        let cancel = self.rt.response_shutdown.child_token();
-        // A client that leaves drops this future.
-        let _client = cancel.clone().drop_guard();
-        let (epoch, credentials) = self.rt.store.epoch_snapshot();
+        let mut rubric = format!("{INSTRUCTIONS} Reply with one digit only:");
+        use std::fmt::Write;
+        for (i, criterion) in CRITERIA.iter().enumerate() {
+            let _ = write!(rubric, "\n{i} {criterion}");
+        }
+        let body = serde_json::to_vec(&serde_json::json!({"model":model,"messages":[
+            {"role":"system","content":rubric}, {"role":"user","content":task},
+        ]}))
+        .ok()?;
+        if let Some(obs) = &self.call.observation {
+            obs.discard();
+        }
+        let mut chat = private_chat::PrivateChat::new(self.rt, model, body.into(), Some(self.call)).ok()?;
+        let cancel = chat.cancel.clone();
+        let (_, credentials) = self.rt.store.epoch_snapshot();
+        let mut judge = chat.run(
+            self.config.clone(),
+            self.rules.clone(),
+            self.registry.clone(),
+            self.aliases,
+            Some(self.admitted),
+        );
         let (route, targets) = candidate::route_match(&self.registry, &credentials, model, &self.config.load_balancers);
         let routed = Arc::new(Routed {
-            routing: Arc::new(self.config.routing.clone()),
+            routing: judge.routing.clone(),
             route,
             session: SessionKeys::default(),
             lcp: None,
         });
-        let mut judge = Run {
-            rt: self.rt,
-            request: &request,
-            admitted: self.admitted,
-            upload: &upload,
-            call: &call,
-            config: self.config.clone(),
-            routing: routed.routing.clone(),
-            rules: self.rules.clone(),
-            registry: self.registry.clone(),
-            targets: None,
-            candidates: Arc::new([]),
-            credentials: None,
-            epoch,
-            derived_session: None,
-            aliases: self.aliases,
-            request_id,
-            include_usage: false,
-            owned: Some(owned),
-            turn: None,
-            cancel: Some(cancel.clone()),
-            number: 0,
-            selected: None,
-            trace: None,
-            private: true,
-            further_models: Vec::new(),
-            image_model: None,
-            router_tokens: None,
-        };
         judge.bind_route(&routed.route, targets);
         let exchange = judge.attempts(&routed, false);
         tokio::pin!(exchange);
@@ -394,48 +362,6 @@ impl Run<'_> {
             let _ = exchange.await;
         }
         None
-    }
-    fn judge_call(&self, model: &str, task: &str) -> Option<Arc<Call>> {
-        let mut rubric = format!("{INSTRUCTIONS} Reply with one digit only:");
-        use std::fmt::Write;
-        for (i, criterion) in CRITERIA.iter().enumerate() {
-            let _ = write!(rubric, "\n{i} {criterion}");
-        }
-        let body = serde_json::to_vec(&serde_json::json!({"model":model,"messages":[
-            {"role":"system","content":rubric}, {"role":"user","content":task},
-        ]}))
-        .ok()?;
-        if let Some(obs) = &self.call.observation {
-            obs.discard();
-        }
-        // The judge's usage record names the session its own messages derive.
-        let (format, headers, caller) = (Protocol::Chat.format(), HeaderMap::new(), &self.call.caller);
-        let session = session::resolve(format, &headers, &body, None, caller);
-        let session = SessionFacts::request(&session, None, format, &headers, &body, caller);
-        Some(Arc::new(Call {
-            count_snapshot: None,
-            native_snapshot: None,
-            observation: None,
-            uncatalogued: Default::default(),
-            scope: self.call.scope.clone(),
-            socket: None,
-            job_pin: None,
-            protocol: Protocol::Chat,
-            method: Method::POST,
-            alt: None,
-            alt_sse: false,
-            gemini_generate_without_alt: false,
-            reference: self.call.reference.clone(),
-            session: session.into(),
-            caller: self.call.caller.clone(),
-            stream: false,
-            model: model.to_owned(),
-            began: Instant::now(),
-            origin: self.call.origin.clone(),
-            access: self.call.access.clone(),
-            headers,
-            body: body.into(),
-        }))
     }
 }
 

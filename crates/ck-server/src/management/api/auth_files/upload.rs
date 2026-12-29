@@ -3,7 +3,7 @@ use super::record::{ends_json, unsafe_name};
 use super::reply::{Refusal, blocking};
 use super::save::codex_record;
 use super::secrets::{
-    SENSITIVE_NAME, SENSITIVE_NOTE, UNUSABLE_PROXY, added_unusable_proxy, sensitive_name, sensitive_note,
+    SENSITIVE_NAME, SENSITIVE_NOTE, UNUSABLE_PROXY, sensitive_name, sensitive_note, upload_proxy_error,
 };
 use crate::management::api::admin::AdminError;
 use crate::management::api::v0::credential_sources;
@@ -43,8 +43,8 @@ fn sensitive(detail: &str) -> Refusal {
     Refusal::new(400, "sensitive_value", detail)
 }
 
-fn unusable() -> Refusal {
-    Refusal::new(400, "invalid_value", UNUSABLE_PROXY)
+fn unusable(detail: &str) -> Refusal {
+    Refusal::new(400, "invalid_value", detail).at("/proxy_url")
 }
 
 /// Checks the files of a form, before any is stored: a secret or a card number in any name,
@@ -53,15 +53,17 @@ fn unusable() -> Refusal {
 fn check_form(state: &Management, files: &[multipart::FilePart]) -> Result<Checked, Refusal> {
     let named = |p: &multipart::FilePart| sensitive_name(state, p.filename.trim(), p.filename.trim());
     let noted = |p: &multipart::FilePart| sensitive_note(state, multipart::go_base(p.filename.trim()), &p.data);
-    let proxied = |p: &multipart::FilePart| added_unusable_proxy(state, multipart::go_base(p.filename.trim()), &p.data);
+    let proxied = |p: &multipart::FilePart| {
+        upload_proxy_error(state, multipart::go_base(p.filename.trim()), &p.data, UNUSABLE_PROXY)
+    };
     if files.iter().any(named) {
         return Err(sensitive(SENSITIVE_NAME));
     }
     if files.iter().any(noted) {
         return Err(sensitive(SENSITIVE_NOTE));
     }
-    if files.iter().any(proxied) {
-        return Err(unusable());
+    if let Some(detail) = files.iter().find_map(proxied) {
+        return Err(unusable(detail));
     }
     let mut names = BTreeSet::new();
     let name_of = |p: &multipart::FilePart| {
@@ -114,8 +116,8 @@ fn check_document(state: &Management, name: &str, data: &[u8]) -> Result<Checked
     if sensitive_note(state, name, data) {
         return Err(sensitive(SENSITIVE_NOTE));
     }
-    if added_unusable_proxy(state, name, data) {
-        return Err(unusable());
+    if let Some(detail) = upload_proxy_error(state, name, data, UNUSABLE_PROXY) {
+        return Err(unusable(detail));
     }
     Ok((vec![(name.to_owned(), stored_bytes(state, name, data)?)], Vec::new()))
 }

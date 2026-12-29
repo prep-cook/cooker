@@ -11,6 +11,7 @@ mod annotations;
 mod document;
 mod free_text;
 mod io;
+mod proxy;
 mod refused;
 mod secrets;
 
@@ -19,8 +20,11 @@ use annotations::{strip_provider_annotations, strip_provider_read_annotations};
 pub use document::{at_path, config, document, set_path, split};
 pub use free_text::sensitive_text;
 pub use io::{ImportError, export_json, import_file, import_json, import_yaml};
+pub use proxy::{REENTER_PASSWORD, masked_proxy, resolve_proxy_password};
 pub use refused::{DUPLICATE_KEY, INVALID_VALUE, refusal};
-pub use secrets::{document_for_read, hash_management_key, masked_key, redact_document, redacted, resolve_secrets};
+pub use secrets::{
+    document_for_read, hash_management_key, masked_key, redact_document, redacted, resolve_secrets, spec_for_read,
+};
 
 /// The kinds of resource. A setting is one top-level section of the document; the
 /// others are the entries of a list or map the document holds them in.

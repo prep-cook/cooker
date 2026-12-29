@@ -379,6 +379,9 @@ fn validated_config(resources: &[Resource]) -> Result<(Config, String), Fault> {
 }
 
 fn fault_422(f: Fault) -> CommitError {
+    if f.code == Some(resources::INVALID_VALUE) {
+        return CommitError::refused(f);
+    }
     CommitError {
         status: 422,
         code: f.code.unwrap_or("invalid_config"),
