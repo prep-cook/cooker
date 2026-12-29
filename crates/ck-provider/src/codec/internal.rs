@@ -2,6 +2,7 @@ use super::{
     Error, Result,
     document::{Document, Value},
     event::{Direction, Identity, Kind},
+    json::{KeepMember, Scanner},
     source::{Source, Span},
 };
 use ck_stream::{Lease, Position, Record, Writer};
@@ -43,7 +44,12 @@ const KINDS: &[Kind] = &[
 /// Decode a trusted canonical lease, retaining its bytes rather than copying SSE data.
 /// Wire ingress must never call this function on externally assigned record kinds.
 pub fn decode(owner: &mut Writer, lease: Lease) -> Result<(Kind, Document)> {
-    read(owner, lease).map(|(kind, _, doc)| (kind, doc))
+    read(owner, lease, None).map(|(kind, _, doc)| (kind, doc))
+}
+
+/// Decode selected object members of a trusted canonical record for accounting.
+pub(crate) fn project(owner: &mut Writer, lease: Lease, keep: KeepMember) -> Result<Document> {
+    read(owner, lease, Some(keep)).map(|(_, _, doc)| doc)
 }
 
 /// The correlation members of one record's `x_ck`, found in one walk over its members.
@@ -57,7 +63,7 @@ struct Envelope {
 }
 
 /// [`decode`], also returning the record's correlation members.
-fn read(owner: &mut Writer, lease: Lease) -> Result<(Kind, Envelope, Document)> {
+fn read(owner: &mut Writer, lease: Lease, keep: Option<KeepMember>) -> Result<(Kind, Envelope, Document)> {
     let record = lease.record();
     if record.start.generation != owner.id() {
         return Err(Error::Position);
@@ -72,7 +78,12 @@ fn read(owner: &mut Writer, lease: Lease) -> Result<(Kind, Envelope, Document)> 
     }
     let mut source = Source::new(owner)?;
     source.push(lease, advance(record.start, start)?..advance(record.start, end)?)?;
-    let mut doc = Document::parse_internal(owner, source, record.len())?;
+    let mut doc = if let Some(keep) = keep {
+        let scanner = Scanner::new(owner, record.len())?.project(&source, keep)?;
+        Document::from_scanned(owner, source, scanner)?
+    } else {
+        Document::parse_internal(owner, source, record.len())?
+    };
     let mut envelope = Envelope::default();
     let (mut v, mut seq) = (None, None);
     for child in doc.children(doc.required(doc.root(), "x_ck")?)? {
@@ -130,7 +141,7 @@ impl Binding {
         if owner.id() != self.generation {
             return Err(Error::Position);
         }
-        let (kind, envelope, doc) = read(owner, lease)?;
+        let (kind, envelope, doc) = read(owner, lease, None)?;
         if envelope.seq != self.next {
             return Err(Error::Schema);
         }

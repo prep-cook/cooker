@@ -385,3 +385,159 @@ async fn overlapping_long_requests_release_all_storage() {
     released("upstream error");
     rt.finish_shutdown().await.unwrap();
 }
+
+fn native_usage(items: usize) -> Value {
+    let mut usage = json!({
+        "input_tokens": 7, "output_tokens": 2, "total_tokens": 9,
+        "input_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 1},
+        "codex_rollout_budget_units": 1.25, "server_side_tool_usage_details": {"web_search_calls": 2}
+    });
+    if items > 0 {
+        let counts = json!({"input_tokens":7,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":0});
+        let mut entry = counts.clone();
+        entry["content"] = json!([counts]);
+        let mut attribution = json!({"items": {}, "request_fields": [["雪\"}]"]]});
+        for i in 0..items {
+            attribution["items"][format!("item_{i:032}")] = entry.clone();
+        }
+        usage["attribution"] = attribution;
+    }
+    usage
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Client {
+    Http,
+    Stream,
+    Socket,
+}
+
+async fn completed(app: axum::Router, client: Client) -> Value {
+    let mut input = json!({"model":"up-model", "input":"hi"});
+    if matches!(client, Client::Socket) {
+        let mut event = socket(app, vec![input]).await.pop().unwrap();
+        assert_eq!(event["type"], "response.completed");
+        return event["response"].take();
+    }
+    let stream = matches!(client, Client::Stream);
+    input["stream"] = json!(stream);
+    let mut request = Request::post(RESPONSES)
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer demo-key");
+    if stream {
+        request = request.header("x-ck-stream-cursor", "v1.e.0");
+    }
+    let request = request.body(Body::from(input.to_string())).unwrap();
+    let (parts, body) = app.clone().oneshot(request).await.unwrap().into_parts();
+    assert_eq!(parts.status, 200);
+    let bytes = to_bytes(body, 16 << 20).await.unwrap();
+    if !stream {
+        return serde_json::from_slice(&bytes).unwrap();
+    }
+    let replay = Request::get("/v1/streams?after=v1.e.0")
+        .header("authorization", "Bearer demo-key")
+        .header("x-ck-stream-id", &parts.headers["x-ck-stream-id"])
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(replay).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(to_bytes(response.into_body(), 16 << 20).await.unwrap() == bytes);
+    for line in std::str::from_utf8(&bytes).unwrap().lines() {
+        if let Some(data) = line.strip_prefix("data: ") {
+            let mut event: Value = serde_json::from_str(data).unwrap();
+            if event["type"] == "response.completed" {
+                return event["response"].take();
+            }
+        }
+    }
+    panic!("missing response.completed");
+}
+
+async fn billed(client: Client, items: usize) -> (Value, crate::observability::usage_costs::Counts, u64) {
+    use crate::observability::usage_costs::Group;
+    let usage = native_usage(items);
+    let answer = WHOLE.replace(
+        r#""status":"completed","output":[]"#,
+        &format!(r#""status":"completed","output":[],"service_tier":"priority","usage":{usage}"#),
+    );
+    let upstream = StreamUpstream::start([Reply::sse(answer)]).await;
+    let entries = format!(
+        "observability: {{usage: {{usage-statistics-enabled: true}}}}
+model-prices: [{{match: up-model, input: 1, output: 2}}]
+api-keys:
+  codex:
+    - {{base-url: '{}', keys: [{{api-key: test}}], models: [{{name: up-model}}]}}\n",
+        upstream.url()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (counts, writer, rt) = super::chat_rejection::configured_quota_runtime(&dir, &entries, "codex").await;
+    rt.usage_queue().configure(true, &rt.config());
+    let answer = completed(crate::routes::router(rt.clone()), client).await;
+    assert_eq!(answer["status"], "completed");
+    assert!(answer["usage"] == usage, "{client:?}, {items}: usage changed");
+    rt.tasks.close();
+    rt.tasks.wait().await;
+    let records = rt.usage_queue().pop_oldest(2);
+    assert_eq!(records.len(), 1);
+    let mut row: Value = serde_json::from_slice(&records[0]).unwrap();
+    row.as_object_mut().unwrap().retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "tokens"
+                | "token_breakdown"
+                | "dimensions"
+                | "service_tier"
+                | "response_service_tier"
+                | "usage_observed"
+                | "failed"
+        )
+    });
+    let costs = rt
+        .costs
+        .report(chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX, Group::ClientKey);
+    assert_eq!(costs.len(), 1);
+    let cost = *costs.values().next().unwrap();
+    rt.finish_shutdown().await.unwrap();
+    writer.shutdown().await.unwrap();
+    (row, cost, counts.used("key-2"))
+}
+
+#[tokio::test]
+async fn large_usage_completes_and_is_charged() {
+    for client in [Client::Http, Client::Stream, Client::Socket] {
+        let baseline = billed(client, 0).await;
+        assert_eq!(baseline.0["tokens"]["total_tokens"], 9);
+        assert_eq!(baseline.0["dimensions"]["web_search_calls"], 2);
+        assert!(baseline.1.cost_nano_usd > 0);
+        assert_eq!(baseline.2, 9);
+        for items in [5401, 15001] {
+            assert_eq!(billed(client, items).await, baseline, "{client:?}, {items}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn large_usage_over_limit_does_not_complete() {
+    let answer = WHOLE.replace(
+        r#""status":"completed","output":[]"#,
+        &format!(
+            r#""status":"completed","output":[],"usage":{{"extra":"{}"}}"#,
+            "a".repeat(16 << 20)
+        ),
+    );
+    let upstream = StreamUpstream::start([Reply::sse(answer)]).await;
+    let rt = crate::testing::runtime(&config(&upstream)).await;
+    let (status, _, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        post(
+            crate::routes::router(rt.clone()),
+            RESPONSES,
+            json!({"model":"native", "input":"hi"}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 500, "{body}");
+    assert!(body["error"].is_object());
+    rt.finish_shutdown().await.unwrap();
+}

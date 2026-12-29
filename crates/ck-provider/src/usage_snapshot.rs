@@ -7,6 +7,8 @@ use crate::codec::document::{Document, Value};
 use crate::codec::event::Kind;
 use crate::codec::{self, internal};
 
+mod projection;
+
 #[cfg(test)]
 #[path = "usage_snapshot/tests.rs"]
 mod tests;
@@ -392,20 +394,18 @@ pub async fn read(stream: Writer, mut reader: impl std::borrow::BorrowMut<Reader
             if !found {
                 return Ok(());
             }
-            internal::decode(&mut stream, lease).and_then(|(kind, doc)| match kind {
-                Kind::Usage => observe(&doc, &mut usage),
-                Kind::ResponseStart => text(&doc, "model").map(|model| {
-                    if let Some(model) = model {
-                        facts.model = model;
-                    }
-                }),
-                Kind::Chunk => text(&doc, "service_tier").map(|tier| {
-                    if let Some(tier) = tier {
-                        facts.service_tier = tier;
-                    }
-                }),
-                _ => Ok(()),
-            })
+            // Members nobody reads here, such as long logprobs, must not spend the budget.
+            let doc = internal::project(&mut stream, lease, projection::keep)?;
+            if kind == Kind::Usage as u32 {
+                observe(&doc, &mut usage)?;
+            } else if kind == Kind::ResponseStart as u32 {
+                if let Some(model) = text(&doc, "model")? {
+                    facts.model = model;
+                }
+            } else if let Some(tier) = text(&doc, "service_tier")? {
+                facts.service_tier = tier;
+            }
+            Ok(())
         });
         if let Err(error) = observed {
             // The producer validated every record it published; only storage loss gets here.

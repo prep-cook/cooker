@@ -66,7 +66,7 @@ Set `XDG_RUNTIME_DIR` to a private runtime directory before starting cooker. The
 | Pool capacity | The smallest of 4 GiB, half the backing filesystem's capacity and four fifths of the cgroup memory limit after setting aside 64 MiB, rounded down to whole 16 KiB frames |
 | Startup reserve | None |
 | Frames per exchange | The smaller of 16,384 and the pool's frame count |
-| Event size | 1 MiB |
+| Event size | 16 MiB |
 | Metadata per exchange | Seven eighths of the shared limit, rounded down to whole bytes, with a floor of 8 MiB and a ceiling of 256 MiB. The shared limit always applies. |
 | Metadata across exchanges | The cgroup memory limit minus the pool and the 64 MiB reserve. Without a cgroup limit, a quarter of the pool, raised if needed so seven eighths covers 8 MiB |
 | Cache expiry | One hour since the last read |

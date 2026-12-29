@@ -354,3 +354,17 @@ fn continuation_tables_keep_the_stored_generation_but_charge_the_new_exchange() 
     drop(table);
     assert_eq!(store.used_metadata_bytes(), 0);
 }
+
+#[test]
+fn large_usage_event_boundary_including_final_room() {
+    let (_dir, store) = small_store();
+    let mut writer = store.create().unwrap();
+    let limit = 16 << 20;
+    let bytes = vec![b'a'; limit + 1];
+    assert!(matches!(writer.append(&bytes), Err(Error::InvalidRecord)));
+    assert!(matches!(writer.reserve_final(limit + 1), Err(Error::InvalidRecord)));
+    assert_eq!(writer.committed().frame, 0);
+    writer.reserve_final(limit).unwrap();
+    writer.release_final();
+    assert_eq!(writer.append(&bytes[..limit]).unwrap().len(), limit as u64);
+}
