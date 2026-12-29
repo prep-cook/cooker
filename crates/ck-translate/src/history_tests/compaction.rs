@@ -35,6 +35,7 @@ fn compaction_truncates_the_history_before_it() {
         truncate(&mut owner, &mut doc).unwrap();
         // No provenance entry outlives the message it described.
         let x = doc.required(doc.root(), "x_ck").unwrap();
+        let mut links = ck_provider::codec::table::Table::new(&mut owner).unwrap();
         for list in ck_provider::codec::provenance::bound_lists(&doc, x)
             .unwrap()
             .into_iter()
@@ -43,7 +44,7 @@ fn compaction_truncates_the_history_before_it() {
             for entry in doc.children(list).unwrap() {
                 if let Some((node, _)) = doc.origin(entry).unwrap() {
                     assert!(
-                        ck_provider::codec::provenance::attached(&doc, node).unwrap(),
+                        ck_provider::codec::provenance::attached(&doc, node, &mut links).unwrap(),
                         "{case}: an orphaned entry"
                     );
                 }

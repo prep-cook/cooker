@@ -233,16 +233,97 @@ fn a_socket_turn_that_asks_for_background_is_stored_as_foreground() {
     };
     let x = request.document.required(request.document.root(), "x_ck").unwrap();
     let config = ck_config::Config::default();
-    let socket = new_turn(&request, x, true, &config).unwrap_or_else(|error| panic!("{:?}", error.parts()));
+    let socket = new_turn(&request, x, true, &config).unwrap();
     assert!(socket.stored);
     assert!(!socket.background);
     assert!(matches!(new_turn(&request, x, false, &config), Ok(turn) if turn.background));
 }
 
 #[test]
-fn a_storage_refusal_blames_no_parameter() {
-    let (status, body) = Refused::Storage.parts();
-    let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((status, &body["error"]["param"]), (503, &Value::Null));
+fn stored_response_over_its_limit_is_final() {
+    let response = retrieval_error(ck_stream::Error::StorageExhausted.into());
+    assert_eq!(response.status(), 413);
+    assert!(!response.headers().contains_key("retry-after"));
+}
+
+#[tokio::test]
+async fn a_storage_refusal_blames_no_parameter() {
+    let response = Refused::Storage.response();
+    assert_eq!(response.status(), 503);
+    let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["param"], Value::Null);
     assert_eq!(body["error"]["code"], "stream.storage_exhausted");
+}
+
+#[test]
+fn scattered_record_over_its_exchange_limit_is_final() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(ck_stream::Config::new(dir.path().join("pool"))).unwrap();
+    let mut stored = store.create().unwrap();
+    let mut other = store.create().unwrap();
+    stored.append(b"a").unwrap();
+    other.append(b"b").unwrap();
+    stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
+    stored.finish(ck_stream::Terminal::Done);
+    let mut reader = store.reader(stored.id(), 1).unwrap();
+    let mut own = stored.allocator();
+    let mut held = Vec::new();
+    let mut step = store.limits().max_metadata_bytes;
+    while step > 0 {
+        match own.reserve_metadata(step) {
+            Ok(permit) => held.push(permit),
+            Err(_) => step /= 2,
+        }
+    }
+    // The request reads its own stream: no other reader can make room for it.
+    let error = codec::internal::next(&mut own, &mut reader).err().unwrap();
+    assert!(
+        matches!(error, codec::Error::Storage(ck_stream::Error::StorageExhausted)),
+        "{error:?}"
+    );
+    // Read for another request, the same limit is one that other readers can release.
+    let mut decoder = stored.decoder_for(&other).unwrap();
+    let error = codec::internal::next(&mut decoder, &mut reader).err().unwrap();
+    assert!(
+        matches!(error, codec::Error::Storage(ck_stream::Error::StoreFull)),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn scattered_stored_record_under_pressure_is_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(ck_stream::Config::new(dir.path().join("pool"))).unwrap();
+    let mut stored = store.create().unwrap();
+    let mut other = store.create().unwrap();
+    // The second record straddles two frames with another stream's frame in between.
+    stored.append(b"a").unwrap();
+    other.append(b"b").unwrap();
+    stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
+    stored.finish(ck_stream::Terminal::Done);
+    let mut reader = store.reader(stored.id(), 1).unwrap();
+    let mut decoder = stored.decoder_for(&other).unwrap();
+    let mut held = Vec::new();
+    let mut free = store.limits().total_metadata_bytes - store.used_metadata_bytes();
+    while free > 0 {
+        let mut writer = store.create().unwrap();
+        let bytes = free.min(store.limits().max_metadata_bytes);
+        held.push((writer.reserve_metadata(bytes).unwrap(), writer));
+        free -= bytes;
+    }
+    let error = codec::internal::next(&mut decoder, &mut reader).err().unwrap();
+    let response = retrieval_error(error);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "1");
+    let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"],
+        "server_busy"
+    );
+    drop(held);
+    assert!(matches!(
+        reader.try_next(),
+        std::task::Poll::Ready(Some(ck_stream::Read::Record(_)))
+    ));
 }

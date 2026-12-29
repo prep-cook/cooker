@@ -218,8 +218,8 @@ pub(super) fn write_message(view: RequestView<'_>, message: usize, e: &mut Encod
             let x = doc.required(doc.root(), "x_ck")?;
             let mut legacy = false;
             if let Some(calls) = doc.member(x, "chat_legacy_calls")? {
-                for call in doc.children(calls)? {
-                    legacy |= doc.origin(call)?.is_some_and(|(parent, _)| parent == message);
+                for call in doc.origins(message)? {
+                    legacy |= doc.node(call)?.parent == Some(calls);
                 }
             }
             if legacy {

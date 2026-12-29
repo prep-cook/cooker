@@ -333,32 +333,3 @@ fn a_turn_shown_completed_is_at_once_continuable() {
         });
     }
 }
-
-#[test]
-fn a_history_over_the_metadata_quota_is_refused() {
-    let mock = Mock::start((0..12).map(|_| claude(None, "ok")).collect());
-    let keys = format!("[{{api-key: {UPSTREAM_KEY}}}]");
-    let service = start("claude", "claude-sonnet-4-5-20250929", &mock, &keys);
-    let input: Vec<Value> = (0..3000)
-        .map(|i| json!({"role":"user","content":format!("m{i}")}))
-        .collect();
-    let mut body = json!({"model":"pub","input":input});
-    for round in 0..12 {
-        let reply = post(&service, &body);
-        if reply.status != 200 {
-            assert_eq!(reply.status, 503, "round {round}: {}", reply.body);
-            assert_eq!(
-                reply.json()["error"]["code"],
-                "stream.storage_exhausted",
-                "{}",
-                reply.body
-            );
-            assert!(http::header(&reply.head, "retry-after").is_none(), "{}", reply.head);
-            assert!(round > 0, "the first turn fits: {}", reply.body);
-            assert_eq!(mock.seen().len(), round, "refused before dispatch");
-            return;
-        }
-        body["previous_response_id"] = reply.json()["id"].clone();
-    }
-    panic!("the history never outgrew the quota");
-}

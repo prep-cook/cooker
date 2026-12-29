@@ -61,7 +61,7 @@ impl Reader {
 
     /// Read one record at a time with a dedicated metadata budget. A full pool must not prevent
     /// final accounting. The reader's frame lists and the returned handle's decoding tables share
-    /// the stream's separate limit of `max_metadata_bytes`. Payload storage stays in the pool.
+    /// a separate 8 MiB per stream. Payload storage stays in the pool.
     pub fn isolated_decoder(&mut self, owner: &Writer) -> Writer {
         self.isolated = true;
         let mut decoder = owner.allocator();
@@ -70,41 +70,46 @@ impl Reader {
     }
 
     pub fn try_next(&mut self) -> Poll<Option<Read>> {
+        match self.try_next_checked() {
+            Ok(read) => read,
+            Err(Error::Gone) => self.terminal(Terminal::Gone),
+            Err(_) => self.terminal(Terminal::StorageExhausted),
+        }
+    }
+
+    /// A stored record can be present but too costly to pin. Let a decoder distinguish
+    /// that temporary shortage from a terminal the producer wrote.
+    pub fn try_next_checked(&mut self) -> Result<Poll<Option<Read>>, Error> {
         if self.terminal_seen {
-            return Poll::Ready(None);
+            return Ok(Poll::Ready(None));
         }
         let stream = &self.stream;
         // Decide under the lock; build the lease after it, so the critical section moves
         // only a record and its frames.
-        let step = stream
-            .with_metadata(|| {
-                stream.retention.reading(stream, |state| {
-                    if stream.invalidated.load(Ordering::Acquire) || self.next < state.base_sequence {
-                        return (Ok(Step::Terminal(Terminal::Gone)), false);
-                    }
-                    // The index holds published records only.
-                    let index = state.records.partition_point(|run| run.next_sequence <= self.next);
-                    if let Some(record) = state
-                        .records
-                        .get(index)
-                        .and_then(|run| run.record(stream.id, self.next))
-                    {
-                        return match stream.pin(state, record, self.isolated) {
-                            Ok(pinned) => (Ok(Step::Record(record, pinned)), true),
-                            Err(error) => (Err(error), false),
-                        };
-                    }
-                    match state.terminal {
-                        Some(terminal) => (Ok(Step::Terminal(terminal)), false),
-                        None => (Ok(Step::Pending), true),
-                    }
-                })
+        let step = stream.with_metadata(|| {
+            stream.retention.reading(stream, |state| {
+                if stream.invalidated.load(Ordering::Acquire) || self.next < state.base_sequence {
+                    return (Ok(Step::Terminal(Terminal::Gone)), false);
+                }
+                // The index holds published records only.
+                let index = state.records.partition_point(|run| run.next_sequence <= self.next);
+                if let Some(record) = state
+                    .records
+                    .get(index)
+                    .and_then(|run| run.record(stream.id, self.next))
+                {
+                    return match stream.pin(state, record, self.isolated) {
+                        Ok(pinned) => (Ok(Step::Record(record, pinned)), true),
+                        Err(error) => (Err(error), false),
+                    };
+                }
+                match state.terminal {
+                    Some(terminal) => (Ok(Step::Terminal(terminal)), false),
+                    None => (Ok(Step::Pending), true),
+                }
             })
-            .unwrap_or_else(|error| match error {
-                Error::Gone => Step::Terminal(Terminal::Gone),
-                _ => Step::Terminal(Terminal::StorageExhausted),
-            });
-        match step {
+        })?;
+        Ok(match step {
             Step::Record(record, pinned) => {
                 self.next += 1;
                 Poll::Ready(Some(Read::Record(Lease {
@@ -113,17 +118,17 @@ impl Reader {
                     pinned,
                 })))
             }
-            Step::Terminal(terminal) => {
-                // A lease the stream's storage cannot pin fails the stream like any storage
-                // failure. A stream that already ended keeps its terminal and its count.
-                if terminal == Terminal::StorageExhausted {
-                    stream.finish(terminal);
-                }
-                self.terminal_seen = true;
-                Poll::Ready(Some(Read::Terminal(terminal)))
-            }
+            Step::Terminal(terminal) => self.terminal(terminal),
             Step::Pending => Poll::Pending,
+        })
+    }
+
+    fn terminal(&mut self, terminal: Terminal) -> Poll<Option<Read>> {
+        if terminal == Terminal::StorageExhausted {
+            self.stream.finish(terminal);
         }
+        self.terminal_seen = true;
+        Poll::Ready(Some(Read::Terminal(terminal)))
     }
 
     pub async fn next(&mut self) -> Option<Read> {

@@ -307,8 +307,12 @@ pub fn refuse_uri_media(kind: Kind, doc: &Document) -> Result<()> {
 }
 
 pub fn next(owner: &mut Writer, reader: &mut ck_stream::Reader) -> Result<(Kind, Document)> {
-    match reader.try_next() {
-        std::task::Poll::Ready(Some(ck_stream::Read::Record(lease))) => decode(owner, lease),
+    match reader.try_next_checked() {
+        Ok(std::task::Poll::Ready(Some(ck_stream::Read::Record(lease)))) => decode(owner, lease),
+        // Other readers can release space on a stored exchange, even at its own limit. A request
+        // that fills its own exchange never fits.
+        Err(ck_stream::Error::StorageExhausted) if owner.decodes_stored() => Err(ck_stream::Error::StoreFull.into()),
+        Err(error @ (ck_stream::Error::StoreFull | ck_stream::Error::StorageExhausted)) => Err(error.into()),
         _ => Err(Error::Position),
     }
 }

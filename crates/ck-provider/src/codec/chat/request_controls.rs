@@ -3,7 +3,7 @@ use crate::codec::{
     document::{Document, Value},
     encode,
     encode::Encoder,
-    provenance::{isolated_list, leaf, pointer, write_segment},
+    provenance::{attached, compaction, isolated_list, leaf, pointer, write_segment},
 };
 use ck_stream::Writer;
 
@@ -166,15 +166,20 @@ pub(super) fn destination(doc: &Document) -> Result<()> {
     }
     // A foreign signature is left out of the history; a compaction item is the history.
     if let Some(replay) = doc.member(x, "replay")? {
-        for entry in doc.children(replay)? {
-            let live = match doc.origin(entry)? {
-                Some((parent, _)) => crate::codec::provenance::attached(doc, parent)?,
-                None => true,
-            };
-            if live && crate::codec::provenance::compaction(doc, entry)? {
+        doc.with_table(|links| {
+            for entry in doc.children(replay)? {
+                if !compaction(doc, entry)? {
+                    continue;
+                }
+                if let Some((parent, _)) = doc.origin(entry)?
+                    && !attached(doc, parent, links)?
+                {
+                    continue;
+                }
                 return Err(Error::Unsupported);
             }
-        }
+            Ok(())
+        })?;
     }
     if super::request::json_schema::from_gemini(doc)?
         && let Some(tools) = doc.member(doc.root(), "tools")?

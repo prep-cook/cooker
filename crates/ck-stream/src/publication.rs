@@ -26,6 +26,7 @@ pub use scratch::{MetadataPermit, ScratchLease, ScratchReservation};
 use wakeup::Wakeup;
 pub use writer::{Reservation, Writer};
 
+const DECODER_METADATA_BYTES: usize = 8 << 20;
 pub(crate) const READER_BYTES: usize = std::mem::size_of::<Reader>();
 /// A stream's reference to a pool frame; readers' leases hold their own references.
 pub(crate) struct Frame {
@@ -379,7 +380,7 @@ impl Stream {
         // A scattered list outlives its reader, so it is charged until the lease frees it.
         let bytes = (last - first + 1) * std::mem::size_of::<u32>();
         if isolated {
-            charge(&self.decoding, bytes, self.limits.max_metadata_bytes)?;
+            charge(&self.decoding, bytes, DECODER_METADATA_BYTES)?;
         } else {
             self.try_charge_metadata(bytes)?;
             state.external_metadata += bytes;

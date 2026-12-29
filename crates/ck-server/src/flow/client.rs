@@ -266,10 +266,22 @@ impl Protocol {
     }
 
     pub(super) fn admission_failure(self, failure: &Failure) -> Response {
-        if matches!(failure, Failure::Exec(error) if error.stream_failure == Some(super::StreamFailure::StoreFull)) {
-            return self.busy();
+        if let Failure::Exec(error) = failure
+            && let Some(refusal) = errors::Refusal::storage(error)
+        {
+            return self.storage(refusal);
         }
         self.failure(failure)
+    }
+
+    pub(crate) fn storage(self, refusal: errors::Refusal) -> Response {
+        let mut response = if refusal.status == 503 {
+            self.busy()
+        } else {
+            self.refusal(&refusal)
+        };
+        response.extensions_mut().insert(refusal);
+        response
     }
 
     pub(crate) fn busy(self) -> Response {

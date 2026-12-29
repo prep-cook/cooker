@@ -95,15 +95,10 @@ impl Ingress {
         }
         let published = self.append_string(owner, wire, false)?;
         let pending = self.string.as_mut().ok_or(Error::Schema)?;
-        // Keys and topology stay fixed while one string streams, and the string node's own span
-        // bounds the floor, so the whole-document floor is computed once per string.
-        // ponytail: each streamed string still walks the whole document, whose size the
-        // default metadata quota limits; 19 us is one sampled shape, not a ceiling. Index key
-        // spans and floors if that quota grows.
+        // The document cannot acquire another input span while this string streams.
         if opened {
             let scanner = self.scanner.as_mut().ok_or(Error::Closed)?;
-            self.document.rebind_keys(scanner)?;
-            pending.floor = self.document.raw_floor(self.document.root(), u64::MAX)?;
+            pending.floor = self.document.advance_input_floor(scanner, &mut self.next_input)?;
         }
         let node = pending.node;
         if opened || published {

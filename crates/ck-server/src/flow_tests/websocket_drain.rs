@@ -69,7 +69,7 @@ fn socket_upstream(
 }
 
 /// A client socket on the server at `addr`, opened with `demo-key`.
-async fn connect(addr: std::net::SocketAddr) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+pub(super) async fn connect(addr: std::net::SocketAddr) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
     let mut request = format!("ws://{addr}/v1/responses").into_client_request().unwrap();
     request
         .headers_mut()

@@ -154,12 +154,13 @@ impl Sink for Build<'_> {
             last_origin: None,
             published: false,
             published_through: 0,
-            input_key: match name {
-                Some(Name::Mapped(text, _)) => Some(text.span),
+            input: match name {
+                Some(Name::Mapped(text, _)) => Some(super::Input::Key(text.span)),
                 _ => None,
             },
         });
         if let Some(parent) = parent {
+            Node::number_element(self.nodes, parent, index);
             match self.nodes[parent].last {
                 Some(last) => self.nodes[last].next = Some(index),
                 None => self.nodes[parent].first = Some(index),

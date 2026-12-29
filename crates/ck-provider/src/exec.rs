@@ -338,6 +338,7 @@ pub enum FailureScope {
 pub enum StreamFailure {
     StoreFull,
     StorageExhausted,
+    StorageIo,
     Gone,
     /// A gateway defect, which another credential would meet too.
     Defect,
@@ -395,7 +396,7 @@ impl ExecError {
     /// The failure of a stream cooker itself ended.
     pub fn stream(cause: StreamFailure) -> Self {
         let (status, scope, code) = match cause {
-            StreamFailure::StoreFull | StreamFailure::StorageExhausted => {
+            StreamFailure::StoreFull | StreamFailure::StorageExhausted | StreamFailure::StorageIo => {
                 (503, FailureScope::Request, "stream.storage_exhausted")
             }
             StreamFailure::Gone => (410, FailureScope::Request, "stream.gone"),
@@ -416,7 +417,8 @@ impl ExecError {
     pub fn stored(error: &ck_stream::Error) -> Self {
         Self::stream(match error {
             ck_stream::Error::StoreFull => StreamFailure::StoreFull,
-            ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => StreamFailure::StorageExhausted,
+            ck_stream::Error::StorageExhausted => StreamFailure::StorageExhausted,
+            ck_stream::Error::Io(_) => StreamFailure::StorageIo,
             ck_stream::Error::Gone => StreamFailure::Gone,
             _ => StreamFailure::Defect,
         })
@@ -525,6 +527,8 @@ mod tests {
         assert_eq!(full.stream_failure, Some(StreamFailure::StoreFull));
         assert_eq!(quota.stream_failure, Some(StreamFailure::StorageExhausted));
 
+        let io = ExecError::stored(&ck_stream::Error::Io(std::io::Error::other("storage")));
+        assert_eq!((io.status, io.stream_failure), (503, Some(StreamFailure::StorageIo)));
         let gone = encoding(codec::Error::Storage(ck_stream::Error::Gone));
         assert_eq!((gone.status, gone.stream_failure), (410, Some(StreamFailure::Gone)));
         assert_eq!(encoding(codec::Error::Schema).stream_failure, None);

@@ -14,7 +14,7 @@ pub(super) type StartRefusal = (ExecError, Option<Rejection>);
 type StartedAttempt = Result<(Arc<Streams>, HeaderMap, u16, Option<Exchange>), StartRefusal>;
 
 pub(super) enum Start {
-    Busy,
+    Storage(StreamFailure),
     Unavailable,
     Ended(Terminal),
     Sent(Box<StartedAttempt>, Option<ck_data_control::lcp::Match>),
@@ -99,9 +99,13 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
-    /// The stream pool filled up before anything went upstream: no attempt was made.
-    fn unsent_full(&self, error: &ExecError) -> bool {
-        !self.usage.sent() && error.stream_failure == Some(StreamFailure::StoreFull)
+    /// No attempt to settle when storage refused the request before dispatch.
+    fn unsent_storage(&self, error: &ExecError) -> Option<StreamFailure> {
+        if self.usage.sent() {
+            return None;
+        }
+        errors::Refusal::storage(error)?;
+        error.stream_failure
     }
 
     fn new(picked: Picked, queue: &crate::observability::usage::UsageQueue) -> Self {
@@ -194,12 +198,12 @@ impl Finalizer {
         let answer = this
             .send(target, wire, client_session.as_deref(), &streams, &mut seen)
             .await;
-        if answer.as_ref().is_err_and(|error| seen.unsent_full(error)) {
+        if let Some(cause) = answer.as_ref().err().and_then(|error| seen.unsent_storage(error)) {
             // Everything is free before the client hears of it: it may send its next request at once.
             drop((usage_reader, usage_handle, publication, streams, seen));
             drop(this);
             drop(attempt);
-            let _ = started.send(Start::Busy);
+            let _ = started.send(Start::Storage(cause));
             return;
         }
         // Count adapters may refuse a locally unsupported endpoint after refencing.

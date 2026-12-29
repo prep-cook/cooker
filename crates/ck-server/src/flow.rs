@@ -137,9 +137,6 @@ fn local_id() -> LocalId {
     LocalId::new(&uuid::Uuid::new_v4().simple().to_string()).expect("32 ASCII digits")
 }
 
-/// A local answer after admission: its status and the response.
-type Local = (u16, Response);
-
 /// The target an attempt binds (`BoundTarget`): ck-provider's candidate and
 /// the configured capability of the target's model.
 type Target = BoundTarget<Arc<ProviderCandidate>, Option<ck_provider::exec::ResolvedModel>, Arc<str>>;

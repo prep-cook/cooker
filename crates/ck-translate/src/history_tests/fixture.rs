@@ -1,6 +1,7 @@
 use crate::responses::history::{Stored, expand, project};
 use ck_provider::codec::{
-    BodyMode, Capability, Operation, RequestEgress, RequestFence, RequestIngress, RequestView, ResponseIngress,
+    BodyMode, Capability, Operation, OwnedRequest, RequestEgress, RequestFence, RequestIngress, RequestView,
+    ResponseIngress,
     document::Document,
     event::{Direction, Identity, LocalId},
     media::Registry,
@@ -17,11 +18,16 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new() -> Self {
+        Self::sized(4 << 20)
+    }
+
+    /// `bytes` for the shared frames, and as much for one exchange's metadata.
+    pub(super) fn sized(bytes: usize) -> Self {
         let directory = std::env::temp_dir().join(format!("ck-history-{}", uuid::Uuid::new_v4()));
         let mut config = Config::new(directory.clone());
-        config.pool_bytes = Some(256 * ck_stream::FRAME_BYTES);
+        config.pool_bytes = Some(bytes);
         config.max_event_bytes = 16 * ck_stream::FRAME_BYTES;
-        config.max_metadata_bytes = 4 * 1024 * 1024;
+        config.max_metadata_bytes = bytes;
         config.header_slots = 16;
         config.workers = 1;
         let store = Store::with_clock(config, Arc::new(ManualClock::default())).unwrap();
@@ -110,21 +116,20 @@ impl Rig {
     ) -> (Writer, Document, Registry) {
         let mut client = self.request(body);
         let (doc, media) = self.read(&mut client);
-        let view = RequestView {
-            document: &doc,
-            media: &media,
+        let new = OwnedRequest {
+            document: doc,
+            media,
             operation: Operation::Generate,
         };
         let mut target = self.store.create().unwrap();
-        let (mut request, mut response) = (request.allocator(), response.allocator());
         let mut request_records = self.store.reader(request.id(), 0).unwrap();
         let mut response_records = self.store.reader(response.id(), 0).unwrap();
         let stored = Stored {
-            request: (&mut request, &mut request_records),
-            response: (&mut response, &mut response_records),
+            request: (request, &mut request_records),
+            response: (response, &mut response_records),
             producer,
         };
-        expand(&mut target, identity(Direction::Request), view, stored).unwrap();
+        expand(&mut target, identity(Direction::Request), new, stored).unwrap();
         let (doc, media) = self.read(&mut target);
         (target, doc, media)
     }
@@ -518,26 +523,43 @@ fn continuation_still_refuses_binary_payloads_in_either_turn() {
     let image = json!({"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAEC"}]}]});
     let text = json!({"model":"m","input":"plain"});
     for (old, new) in [(&image, &text), (&text, &image)] {
-        let mut request = rig.request(old.clone());
-        let mut response = rig.stored(Source::AnthropicText, 1024);
+        let request = rig.request(old.clone());
+        let response = rig.stored(Source::AnthropicText, 1024);
         let mut client = rig.request(new.clone());
         let (document, media) = rig.read(&mut client);
         let mut target = rig.store.create().unwrap();
         let mut requests = rig.store.reader(request.id(), 0).unwrap();
         let mut responses = rig.store.reader(response.id(), 0).unwrap();
         let stored = Stored {
-            request: (&mut request, &mut requests),
-            response: (&mut response, &mut responses),
+            request: (&request, &mut requests),
+            response: (&response, &mut responses),
             producer: CLAUDE_A,
         };
-        let view = RequestView {
-            document: &document,
-            media: &media,
+        let new = OwnedRequest {
+            document,
+            media,
             operation: Operation::Generate,
         };
         assert!(matches!(
-            expand(&mut target, identity(Direction::Request), view, stored),
+            expand(&mut target, identity(Direction::Request), new, stored),
             Err(ck_provider::codec::Error::Unsupported)
         ));
     }
+}
+
+#[test]
+fn continuation_does_not_charge_another_readers_exchange() {
+    let rig = Rig::new();
+    let input = vec![json!({"role":"user","content":"hello"}); 180];
+    let mut first = rig.request(json!({"model":"m","input":input}));
+    let answer = rig.stored(Source::Chat, 4096);
+    // Hold the same quota a concurrent reader of this turn would use.
+    let _held = first.reserve_metadata((4 << 20) - (128 << 10)).unwrap();
+    let (_owner, doc, _media) = rig.expand(json!({"model":"m","input":"again"}), &first, &answer, CODEX_A);
+    assert!(
+        doc.children(doc.required(doc.root(), "messages").unwrap())
+            .unwrap()
+            .count()
+            > 180
+    );
 }

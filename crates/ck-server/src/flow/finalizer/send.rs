@@ -88,7 +88,7 @@ impl Finalizer {
         let departed =
             self.drains && call.socket.is_none() && self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled);
         let answer = answer.map_err(|error| if departed { ended(Terminal::Cancelled) } else { error });
-        if !answer.as_ref().is_err_and(|error| seen.unsent_full(error)) {
+        if !answer.as_ref().is_err_and(|error| seen.unsent_storage(error).is_some()) {
             seen.logical = observe.and_then(|record| record());
         }
         answer

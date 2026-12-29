@@ -604,8 +604,8 @@ The stream pool holds active requests and answers, plus finished streams for opt
 
 At startup, cooker sets aside 64 MiB of the lowest finite cgroup `memory.max` for the rest of the process. The frame pool can use up to four fifths of the remainder. With or without a cgroup limit, the pool cannot exceed 4 GiB or half the backing filesystem's capacity. cooker rounds the pool down to whole 16 KiB frames.
 
-The shared metadata limit is what remains of the cgroup memory limit after the pool and the 64 MiB reserve. Without a cgroup limit, the shared metadata limit is one quarter of the pool or 8 MiB, whichever is larger. Each request and its dependent responses still share an 8 MiB limit.
+The shared metadata limit is what remains of the cgroup memory limit after the pool and the 64 MiB reserve. Without a cgroup limit, cooker sets aside a quarter of the pool size for metadata, or enough for an 8 MiB exchange and a one-eighth reserve, whichever is larger. A request and its dependent responses can use seven eighths of the shared limit, with a minimum of 8 MiB and a maximum of 256 MiB. If the shared limit is below 8 MiB, it takes precedence.
 
 When frames, metadata or stream headers run short, cooker evicts finished exchanges in order of least recent read. It skips protected streams, unsettled attempts and exchanges with attached readers or outstanding reader leases.
 
-If the shared pool cannot admit a new request or Realtime session, cooker returns HTTP 503 `server_busy` with `Retry-After` without sending the request upstream or charging it. A request that exceeds its own storage limit gets no `Retry-After`. If a running request cannot allocate its next frame, its stream ends with `stream.storage_exhausted`.
+If the shared pool cannot admit a new request or Realtime session, cooker returns HTTP 503 `server_busy` with `Retry-After` without sending the request upstream or charging it. A request that exceeds its own storage limit before dispatch gets HTTP 413 without `Retry-After`; shorten or compact the conversation. If a running request cannot allocate its next frame, its stream ends with `stream.storage_exhausted`.

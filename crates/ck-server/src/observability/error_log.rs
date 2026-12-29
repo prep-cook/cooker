@@ -16,7 +16,7 @@ use chrono::{Local, SecondsFormat};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::api::{current_clock, current_request_id};
+use super::api::current_clock;
 use super::capture::projection::HttpMethod;
 use crate::management::api::Management;
 
@@ -49,29 +49,52 @@ fn eligible(request: &Request) -> bool {
                 .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")))
 }
 
-async fn record(State(management): State<Arc<Management>>, request: Request, next: Next) -> Response {
-    let eligible = eligible(&request);
+/// The HTTP middleware sees only the upgrade, not the responses to later turns.
+#[derive(Clone)]
+pub(crate) struct SocketLog(Arc<Management>);
+
+impl SocketLog {
+    pub(crate) fn turn(&self, path: &str, response: &Response) {
+        failed(&self.0, HttpMethod::Get, path, response);
+    }
+}
+
+async fn record(State(management): State<Arc<Management>>, mut request: Request, next: Next) -> Response {
+    if !eligible(&request) {
+        return next.run(request).await;
+    }
+    if request.method() == Method::GET {
+        request.extensions_mut().insert(SocketLog(management.clone()));
+    }
     // A client can make a method up.
     let method = HttpMethod::from(request.method());
     let response = next.run(request).await;
-    let status = response.status().as_u16();
-    if !eligible || status < 400 || status == 499 {
-        return response;
-    }
-    // Only inference paths have an ID.
-    let Some(id) = current_request_id() else {
-        return response;
-    };
-    let max = management.rt.config().logs().error_files_max;
-    if max == 0 {
-        return response;
-    }
     let route = response
         .extensions()
         .get::<MatchedPath>()
         .map_or("unmatched", MatchedPath::as_str);
+    failed(&management, method, route, &response);
+    response
+}
+
+fn failed(management: &Management, method: HttpMethod, route: &str, response: &Response) {
+    let status = response.status().as_u16();
+    if status < 400 || status == 499 {
+        return;
+    }
     let clock = current_clock();
+    let id = clock.request_id();
+    let max = management.rt.config().logs().error_files_max;
+    if id.is_empty() || max == 0 {
+        return;
+    }
     let now = Local::now();
+    // Turns share the upgrade ID and can fail in the same second.
+    let timestamp = if matches!(method, HttpMethod::Get) {
+        "%Y-%m-%dT%H%M%S%f"
+    } else {
+        "%Y-%m-%dT%H%M%S"
+    };
     let name = format!(
         "error-{}-{}-{}.log",
         route
@@ -79,10 +102,10 @@ async fn record(State(management): State<Arc<Management>>, request: Request, nex
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("-"),
-        now.format("%Y-%m-%dT%H%M%S"),
+        now.format(timestamp),
         &id[id.len().saturating_sub(8)..]
     );
-    let facts = json!({
+    let mut facts = json!({
         "time": now.to_rfc3339_opts(SecondsFormat::Millis, false),
         "request_id": id,
         "method": method,
@@ -91,13 +114,15 @@ async fn record(State(management): State<Arc<Management>>, request: Request, nex
         "elapsed_ms": clock.accepted().elapsed().as_millis() as u64,
         "attempts": clock.attempts(),
     });
+    if let Some(reason) = response.extensions().get::<crate::inference::errors::Refusal>() {
+        facts["refused"] = reason.code.into();
+    }
     let dir = management.log_dir.clone();
     management.work.spawn_blocking(move || {
         if let Err(error) = write(&dir, &name, &facts, max) {
             tracing::warn!("failed to write error log: {error}");
         }
     });
-    response
 }
 
 fn write(dir: &Path, name: &str, facts: &Value, max: usize) -> io::Result<()> {

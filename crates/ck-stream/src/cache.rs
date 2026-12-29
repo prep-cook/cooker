@@ -441,6 +441,9 @@ impl Store {
     pub fn capacity_frames(&self) -> u32 {
         self.inner.pool.capacity()
     }
+    pub fn used_metadata_bytes(&self) -> usize {
+        self.inner.retention.metadata.load(Ordering::Acquire)
+    }
     pub fn used_frames(&self) -> u32 {
         self.inner.pool.used()
     }

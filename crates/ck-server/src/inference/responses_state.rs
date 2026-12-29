@@ -171,10 +171,10 @@ pub(crate) fn begin(
     owner: &HistoryScope,
     socket: Option<&SocketKey>,
     upload: &mut Writer,
-    owned: &mut OwnedRequest,
+    mut owned: OwnedRequest,
     identity: Identity,
     config: &ck_config::Config,
-) -> Result<Option<Turn>, Refused> {
+) -> Result<(OwnedRequest, Option<Turn>), Refused> {
     let doc = &owned.document;
     let x = doc.required(doc.root(), "x_ck").map_err(|_| Refused::Defect)?;
     if conversation(doc, x).map_err(|_| Refused::Defect)? {
@@ -184,36 +184,45 @@ pub(crate) fn begin(
     let mut turn = if owned.operation == Operation::CountTokens {
         None
     } else {
-        Some(new_turn(owned, x, socket.is_some(), config)?)
+        Some(new_turn(&owned, x, socket.is_some(), config)?)
     };
     if let Some(previous) = previous(doc, x).map_err(|_| Refused::Defect)? {
         let id = previous.ok_or(Refused::NotFound)?;
         let found = rt.responses.lookup(owner, id, socket).ok_or(Refused::NotFound)?;
         let mut target = rt.streams.create().map_err(stored_error)?;
-        let mut request = found.streams.request().allocator();
-        let mut response = found.streams.response.allocator();
+        let request = found.streams.request();
+        let response = &found.streams.response;
+        let operation = owned.operation;
         let expanded = (|| {
-            let mut request_records = rt.streams.reader(request.id(), 0)?;
-            let mut response_records = rt.streams.reader(response.id(), 0)?;
+            // Reader slots still draw on the stored exchange's quota. Other
+            // readers can release those slots, unlike the new turn's own tables.
+            let records = |id| {
+                rt.streams.reader(id, 0).map_err(|error| match error {
+                    ck_stream::Error::StorageExhausted => ck_stream::Error::StoreFull,
+                    other => other,
+                })
+            };
+            let mut request_records = records(request.id())?;
+            let mut response_records = records(response.id())?;
             history::expand(
                 &mut target,
                 identity,
-                owned.view(),
+                owned,
                 Stored {
-                    request: (&mut request, &mut request_records),
-                    response: (&mut response, &mut response_records),
+                    request: (request, &mut request_records),
+                    response: (response, &mut response_records),
                     producer: provenance::Producer {
                         provider: &found.provider,
                         credential: &found.credential,
                     },
                 },
             )?;
-            read(&rt.streams, &mut target, owned.operation)
+            read(&rt.streams, &mut target, operation)
         })();
         match expanded {
             Ok(expanded) => {
                 std::mem::replace(upload, target).finish(ck_stream::Terminal::Gone);
-                *owned = expanded;
+                owned = expanded;
                 if owned.operation == Operation::Generate
                     && let Some(turn) = &mut turn
                 {
@@ -230,7 +239,7 @@ pub(crate) fn begin(
             }
         }
     }
-    Ok(turn)
+    Ok((owned, turn))
 }
 
 /// The turn the request starts, under its own and the configured retention controls. Only a
@@ -400,7 +409,7 @@ fn retrieval_error(error: codec::Error) -> Response {
     };
     match stored_error(error) {
         Refused::NotFound => not_found(),
-        Refused::StoreFull | Refused::Storage => flow::Protocol::Responses { codex: false }.busy(),
+        Refused::Storage => flow::Protocol::Responses { codex: false }.busy(),
         other => other.response(),
     }
 }
