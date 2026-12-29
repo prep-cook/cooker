@@ -6,6 +6,18 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.4] - 2026-12-30
+
+### Fixed
+
+- The dashboard is gnocchi 0.1.0-alpha.13. It shows the header "Failure rate" of the usage table in full.
+- Inline audio works with an OpenAI API key on the official hosts, including the regional ones. It is sent in the form they accept. (#137)
+- When Claude refuses a request and says why, Responses clients now receive the category and the explanation in `response.error`. (#137)
+- Gemini server-tool signatures no longer attach to client function calls, and a tool-context refusal clears the affected replay entry. (#138)
+- Google Vertex requests keep native thought signatures and replace or drop wrapped signatures that the endpoint rejects. (#138)
+- Gemini Responses preserve thought signatures on the text and reasoning next to server tools, so the next request sends them on the right parts. (#138)
+- When a provider no longer extends a sign-in, cooker renews it about 15 times in its last four days instead of every 30 seconds. Each renewal waits half of the time left, also after a restart. (#135)
+
 ## [0.1.0-alpha.3] - 2026-12-30
 
 ### Fixed
@@ -55,7 +67,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...HEAD
+[0.1.0-alpha.4]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/prep-cook/cooker/releases/tag/v0.1.0-alpha.1
