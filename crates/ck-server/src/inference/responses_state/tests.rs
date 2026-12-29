@@ -264,7 +264,7 @@ fn scattered_record_over_its_exchange_limit_is_final() {
     let mut other = store.create().unwrap();
     stored.append(b"a").unwrap();
     other.append(b"b").unwrap();
-    stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
+    let record = stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
     stored.finish(ck_stream::Terminal::Done);
     let mut reader = store.reader(stored.id(), 1).unwrap();
     let mut own = stored.allocator();
@@ -278,6 +278,11 @@ fn scattered_record_over_its_exchange_limit_is_final() {
     }
     // The request reads its own stream: no other reader can make room for it.
     let error = codec::internal::next(&mut own, &mut reader).err().unwrap();
+    assert!(
+        matches!(error, codec::Error::Storage(ck_stream::Error::StorageExhausted)),
+        "{error:?}"
+    );
+    let error = codec::internal::committed(&mut reader, record).err().unwrap();
     assert!(
         matches!(error, codec::Error::Storage(ck_stream::Error::StorageExhausted)),
         "{error:?}"
@@ -300,7 +305,7 @@ async fn scattered_stored_record_under_pressure_is_retryable() {
     // The second record straddles two frames with another stream's frame in between.
     stored.append(b"a").unwrap();
     other.append(b"b").unwrap();
-    stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
+    let record = stored.append(&vec![0; ck_stream::FRAME_BYTES]).unwrap();
     stored.finish(ck_stream::Terminal::Done);
     let mut reader = store.reader(stored.id(), 1).unwrap();
     let mut decoder = stored.decoder_for(&other).unwrap();
@@ -312,6 +317,11 @@ async fn scattered_stored_record_under_pressure_is_retryable() {
         held.push((writer.reserve_metadata(bytes).unwrap(), writer));
         free -= bytes;
     }
+    let error = codec::internal::committed(&mut reader, record).err().unwrap();
+    assert!(
+        matches!(error, codec::Error::Storage(ck_stream::Error::StoreFull)),
+        "{error:?}"
+    );
     let error = codec::internal::next(&mut decoder, &mut reader).err().unwrap();
     let response = retrieval_error(error);
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
