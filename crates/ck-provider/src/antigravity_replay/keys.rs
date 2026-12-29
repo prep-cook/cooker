@@ -109,7 +109,7 @@ pub(super) fn text_hash(kind: &str, text: &[u8]) -> String {
 
 /// `antigravityReplayPartFingerprint`: the kind and hash of a text part, else empty.
 pub(super) fn fingerprint(part: &Res<'_>) -> (&'static str, String) {
-    if part.get("functionCall").exists() || part.get("functionResponse").exists() {
+    if part.get("functionCall").exists() || part.get("functionResponse").exists() || sig::is_server_tool_part(part) {
         return ("", String::new());
     }
     let text = part.get("text");

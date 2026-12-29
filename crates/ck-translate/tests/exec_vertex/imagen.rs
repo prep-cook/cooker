@@ -198,3 +198,107 @@ async fn a_streamed_service_account_generation_sends_the_gemini_upload() {
     assert!(upload.get("instances").is_none());
     assert_eq!(upload["contents"][0]["parts"][0]["text"], "hi");
 }
+
+const WRAPPED: &str = "EiIKIAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const BARE: &str = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const BYPASS: &str = "skip_thought_signature_validator";
+const COUNT: &str = r#"{"totalTokens":9}"#;
+
+fn signed_history() -> String {
+    json!({"contents":[
+        {"role":"user","parts":[{"text":"hi"}]},
+        {"role":"model","parts":[
+            {"text":"wrapped thought","thought":true,"thoughtSignature":WRAPPED},
+            {"text":"Vertex thought","thought":true,"thoughtSignature":BARE},
+            {"functionCall":{"name":"weather","args":{}},"thoughtSignature":WRAPPED},
+            {"functionCall":{"name":"time","args":{}},"thoughtSignature":WRAPPED},
+            {"functionCall":{"name":"date","args":{}},"thoughtSignature":BARE},
+            {"text":"wrapped text","thoughtSignature":WRAPPED}
+        ]},
+        {"role":"user","parts":[
+            {"functionResponse":{"name":"weather","response":{}}},
+            {"functionResponse":{"name":"time","response":{}}},
+            {"functionResponse":{"name":"date","response":{}}}
+        ]}
+    ]})
+    .to_string()
+}
+
+fn assert_thought_signatures(body: Value, wrapped: bool) {
+    let parts = body["contents"][1]["parts"].as_array().unwrap();
+    let got: Vec<_> = parts.iter().map(|part| part["thoughtSignature"].as_str()).collect();
+    let expected = if wrapped {
+        [
+            Some(WRAPPED),
+            Some(BARE),
+            Some(WRAPPED),
+            Some(WRAPPED),
+            Some(BARE),
+            Some(WRAPPED),
+        ]
+    } else {
+        [None, Some(BARE), Some(BYPASS), None, Some(BARE), None]
+    };
+    assert_eq!(got, expected, "{body}");
+    assert_eq!(parts[0]["text"], "wrapped thought");
+    assert_eq!(parts[5]["text"], "wrapped text");
+}
+
+#[tokio::test]
+async fn google_vertex_replaces_or_drops_wrapped_thought_signatures() {
+    let streams = Streams::new();
+    let body = signed_history();
+    for (key, op, reply, method) in [
+        (true, Operation::Generate, JSON, ":generateContent"),
+        (true, Operation::Generate, SSE, ":streamGenerateContent?alt=sse"),
+        (false, Operation::Generate, JSON, ":generateContent"),
+        (false, Operation::Generate, SSE, ":streamGenerateContent?alt=sse"),
+        (false, Operation::CountTokens, COUNT, ":countTokens"),
+    ] {
+        let google = GoogleProxy::start(if key { vec![reply] } else { vec![TOKEN, reply] }).await;
+        let exchange = if key {
+            let mut cred = credential("vertex", "https://aiplatform.googleapis.com", KEY);
+            cred.attributes
+                .insert("proxy_url".into(), format!("http://{}", google.addr));
+            Exchange::new(cred, MODEL, "/client")
+        } else {
+            account(&google, MODEL)
+        };
+        let mut wire: Value = serde_json::from_str(&body).unwrap();
+        if reply == JSON {
+            wire["generationConfig"] = json!({"candidateCount":2});
+        }
+        let run = run_on_with(
+            &executors_at(&google),
+            &streams,
+            &exchange,
+            Client::Gemini,
+            op,
+            &wire.to_string(),
+            64,
+        )
+        .await;
+        produce(&streams, run.started.unwrap()).await.0.unwrap();
+        let requests = google.requests();
+        let (target, sent) = requests.last().unwrap();
+        assert!(target.ends_with(method), "{target}");
+        assert_thought_signatures(serde_json::from_slice(sent).unwrap(), false);
+    }
+}
+
+#[tokio::test]
+async fn third_party_vertex_keeps_wrapped_and_bare_thought_signatures() {
+    let streams = Streams::new();
+    let upstream = StreamUpstream::start([Reply::sse(SSE)]).await;
+    let run = run(
+        &streams,
+        &upstream,
+        Client::Gemini,
+        Operation::Generate,
+        &signed_history(),
+        64,
+    )
+    .await;
+    produce(&streams, run.started.unwrap()).await.0.unwrap();
+    assert_thought_signatures(json_body(&upstream.captured()[0]), true);
+}

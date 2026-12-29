@@ -306,6 +306,11 @@ impl VertexExecutor {
         if matches!(target.auth, Auth::ApiKey { .. }) {
             headers.set("User-Agent", "cooker");
         }
+        let body = if vertex_openapi::is_google_host(url) {
+            crate::signature::strip_vertex_wrapped_signatures(body)
+        } else {
+            body
+        };
         // A count is not generation usage.
         let (usage, generation) = (client_side.usage, method != Method::CountTokens);
         if generation {

@@ -376,6 +376,9 @@ impl<'a> Index<'a> {
                 if items.len() > MAX_REPLAY_ITEMS || bytes > MAX_REPLAY_BYTES {
                     return Some(items);
                 }
+                if sig::is_server_tool_part(part) {
+                    continue;
+                }
                 let mut signature = ag::native_part_signature(part);
                 if !has_native_signature(&signature) {
                     signature.clear();

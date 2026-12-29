@@ -1,7 +1,6 @@
 # Items over the caps when the gate was adopted (tools/check-rust-size.py).
 fn crates/ck-config/src/resources/document.rs::split 129
 fn crates/ck-config/src/validate.rs::parse_duration 84
-fn crates/ck-provider/src/antigravity_replay/accumulate.rs::Accumulator::observe_part 131
 fn crates/ck-provider/src/antigravity_request/merge.rs::merge_stream 91
 fn crates/ck-provider/src/claude/alias.rs::plan 123
 fn crates/ck-provider/src/claude/alias/restore.rs::Resolver::resolve 110
@@ -72,9 +71,9 @@ fn crates/ck-provider/src/xlate/antigravity_gemini.rs::rewrite_function_names 89
 fn crates/ck-provider/src/xlate/antigravity_responses.rs::rewrite_claude_reasoning 100
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses/contents.rs::part_from_block 84
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response.rs::EvidenceLog::record 91
-fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/non_stream.rs::non_stream 394
+fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/non_stream.rs::non_stream 356
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/parts.rs::State::function_call 175
-fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/parts.rs::State::part 199
+fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/parts.rs::State::part 184
 fn crates/ck-provider/src/xlate/apply_patch_responses.rs::Bridge::resolve 132
 fn crates/ck-provider/src/xlate/apply_patch_responses/dispatcher.rs::State::expand_dispatcher 278
 fn crates/ck-provider/src/xlate/apply_patch_responses/dispatcher_stream.rs::State::transform 98

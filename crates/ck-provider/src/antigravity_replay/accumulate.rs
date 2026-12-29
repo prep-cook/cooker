@@ -164,41 +164,13 @@ impl Accumulator {
         if !has_native_signature(&signature) {
             signature.clear();
         }
+        if sig::is_server_tool_part(part) {
+            self.server_tool_boundary(signature);
+            return;
+        }
         let call = part.get("functionCall");
         if call.exists() {
-            if matches!(self.last_kind, "text" | "thought") {
-                self.flush(self.last_kind);
-            }
-            if signature.is_empty() {
-                if let Some(i) = self.pending.iter().rposition(|p| p.kind.is_empty()) {
-                    signature = self.pending.remove(i).signature;
-                }
-            } else {
-                self.pending.retain(|p| !p.kind.is_empty());
-            }
-            if let Some(key) = tool_call_key(&call) {
-                let dedupe = if signature.is_empty() {
-                    [&key[..], format!("\x00part:{pi}").as_bytes()].concat()
-                } else {
-                    [&key[..], b"\x00", &signature].concat()
-                };
-                if !self.seen_calls.insert(dedupe) {
-                    return;
-                }
-            }
-            let key = call_key(&call.get("name").bytes(), call.get("args").raw(), b"");
-            let occurrence = self.call_occurrences.get(&key).copied().unwrap_or(0);
-            if !key.is_empty() {
-                self.call_occurrences.insert(key, occurrence + 1);
-            }
-            if let Some(item) = call_item(self.content_index, pi, occurrence, &call, &signature) {
-                let item = with_context_hash(item, &self.context_hash);
-                self.append(item);
-                if !signature.is_empty() {
-                    self.seen_signatures.insert(signature);
-                }
-            }
-            self.last_kind = "function_call";
+            self.observe_call(&call, pi, signature);
             return;
         }
 
@@ -207,6 +179,10 @@ impl Accumulator {
         let text_bytes = text.bytes();
         let semantic = text.exists() && !text_bytes.is_empty();
         let signature_only = !signature.is_empty() && !semantic;
+        if signature_only && kind != "thought" && self.last_kind == "server_tool" {
+            self.seen_signatures.insert(signature);
+            return;
+        }
         if signature_only && self.last_kind == "function_call" {
             if !self.seen_signatures.contains(&signature) {
                 self.attach_to_last_call(&signature);
@@ -218,44 +194,7 @@ impl Accumulator {
             if kind != "thought" {
                 kind = "text";
             }
-            if !signature.is_empty() {
-                let (visible_empty, thought_empty) = (self.visible.is_empty(), self.thought.is_empty());
-                let mut kept = vec![];
-                for pending in std::mem::take(&mut self.pending) {
-                    // A signature still waiting for text of this kind binds to this part.
-                    let unbound = if pending.kind == kind {
-                        (kind == "text" && visible_empty) || (kind == "thought" && thought_empty)
-                    } else {
-                        pending.kind.is_empty()
-                    };
-                    if unbound {
-                        if pending.signature == signature {
-                            self.seen_signatures.remove(&signature);
-                        }
-                        continue;
-                    }
-                    kept.push(pending);
-                }
-                self.pending = kept;
-                if self.pending.iter().any(|p| p.kind == kind && p.signature != signature) {
-                    self.flush(kind);
-                }
-            }
-            if matches!(self.last_kind, "text" | "thought") && self.last_kind != kind {
-                self.flush(self.last_kind);
-            }
-            if kind == "thought" {
-                if self.thought.is_empty() {
-                    self.thought_part = pi;
-                }
-                self.thought.extend_from_slice(&text_bytes);
-            } else {
-                if self.visible.is_empty() {
-                    self.visible_part = pi;
-                }
-                self.visible.extend_from_slice(&text_bytes);
-            }
-            self.last_kind = kind;
+            self.collect_text(kind, &text_bytes, pi, &signature);
         }
         let mut accepted = false;
         if !signature.is_empty() && !self.seen_signatures.contains(&signature) {
@@ -287,6 +226,102 @@ impl Accumulator {
                 _ => {}
             }
         }
+    }
+
+    fn server_tool_boundary(&mut self, signature: Vec<u8>) {
+        // Bind the leading signature before discarding carriers that cannot cross the tool boundary.
+        if ((self.last_kind == "text" && !self.visible.is_empty())
+            || (self.last_kind == "thought" && !self.thought.is_empty()))
+            && let Some(pending) = self.pending.iter_mut().rfind(|p| p.kind.is_empty())
+        {
+            pending.kind = self.last_kind;
+        }
+        self.flush("thought");
+        self.flush("text");
+        for pending in self.pending.drain(..) {
+            self.seen_signatures.remove(&pending.signature);
+        }
+        if !signature.is_empty() {
+            self.seen_signatures.insert(signature);
+        }
+        self.last_kind = "server_tool";
+    }
+
+    fn observe_call(&mut self, call: &Res<'_>, pi: i64, mut signature: Vec<u8>) {
+        if matches!(self.last_kind, "text" | "thought") {
+            self.flush(self.last_kind);
+        }
+        if signature.is_empty() {
+            if let Some(i) = self.pending.iter().rposition(|p| p.kind.is_empty()) {
+                signature = self.pending.remove(i).signature;
+            }
+        } else {
+            self.pending.retain(|p| !p.kind.is_empty());
+        }
+        if let Some(key) = tool_call_key(call) {
+            let dedupe = if signature.is_empty() {
+                [&key[..], format!("\x00part:{pi}").as_bytes()].concat()
+            } else {
+                [&key[..], b"\x00", &signature].concat()
+            };
+            if !self.seen_calls.insert(dedupe) {
+                return;
+            }
+        }
+        let key = call_key(&call.get("name").bytes(), call.get("args").raw(), b"");
+        let occurrence = self.call_occurrences.get(&key).copied().unwrap_or(0);
+        if !key.is_empty() {
+            self.call_occurrences.insert(key, occurrence + 1);
+        }
+        if let Some(item) = call_item(self.content_index, pi, occurrence, call, &signature) {
+            let item = with_context_hash(item, &self.context_hash);
+            self.append(item);
+            if !signature.is_empty() {
+                self.seen_signatures.insert(signature);
+            }
+        }
+        self.last_kind = "function_call";
+    }
+
+    fn collect_text(&mut self, kind: &'static str, text: &[u8], pi: i64, signature: &[u8]) {
+        if !signature.is_empty() {
+            let (visible_empty, thought_empty) = (self.visible.is_empty(), self.thought.is_empty());
+            let mut kept = vec![];
+            for pending in std::mem::take(&mut self.pending) {
+                // A signature still waiting for text of this kind binds to this part.
+                let unbound = if pending.kind == kind {
+                    (kind == "text" && visible_empty) || (kind == "thought" && thought_empty)
+                } else {
+                    pending.kind.is_empty()
+                };
+                if unbound {
+                    if pending.signature == signature {
+                        self.seen_signatures.remove(signature);
+                    }
+                    continue;
+                }
+                kept.push(pending);
+            }
+            self.pending = kept;
+            if self.pending.iter().any(|p| p.kind == kind && p.signature != signature) {
+                self.flush(kind);
+            }
+        }
+        if matches!(self.last_kind, "text" | "thought") && self.last_kind != kind {
+            self.flush(self.last_kind);
+        }
+        if kind == "thought" {
+            if self.thought.is_empty() {
+                self.thought_part = pi;
+            }
+            self.thought.extend_from_slice(text);
+        } else {
+            if self.visible.is_empty() {
+                self.visible_part = pi;
+            }
+            self.visible.extend_from_slice(text);
+        }
+        self.last_kind = kind;
     }
 
     /// `flushPendingThoughtSignaturesForKind`: pending signatures of `kind` become items
