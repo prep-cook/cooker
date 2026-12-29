@@ -15,7 +15,7 @@ English / [繁體中文](README.zh-TW.md) / [简体中文](README.zh-CN.md)
 
 </div>
 
-> **Alpha.** cooker is tested against simulated providers, not yet with real accounts. A later alpha may not read the data of an earlier one.
+> **Ready to use, still alpha.** cooker runs with real Codex accounts. The other providers are tested against simulated servers, not yet with real accounts. A later alpha may not read the data of an earlier one.
 
 cooker receives requests from coding tools and SDKs, picks an account or API key that can serve the model, and sends the request to that provider. Its dashboard, [gnocchi](https://github.com/prep-cook/gnocchi), shows what cooker does and changes its settings. cooker runs as a Linux Docker image that includes gnocchi, and keeps its configuration in SQLite.
 
@@ -25,6 +25,7 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 
 - **Clients:** the OpenAI, Anthropic and Gemini protocols, for tools such as Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor and Zed. See [client setup](docs/CLIENTS.md).
 - **Accounts:** sign in to Claude, Codex, Antigravity, GitHub Copilot, Kimi, xAI, Devin or Meta, or add Vertex AI.
+- **Quota:** what each account has left, Codex credits and resets, and a test request for one account.
 - **API keys:** Claude, Codex, Gemini, Vertex AI, xAI, Meta and OpenAI-compatible services.
 - **Client keys:** an expiry, a limit in tokens or US dollars, and an off switch for each key. See [limits of a client key](docs/CONFIGURATION.md#limits-of-a-client-key).
 - **Routing:** five strategies, session affinity, and a cooldown for accounts that reach a limit. See [several accounts](docs/MULTI-ACCOUNT.md).
@@ -37,7 +38,7 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 You need Linux 5.14 or newer and Docker. Get the image:
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.2
 ```
 
 Start it with a strong dashboard password and a named volume for its data:
@@ -47,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.1
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.2
 curl http://127.0.0.1:8317/healthz
 ```
 
@@ -76,6 +77,8 @@ Check each provider's terms before you use a subscription through cooker.
 Sign in to accounts, add API keys, and switch an account off:
 
 ![gnocchi's Accounts page with accounts and API keys grouped by provider](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/accounts.webp)
+
+![Details of a Codex account with its limits, credits and usage resets](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/account.webp)
 
 Compare requests and failures over time and by provider:
 
