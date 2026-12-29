@@ -223,11 +223,12 @@ pub(crate) fn prepare(req: &ExecRequest, model: &str, payload: Vec<u8>) -> Resul
     ))
 }
 
-/// `clearAntigravityReasoningReplayOnInvalidSignature`: a 400 that mentions a signature
-/// drops the ledger entry the request read.
+/// A signature or tool context refusal drops the ledger entry the request read.
 pub(crate) fn clear_on_invalid_signature(scope: &Scope, status: u16, body: &[u8]) {
-    // "thoughtsignature" and "thought_signature" both contain "signature".
-    if scope.valid() && status == 400 && lower_bytes(body).contains("signature") {
-        scope.clear();
+    if scope.valid() && status == 400 {
+        let body = lower_bytes(body);
+        if body.contains("signature") || body.contains("does not match with tool call context") {
+            scope.clear();
+        }
     }
 }

@@ -247,6 +247,29 @@ fn contents(contents: &str) -> Vec<u8> {
     format!(r#"{{"request":{{"contents":[{contents}]}}}}"#).into_bytes()
 }
 
+#[test]
+fn server_tools_do_not_supply_replay_signatures() {
+    for kind in ["toolCall", "toolResponse", "tool_call", "tool_response"] {
+        let history = |part: &str| contents(&format!(r#"{{"role":"model","parts":[{{"text":"note"}},{part}]}}"#));
+        let signed = history(&format!(r#"{{"{kind}":{{}},"thoughtSignature":"{SIGNATURE}"}}"#));
+        assert!(Index::new(&signed).items_from_request().unwrap().is_empty(), "{kind}");
+    }
+}
+
+#[test]
+fn server_tools_do_not_match_replay_signatures() {
+    let item = signature_item(0, 1, SIGNATURE.as_bytes(), "text", &text_hash("text", b"tool"));
+    for kind in ["toolCall", "toolResponse", "tool_call", "tool_response"] {
+        let target = contents(&format!(
+            r#"{{"role":"model","parts":[{{"text":"note"}},{{"{kind}":{{}},"text":"tool"}}]}}"#
+        ));
+        assert!(
+            apply_items(&target, std::slice::from_ref(&item), &Schemas::new()).is_none(),
+            "{kind}"
+        );
+    }
+}
+
 /// `turns` tool rounds, each a call under the ID `id` gives it and its response.
 fn tool_history(turns: usize, id: impl Fn(usize) -> Vec<u8>, signed: bool) -> Vec<u8> {
     let output = "o".repeat(4096);

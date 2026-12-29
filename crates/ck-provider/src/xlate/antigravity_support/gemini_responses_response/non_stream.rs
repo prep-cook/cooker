@@ -9,6 +9,8 @@ enum Output {
     Detached(usize),
 }
 
+type Reasoning = (Vec<u8>, Vec<u8>, &'static str, &'static str);
+
 #[allow(unused_assignments)]
 pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     let root = unwrap_response_root(gj::parse(body));
@@ -16,58 +18,11 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
     let sanitized = sanitized_tool_name_map(ctx.original_request);
     let identities = reverse_identity_map(request);
 
-    let mut resp =
-        br#"{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null}"#
-            .to_vec();
     let (_, status, incomplete_details) = terminal_state(&finish_reason(&root));
-    gj::set_str(&mut resp, "status", status);
-    if let Some(details) = incomplete_details {
-        gj::set_raw(&mut resp, "incomplete_details", details);
-    }
-    if status == "failed" {
-        gj::set_raw(&mut resp, "error", MALFORMED_FUNCTION_CALL_ERROR);
-    }
-    let mut id = root.get("responseId").bytes().into_owned();
-    if id.is_empty() {
-        id = format!(
-            "resp_{:x}_{}",
-            now_nanos(),
-            RESPONSE_IDS.fetch_add(1, Ordering::Relaxed) + 1
-        )
-        .into_bytes();
-    }
-    if !id.starts_with(b"resp_") {
-        id = [&b"resp_"[..], &id].concat();
-    }
-    gj::set_str(&mut resp, "id", &id);
-    let mut created_at = now_unix();
-    let create_time = root.get("createTime");
-    if create_time.exists()
-        && let Some(t) = parse_rfc3339_unix(&create_time.bytes())
-    {
-        created_at = t;
-    }
-    gj::set_int(&mut resp, "created_at", created_at);
-    let model_version = root.get("modelVersion");
-    let model_version = model_version.exists().then(|| model_version.bytes().into_owned());
-    if !request.is_empty() {
-        let req = unwrap_request_root(gj::parse(request));
-        copy_request_fields(
-            &mut resp,
-            &req.raw,
-            "",
-            Echo {
-                model: model_version.as_deref(),
-                ..Echo::default()
-            },
-        );
-    } else if let Some(version) = &model_version {
-        gj::set_str(&mut resp, "model", version);
-    }
-    let rid = id.strip_prefix(b"resp_").unwrap_or(&id).to_vec();
+    let (mut resp, rid) = response_shell(&root, request, status, incomplete_details);
 
     // (text, signature, direction, target)
-    let mut reasoning_outputs: Vec<(Vec<u8>, Vec<u8>, &str, &str)> = vec![];
+    let mut reasoning_outputs: Vec<Reasoning> = vec![];
     let mut function_outputs: Vec<(Vec<u8>, Vec<u8>)> = vec![];
     let mut message_outputs: Vec<(Vec<u8>, Vec<Vec<u8>>)> = vec![];
     let mut detached_outputs: Vec<(Vec<u8>, &str, &str)> = vec![];
@@ -119,16 +74,48 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
         };
     }
 
+    let mut server_signatures = HashSet::new();
     let parts = root.get("candidates.0.content.parts");
     if parts.is_array() {
+        let mut last_server_tool = false;
         for (key, p) in parts.array().iter().enumerate() {
             let explicit = [p.get("partIndex"), p.get("index")].into_iter().find(Res::exists);
             let part_index = explicit.as_ref().map_or(key as i64, Res::int);
-            let mut signature = upstream_signature(ctx.model, &p.get("thoughtSignature").bytes());
-            if signature.is_empty() {
-                signature = upstream_signature(ctx.model, &p.get("thought_signature").bytes());
+            let mut signature = part_signature(ctx.model, p);
+            let text = p.get("text").bytes().into_owned();
+            if is_server_tool_part(p) {
+                // A leading signature belongs to the thought buffered before this tool.
+                if reasoning_enc.is_empty()
+                    && !reasoning_text.is_empty()
+                    && let Some(Output::Detached(i)) = order.last()
+                    && detached_outputs[*i].1 == NEXT
+                {
+                    reasoning_enc = std::mem::take(&mut detached_outputs[*i].0);
+                    (reasoning_direction, reasoning_target) = (STANDALONE, TEXT);
+                    order.pop();
+                }
+                flush_reasoning!();
+                flush_message!();
+                rune_offset = 0;
+                while matches!(order.last(), Some(Output::Detached(i)) if detached_outputs[*i].1 == NEXT) {
+                    order.pop();
+                }
+                if !signature.is_empty() {
+                    server_signatures.insert(signature);
+                }
+                last_server_tool = true;
+                continue;
             }
-            if p.get("thought").bool() {
+            let fc = p.get("functionCall");
+            let is_thought = p.get("thought").bool();
+            if !is_thought && text.is_empty() && !fc.exists() {
+                if last_server_tool || server_signatures.contains(&signature) {
+                    continue;
+                }
+            } else {
+                last_server_tool = false;
+            }
+            if is_thought {
                 flush_message!();
                 rune_offset = 0;
                 if !signature.is_empty() && !reasoning_enc.is_empty() && signature != reasoning_enc {
@@ -144,8 +131,7 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
                 }
                 continue;
             }
-            let text = p.get("text").bytes().into_owned();
-            if p.get("text").exists() && !text.is_empty() {
+            if !text.is_empty() {
                 let mut message_signature = vec![];
                 if !signature.is_empty() {
                     if !reasoning_text.is_empty() && reasoning_enc.is_empty() {
@@ -176,7 +162,6 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
                 }
                 continue;
             }
-            let fc = p.get("functionCall");
             if fc.exists() {
                 if !reasoning_text.is_empty() && reasoning_enc.is_empty() && !signature.is_empty() {
                     reasoning_enc = std::mem::take(&mut signature);
@@ -336,32 +321,11 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
         match *output {
             Output::Detached(i) => {
                 let (signature, direction, target) = &detached_outputs[i];
-                if !reasoning_signatures.contains(signature) {
+                if !reasoning_signatures.contains(signature) && !server_signatures.contains(signature) {
                     append_detached(&mut outputs, signature, direction, target);
                 }
             }
-            Output::Reasoning(i) => {
-                let (text, signature, direction, target) = &reasoning_outputs[i];
-                let reasoning_id = if reasoning_outputs.len() > 1 {
-                    [b"rs_", &rid[..], format!("_{i}").as_bytes()].concat()
-                } else {
-                    [&b"rs_"[..], &rid].concat()
-                };
-                let mut item = br#"{"id":"","type":"reasoning","encrypted_content":""}"#.to_vec();
-                gj::set_str(&mut item, "id", &reasoning_id);
-                let encrypted = if !signature.is_empty() && !direction.is_empty() {
-                    encrypted_content(ctx.model, signature, direction, target)
-                } else {
-                    signature.clone()
-                };
-                gj::set_str(&mut item, "encrypted_content", &encrypted);
-                if !text.is_empty() {
-                    let mut summary = br#"{"type":"summary_text","text":""}"#.to_vec();
-                    gj::set_str(&mut summary, "text", text);
-                    gj::set_raw(&mut item, "summary", gj::join(&[summary]));
-                }
-                outputs.push(item);
-            }
+            Output::Reasoning(i) => outputs.push(reasoning_item(ctx.model, &rid, i, &reasoning_outputs)),
             Output::Message(i) => {
                 if has_grounding && !ws_appended {
                     outputs.push(ws_item.clone());
@@ -403,4 +367,84 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
         gj::set_raw(&mut resp, "usage", usage.json());
     }
     Ok(resp)
+}
+
+fn response_shell(
+    root: &Res<'_>,
+    request: &[u8],
+    status: &str,
+    incomplete_details: Option<&str>,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut resp =
+        br#"{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null}"#
+            .to_vec();
+    gj::set_str(&mut resp, "status", status);
+    if let Some(details) = incomplete_details {
+        gj::set_raw(&mut resp, "incomplete_details", details);
+    }
+    if status == "failed" {
+        gj::set_raw(&mut resp, "error", MALFORMED_FUNCTION_CALL_ERROR);
+    }
+    let mut id = root.get("responseId").bytes().into_owned();
+    if id.is_empty() {
+        id = format!(
+            "resp_{:x}_{}",
+            now_nanos(),
+            RESPONSE_IDS.fetch_add(1, Ordering::Relaxed) + 1
+        )
+        .into_bytes();
+    }
+    if !id.starts_with(b"resp_") {
+        id = [&b"resp_"[..], &id].concat();
+    }
+    gj::set_str(&mut resp, "id", &id);
+    let mut created_at = now_unix();
+    let create_time = root.get("createTime");
+    if create_time.exists()
+        && let Some(t) = parse_rfc3339_unix(&create_time.bytes())
+    {
+        created_at = t;
+    }
+    gj::set_int(&mut resp, "created_at", created_at);
+    let model_version = root.get("modelVersion");
+    let model_version = model_version.exists().then(|| model_version.bytes().into_owned());
+    if !request.is_empty() {
+        let req = unwrap_request_root(gj::parse(request));
+        copy_request_fields(
+            &mut resp,
+            &req.raw,
+            "",
+            Echo {
+                model: model_version.as_deref(),
+                ..Echo::default()
+            },
+        );
+    } else if let Some(version) = &model_version {
+        gj::set_str(&mut resp, "model", version);
+    }
+    let rid = id.strip_prefix(b"resp_").unwrap_or(&id).to_vec();
+    (resp, rid)
+}
+
+fn reasoning_item(model: &str, rid: &[u8], i: usize, reasoning: &[Reasoning]) -> Vec<u8> {
+    let (text, signature, direction, target) = &reasoning[i];
+    let reasoning_id = if reasoning.len() > 1 {
+        [b"rs_", rid, format!("_{i}").as_bytes()].concat()
+    } else {
+        [&b"rs_"[..], rid].concat()
+    };
+    let mut item = br#"{"id":"","type":"reasoning","encrypted_content":""}"#.to_vec();
+    gj::set_str(&mut item, "id", &reasoning_id);
+    let encrypted = if !signature.is_empty() && !direction.is_empty() {
+        encrypted_content(model, signature, direction, target)
+    } else {
+        signature.clone()
+    };
+    gj::set_str(&mut item, "encrypted_content", &encrypted);
+    if !text.is_empty() {
+        let mut summary = br#"{"type":"summary_text","text":""}"#.to_vec();
+        gj::set_str(&mut summary, "text", text);
+        gj::set_raw(&mut item, "summary", gj::join(&[summary]));
+    }
+    item
 }

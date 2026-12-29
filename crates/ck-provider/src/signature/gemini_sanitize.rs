@@ -61,7 +61,7 @@ fn delete_part_signature_fields(payload: &mut Vec<u8>) {
     }
 }
 
-fn is_server_tool_part(part: &Res<'_>) -> bool {
+pub(crate) fn is_server_tool_part(part: &Res<'_>) -> bool {
     ["toolCall", "tool_call", "toolResponse", "tool_response"]
         .iter()
         .any(|k| part.get(k).exists())
@@ -163,6 +163,45 @@ pub fn sanitize_gemini_request_thought_signatures(payload: &[u8], contents_path:
         return payload.to_vec();
     }
     out
+}
+
+/// Vertex expects its own signature envelope. Keep all other parts as sent.
+pub(crate) fn strip_vertex_wrapped_signatures(body: Vec<u8>) -> Vec<u8> {
+    let mut edits = Vec::new();
+    json::get(&body, "contents").each(|_, content| {
+        let model = content.get("role").bytes() == b"model".as_slice();
+        let mut call_seen = false;
+        content.get("parts").each(|_, part| {
+            if !model || is_server_tool_part(&part) {
+                return true;
+            }
+            let call = part.get("functionCall").exists();
+            let first_call = call && !call_seen;
+            if call || !part.get("thought").bool() {
+                call_seen = call;
+            }
+            let (signature, present) = part_thought_signature(&part);
+            if present && super::gemini::is_wrapped_signature(&signature) {
+                let mut updated = part.raw().to_vec();
+                delete_part_signature_fields(&mut updated);
+                if first_call {
+                    json::set_str(
+                        &mut updated,
+                        "thoughtSignature",
+                        GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR,
+                    );
+                }
+                edits.push((part.index..part.index + part.raw().len(), updated));
+            }
+            true
+        });
+        true
+    });
+    if edits.is_empty() {
+        body
+    } else {
+        crate::replay::splice(&body, &edits)
+    }
 }
 
 fn needs_sanitize(contents: &Res<'_>) -> bool {

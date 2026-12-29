@@ -75,15 +75,15 @@ impl State {
             .into_iter()
             .find(Res::exists)
             .map_or(-1, |p| p.int());
-        let mut signature = upstream_signature(&self.model, &part.get("thoughtSignature").bytes());
-        if signature.is_empty() {
-            signature = upstream_signature(&self.model, &part.get("thought_signature").bytes());
-        }
+        let signature = part_signature(&self.model, part);
         let function_call = part.get("functionCall");
         let text = part.get("text");
         let text_value = text.bytes().into_owned();
         let is_thought = part.get("thought").bool();
-        let kind = if is_thought {
+        let server_tool = is_server_tool_part(part);
+        let kind = if server_tool {
+            "server_tool"
+        } else if is_thought {
             "thought"
         } else if function_call.exists() {
             "function"
@@ -92,33 +92,18 @@ impl State {
         } else {
             "unknown"
         };
-        let current_part_index = if explicit >= 0 {
-            self.current_logical_part_index = explicit;
-            self.current_part_kind = kind;
-            self.has_seen_first_part = true;
-            self.text_part_run_active = kind == "text";
-            explicit
-        } else if !self.has_seen_first_part {
-            self.has_seen_first_part = true;
-            self.current_logical_part_index = 0;
-            self.current_part_kind = kind;
-            if kind == "text" {
-                self.text_part_run_active = true;
-            }
-            0
-        } else {
-            let advance = index_in_chunk > 0
-                || kind != self.current_part_kind
-                || kind == "function"
-                || (kind == "text" && !self.text_part_run_active);
-            if advance {
-                self.current_logical_part_index += 1;
-                self.current_part_kind = kind;
-                self.text_part_run_active = kind == "text";
-            }
-            self.current_logical_part_index
-        };
+        let current_part_index = self.logical_part_index(explicit, index_in_chunk, kind);
 
+        if self.skip_server_tool_part(
+            server_tool,
+            is_thought,
+            function_call.exists(),
+            &text_value,
+            &signature,
+            out,
+        ) {
+            return true;
+        }
         if function_call.exists() && !self.pending_reasoning_signature.is_empty() {
             let pending = std::mem::take(&mut self.pending_reasoning_signature);
             if signature.is_empty() {
@@ -268,6 +253,61 @@ impl State {
             return self.function_call(&function_call, explicit, valid, out);
         }
         true
+    }
+
+    fn skip_server_tool_part(
+        &mut self,
+        server_tool: bool,
+        is_thought: bool,
+        has_call: bool,
+        text: &[u8],
+        signature: &[u8],
+        out: &mut Vec<Vec<u8>>,
+    ) -> bool {
+        if server_tool {
+            let pending = std::mem::take(&mut self.pending_reasoning_signature);
+            if !pending.is_empty() && matches!(self.last_semantic_kind, TEXT | FUNCTION) {
+                self.emit_trailing_detached_reasoning(&pending, out);
+            }
+            self.finalize_reasoning(out);
+            self.finalize_message(out);
+            self.last_semantic_kind = "server_tool";
+        } else if self.last_semantic_kind != "server_tool" || is_thought || has_call || !text.is_empty() {
+            return false;
+        }
+        if !signature.is_empty() {
+            self.seen_reasoning_signatures.insert(signature.to_vec());
+        }
+        true
+    }
+
+    fn logical_part_index(&mut self, explicit: i64, index_in_chunk: i64, kind: &'static str) -> i64 {
+        if explicit >= 0 {
+            self.current_logical_part_index = explicit;
+            self.current_part_kind = kind;
+            self.has_seen_first_part = true;
+            self.text_part_run_active = kind == "text";
+            explicit
+        } else if !self.has_seen_first_part {
+            self.has_seen_first_part = true;
+            self.current_logical_part_index = 0;
+            self.current_part_kind = kind;
+            if kind == "text" {
+                self.text_part_run_active = true;
+            }
+            0
+        } else {
+            let advance = index_in_chunk > 0
+                || kind != self.current_part_kind
+                || kind == "function"
+                || (kind == "text" && !self.text_part_run_active);
+            if advance {
+                self.current_logical_part_index += 1;
+                self.current_part_kind = kind;
+                self.text_part_run_active = kind == "text";
+            }
+            self.current_logical_part_index
+        }
     }
 
     fn function_call(&mut self, fc: &Res<'_>, explicit: i64, valid: bool, out: &mut Vec<Vec<u8>>) -> bool {

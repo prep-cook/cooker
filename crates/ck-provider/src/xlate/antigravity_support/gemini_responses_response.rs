@@ -2,7 +2,7 @@
 
 use crate::json::{self as gj, Res};
 use crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR;
-use crate::signature::{Provider, provider_from_model_name};
+use crate::signature::{Provider, is_server_tool_part, provider_from_model_name};
 use crate::xlate::antigravity_support::claude_responses_response::{Echo, copy_request_fields, pick_request};
 use crate::xlate::antigravity_support::gemini_responses::{
     ANY, FUNCTION, NEXT, PREVIOUS, STANDALONE, TEXT, cache_text_signatures, encode_carrier,
@@ -346,6 +346,15 @@ fn upstream_signature(model: &str, raw: &[u8]) -> Vec<u8> {
         return trimmed.to_vec();
     }
     raw.to_vec()
+}
+
+fn part_signature(model: &str, part: &Res<'_>) -> Vec<u8> {
+    let signature = upstream_signature(model, &part.get("thoughtSignature").bytes());
+    if signature.is_empty() {
+        upstream_signature(model, &part.get("thought_signature").bytes())
+    } else {
+        signature
+    }
 }
 
 fn grounding_exists(grounding: &Option<Vec<u8>>) -> bool {

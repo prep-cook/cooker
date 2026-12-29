@@ -428,7 +428,9 @@ fn reasoning_item(
             return i + 1;
         }
     }
-    if let Some(content) = reasoning_model_content(&thought_text, &visible_text, &signature, native) {
+    let standalone_thought = is(&dir, STANDALONE) && is(&tgt, TEXT);
+    if let Some(content) = reasoning_model_content(&thought_text, &visible_text, &signature, native, standalone_thought)
+    {
         contents.push(content);
     }
     i

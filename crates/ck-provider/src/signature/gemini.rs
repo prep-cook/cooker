@@ -38,6 +38,11 @@ pub(super) fn validate_gemini_signature(raw: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+pub(super) fn is_wrapped_signature(raw: &[u8]) -> bool {
+    let sig = super::payload_without_provider_prefix(raw);
+    sig.starts_with(b"E") && decode(sig).is_ok_and(|decoded| has_known_envelope(&decoded))
+}
+
 fn decode(sig: &[u8]) -> Result<Vec<u8>, Error> {
     if sig.len() > MAX_GEMINI_THOUGHT_SIGNATURE_LEN {
         return err(format!(

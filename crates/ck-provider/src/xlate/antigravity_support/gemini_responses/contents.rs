@@ -283,6 +283,7 @@ pub(super) fn reasoning_model_content(
     visible_text: &[u8],
     signature: &[u8],
     native: bool,
+    standalone_thought: bool,
 ) -> Option<Vec<u8>> {
     let mut content = br#"{"role":"model","parts":[]}"#.to_vec();
     let real_signature = !signature.is_empty() && signature != GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes();
@@ -294,6 +295,9 @@ pub(super) fn reasoning_model_content(
             }
             let mut carrier = br#"{"text":"","thoughtSignature":""}"#.to_vec();
             gj::set_str(&mut carrier, "thoughtSignature", signature);
+            if standalone_thought {
+                gj::set_bool(&mut carrier, "thought", true);
+            }
             parts.push(carrier);
         } else {
             if !thought_text.is_empty() {
