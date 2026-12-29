@@ -1,6 +1,7 @@
 //! Timestamps and access token expiry.
 
 use super::*;
+use crate::kimi_http::{NANOS, refresh_at, unix_nanos};
 
 type Time = chrono::DateTime<chrono::Utc>;
 
@@ -9,14 +10,8 @@ type Time = chrono::DateTime<chrono::Utc>;
 /// and a range failure must not read as Go's zero time.
 type GoTime = i128;
 
-const NANOS: i128 = 1_000_000_000;
-
 /// Go's zero time, 0001-01-01T00:00:00Z: `IsZero` treats it as unset.
 const ZERO: GoTime = -62_135_596_800 * NANOS;
-
-fn go_now(now: Time) -> GoTime {
-    i128::from(now.timestamp()) * NANOS + i128::from(now.timestamp_subsec_nanos())
-}
 
 /// Go's `int64(f)` for a JSON number (decoded as float64). Go leaves an out-of-range
 /// result to the platform: amd64 gives `math.MinInt64`, arm64 saturates as Rust does.
@@ -287,9 +282,8 @@ fn expiry(siwc: &Map<String, Value>) -> Option<GoTime> {
         .or_else(|| jwt_exp(text(siwc, "access_token")).filter(|t| *t != ZERO))
 }
 
-/// Go `CodexSIWCNeedsRefresh`: `None` when the partition cannot refresh (no refresh
-/// token or client ID), else whether it is due at `now`: no access token, five minutes
-/// before its expiry, five minutes after its last refresh, or now when neither is known.
+/// This partition has its own five-minute lead and grant time. Without a refresh
+/// token and client ID it cannot refresh.
 pub fn refresh_due(credential: &crate::credential::Credential, now: Time) -> Option<bool> {
     let siwc = partition(credential)?;
     if text(siwc, "refresh_token").is_empty() || text(siwc, "client_id").is_empty() {
@@ -298,11 +292,11 @@ pub fn refresh_due(credential: &crate::credential::Credential, now: Time) -> Opt
     if text(siwc, "access_token").is_empty() {
         return Some(true);
     }
-    let (now, lead) = (go_now(now), 5 * 60 * NANOS);
-    if let Some(expiry) = expiry(siwc) {
-        return Some(expiry - lead <= now);
-    }
+    let (now, lead) = (unix_nanos(now), 5 * 60 * NANOS);
     let last = lookup_time(siwc, &["last_refresh", "lastRefresh"]).filter(|t| *t != ZERO);
+    if let Some(expiry) = expiry(siwc) {
+        return Some(now >= refresh_at(expiry, last, lead));
+    }
     Some(last.is_none_or(|last| last + lead <= now))
 }
 
@@ -311,5 +305,5 @@ pub(crate) fn access_usable(credential: &crate::credential::Credential, now: Tim
     !access_token(credential).is_empty()
         && partition(credential)
             .and_then(expiry)
-            .is_none_or(|exp| exp > go_now(now))
+            .is_none_or(|exp| exp > unix_nanos(now))
 }
