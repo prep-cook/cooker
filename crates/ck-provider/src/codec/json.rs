@@ -81,9 +81,13 @@ struct Key {
 #[derive(Clone, Copy)]
 enum Mode {
     Idle,
+    Skip { array: bool },
     String { start: u64, key: bool, node: Option<usize> },
     Atom { start: u64 },
 }
+
+/// A member of a trusted record to index, given its enclosing name and key.
+pub(crate) type KeepMember = fn(&Source, Option<Span>, Span) -> Result<bool>;
 
 /// Incremental strict JSON scanner. `advance` reads only newly appended input.
 ///
@@ -99,6 +103,7 @@ pub struct Scanner {
     key_heads: HashMap<(usize, u64), usize>,
     hash: std::collections::hash_map::RandomState,
     mode: Mode,
+    keep: Option<KeepMember>,
     offset: u64,
     source_id: Option<u64>,
     max_bytes: u64,
@@ -119,6 +124,7 @@ impl Scanner {
             key_heads: HashMap::new(),
             hash: Default::default(),
             mode: Mode::Idle,
+            keep: None,
             offset: 0,
             source_id: None,
             max_bytes,
@@ -246,6 +252,11 @@ impl Scanner {
             end: source.len(),
         })?;
         loop {
+            if let Mode::Skip { array } = self.mode {
+                decode::skip(&mut cursor, array)?;
+                self.offset = cursor.offset();
+                self.mode = Mode::Idle;
+            }
             self.skip_plain(&mut cursor)?;
             let Some(byte) = cursor.next_byte()? else {
                 return Ok(());
@@ -282,7 +293,7 @@ impl Scanner {
                 self.atom(source, Span { start, end: at })?;
                 self.mode = Mode::Idle;
             }
-            Mode::Idle => {}
+            Mode::Idle | Mode::Skip { .. } => {}
         }
         if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
             return Ok(());
@@ -353,6 +364,9 @@ impl Scanner {
                 let kind = if byte == b'{' { Kind::Object } else { Kind::Array };
                 let node = self.value(kind, Span { start: at, end: 0 })?;
                 self.reserve(0, 1, 0)?;
+                if kind == Kind::Array && self.keep.is_some() {
+                    self.mode = Mode::Skip { array: true };
+                }
                 self.frames.push(Frame {
                     node,
                     expect: if byte == b'{' {
@@ -418,6 +432,13 @@ impl Scanner {
 
     fn key(&mut self, source: &Source, span: Span, document: Option<&super::document::Document>) -> Result<()> {
         let parent = self.frames.last().ok_or(Error::Json)?.node;
+        if let Some(keep) = self.keep
+            && !keep(source, self.nodes[parent].key, span)?
+        {
+            self.frames.last_mut().unwrap().expect = Expect::Comma;
+            self.mode = Mode::Skip { array: false };
+            return Ok(());
+        }
         let mut hash = self.hash.build_hasher();
         let mut name = NameHash::default();
         let mut decoded = Decoded::new(source, span)?;
@@ -505,6 +526,14 @@ impl Scanner {
         };
         self.value(kind, span)?;
         Ok(())
+    }
+
+    /// Index only the selected object members, leaving arrays empty. The producer has
+    /// already validated the complete record, including the values skipped here.
+    pub(crate) fn project(mut self, source: &Source, keep: KeepMember) -> Result<Self> {
+        self.keep = Some(keep);
+        self.finish(source)?;
+        Ok(self)
     }
 
     pub fn finish(&mut self, source: &Source) -> Result<()> {

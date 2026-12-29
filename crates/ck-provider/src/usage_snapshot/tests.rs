@@ -75,10 +75,14 @@ fn root_keeps_explicit_zero_in_each_count_position() {
 }
 
 fn stream() -> (std::path::PathBuf, Store, Writer, Emitter) {
+    stream_with_limit(2 * FRAME_BYTES)
+}
+
+fn stream_with_limit(limit: usize) -> (std::path::PathBuf, Store, Writer, Emitter) {
     let dir = std::env::temp_dir().join(format!("ck-usage-{}", uuid::Uuid::new_v4()));
     let mut cfg = Config::new(dir.clone());
     cfg.pool_bytes = Some(32 * FRAME_BYTES);
-    cfg.max_event_bytes = 2 * FRAME_BYTES;
+    cfg.max_event_bytes = limit;
     cfg.max_metadata_bytes = 64 * 1024;
     cfg.header_slots = 4;
     cfg.workers = 1;
@@ -188,4 +192,152 @@ async fn a_late_service_tier_can_cross_frames() {
     drop((writer, checking));
     store.shutdown().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+async fn large_usage(protocol: &str, value: String) -> Option<CanonicalUsage> {
+    let (dir, mut store, mut writer, mut emitter) = stream_with_limit(32 * FRAME_BYTES);
+    emitter
+        .emit(
+            &mut writer,
+            Kind::ResponseStart,
+            Scope::default(),
+            |_| Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let body =
+        format!(r#", "usage":{{"native":{{"protocol":"{protocol}","value":{value}}},"total_tokens":7,"final":true}}"#);
+    emitter
+        .emit(
+            &mut writer,
+            Kind::Usage,
+            Scope::default(),
+            |e| e.bytes(body.as_bytes()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let reader = store.reader(writer.id(), 0).unwrap();
+    writer.finish(Terminal::Done);
+    let (usage, _) = read(writer.allocator(), reader).await;
+    drop(writer);
+    store.shutdown().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    usage.attempt().cloned()
+}
+
+#[tokio::test]
+async fn large_usage_skips_unread_nodes() {
+    let value = format!(
+        r#"{{"codex_rollout_budget_units":1.2300,"extra":[0{}]}}"#,
+        ",0".repeat(200_000)
+    );
+    assert_eq!(
+        large_usage("responses", value).await,
+        Some(CanonicalUsage {
+            total_tokens: Some(7),
+            dimensions: vec![("codex_rollout_budget_units", Dimension::Decimal("1.2300".into()))],
+            final_snapshot: true,
+            ..Default::default()
+        })
+    );
+}
+
+#[tokio::test]
+async fn large_usage_reads_tier_and_nested_counts_after_unknown_members() {
+    let value = format!(
+        r#"{{"more":[["雪\"}}]",0{0}]],"server_tool_use":{{"other":[0{0}],"web_\u0073earch_requests":3}},"service_tier":"priority"}}"#,
+        ",0".repeat(100_000)
+    );
+    assert_eq!(
+        large_usage("anthropic", value).await,
+        Some(CanonicalUsage {
+            total_tokens: Some(7),
+            service_tier: Some("priority".into()),
+            dimensions: vec![("web_search_requests", Dimension::Count(3))],
+            final_snapshot: true,
+            ..Default::default()
+        })
+    );
+}
+
+#[tokio::test]
+async fn projected_usage_matches_full_decode_for_choices_and_named_scopes() {
+    let (dir, mut store, mut writer, mut emitter) = stream();
+    let mut full = store.reader(writer.id(), 0).unwrap();
+    let reader = store.reader(writer.id(), 0).unwrap();
+    emitter
+        .emit(
+            &mut writer,
+            Kind::ResponseStart,
+            Scope::default(),
+            |_| Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    internal::next(&mut writer, &mut full).unwrap();
+    let mut expected = Usage::default();
+    for (choice_index, scope) in [(Some(0), ""), (Some(1), ""), (None, r#", "scope":"tool""#)] {
+        emitter
+            .emit(
+                &mut writer,
+                Kind::Usage,
+                Scope {
+                    choice_index,
+                    ..Default::default()
+                },
+                |e| {
+                    e.bytes(scope.as_bytes())?;
+                    e.bytes(
+                        br#", "usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25,"reasoning_tokens":2"#,
+                    )?;
+                    e.bytes(br#", "input_uncached_tokens":7,"cache_read_tokens":3,"cache_write_tokens":10"#)?;
+                    e.bytes(br#", "cache_write_by_ttl":{"300":1,"3600":2,"1800":3,"43200":4},"final":true"#)?;
+                    e.bytes(br#", "native":{"value":{"prompt_tokens_details":{"audio_tokens":1,"text_tokens":[1,2]}"#)?;
+                    e.bytes(br#", "completion_tokens_details":{"accepted_prediction_tokens":2}},"protocol":"chat"}}"#)
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        let (_, doc) = internal::next(&mut writer, &mut full).unwrap();
+        observe(&doc, &mut expected).unwrap();
+    }
+    writer.finish(Terminal::Done);
+    let (usage, _) = read(writer.allocator(), reader).await;
+    assert_eq!(usage, expected);
+    drop((writer, full));
+    store.shutdown().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn large_unread_members_before_the_usage_do_not_lose_it() {
+    let (dir, mut store, mut writer, mut emitter) = stream_with_limit(32 * FRAME_BYTES);
+    let unread = format!("[0{}]", ",0".repeat(100_000));
+    for (kind, body) in [
+        (Kind::ResponseStart, format!(r#", "extra":{unread},"model":"m""#)),
+        (
+            Kind::Chunk,
+            format!(r#", "choices":[{{"logprobs":{{"content":{unread}}}}}],"service_tier":"priority""#),
+        ),
+        (Kind::Usage, r#", "usage":{"total_tokens":7,"final":true}"#.to_owned()),
+    ] {
+        emitter
+            .emit(
+                &mut writer,
+                kind,
+                Scope::default(),
+                |e| e.bytes(body.as_bytes()),
+                |_| Ok(()),
+            )
+            .unwrap();
+    }
+    let reader = store.reader(writer.id(), 0).unwrap();
+    writer.finish(Terminal::Done);
+    let (usage, facts) = read(writer.allocator(), reader).await;
+    drop(writer);
+    store.shutdown().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(facts.model.as_deref(), Some("m"));
+    assert_eq!(facts.service_tier.as_deref(), Some("priority"));
+    assert_eq!(usage.attempt().and_then(|usage| usage.total_tokens), Some(7));
 }

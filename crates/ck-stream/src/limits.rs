@@ -8,6 +8,7 @@ use crate::{
 pub const MAX_POOL_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// 256 MiB per exchange (Settled 41).
 pub const MAX_STREAM_FRAMES: u32 = 16_384;
+const DEFAULT_EVENT_BYTES: usize = 16 << 20;
 const MIN_EXCHANGE_METADATA: usize = 8 * 1024 * 1024;
 // Reserve an eighth when the exchange minimum fits. A 15,000-item continuation fits in the
 // remaining 168 MiB of a 1 GiB container.
@@ -41,7 +42,7 @@ impl Config {
             pool_bytes: None,
             startup_reserve_bytes: None,
             max_frames: None,
-            max_event_bytes: 1024 * 1024,
+            max_event_bytes: DEFAULT_EVENT_BYTES,
             max_metadata_bytes: 0,
             cache_ttl: Duration::from_secs(3600),
             // Two headers for each of the 65,536 possible request IDs. Empty streams need
@@ -118,8 +119,14 @@ impl Config {
         if !(4..=MAX_STREAM_FRAMES).contains(&max_frames) || max_frames > pool_frames {
             return Err(invalid("max_frames must be between 4 and min(16384, pool_frames)"));
         }
-        if self.max_event_bytes == 0
-            || self.max_event_bytes > max_frames as usize * FRAME_BYTES
+        // A small pool can hold less than one full event. Only the default shrinks to fit.
+        let frame_bytes = max_frames as usize * FRAME_BYTES;
+        let max_event_bytes = match self.max_event_bytes {
+            DEFAULT_EVENT_BYTES => DEFAULT_EVENT_BYTES.min(frame_bytes),
+            limit => limit,
+        };
+        if max_event_bytes == 0
+            || max_event_bytes > frame_bytes
             || self.cache_ttl.is_zero()
             || self.header_slots == 0
             || self.workers == 0
@@ -138,7 +145,7 @@ impl Config {
             pool_frames,
             startup_reserve_frames,
             max_frames,
-            max_event_bytes: self.max_event_bytes,
+            max_event_bytes,
             max_metadata_bytes,
             total_metadata_bytes,
             cache_ttl: self.cache_ttl,
@@ -211,6 +218,7 @@ mod tests {
         assert_eq!(limits.total_metadata_bytes, 1 << 30);
         for mib in [1, 32, 33] {
             let tiny = config.resolve_caps(mib << 20, None).unwrap();
+            assert_eq!(tiny.max_event_bytes, mib.min(16) << 20);
             assert_eq!(tiny.max_metadata_bytes, 8 << 20);
             assert!(tiny.total_metadata_bytes > tiny.max_metadata_bytes);
         }
@@ -252,6 +260,8 @@ mod tests {
     #[test]
     fn small_pool_derives_quota_and_rejects_explicit_overcommit() {
         let mut config = Config::new(PathBuf::from("/unused"));
+        config.max_event_bytes = 11 * F;
+        assert!(config.resolve_caps(10 * F, None).is_err());
         config.max_event_bytes = 2 * F;
         let limits = config.resolve_caps(10 * F, None).unwrap();
         assert_eq!(limits.pool_frames, 10);

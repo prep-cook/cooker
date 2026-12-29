@@ -312,6 +312,31 @@ impl StringDecoder {
     }
 }
 
+/// Skip one member after its key, or the contents of an array, in validated JSON. Leave
+/// the delimiter for the scanner so it closes the enclosing frame or reads the next key.
+pub(super) fn skip(cursor: &mut Cursor<'_>, array: bool) -> Result<()> {
+    let mut depth = 0;
+    let mut quoted = false;
+    while let Some(&byte) = cursor.rest()?.first() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                cursor.skip(1);
+                cursor.next_byte()?.ok_or(Error::Truncated)?;
+                continue;
+            }
+            _ if quoted => {}
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' if depth == 0 => return Ok(()),
+            b']' | b'}' => depth -= 1,
+            b',' if !array && depth == 0 => return Ok(()),
+            _ => {}
+        }
+        cursor.skip(1);
+    }
+    Err(Error::Truncated)
+}
+
 impl super::Scanner {
     /// Steps over the plain ASCII that the open string holds next in `cursor`'s frame. Such a
     /// byte is one whole character, so it moves the positions and leaves no decoder state.
