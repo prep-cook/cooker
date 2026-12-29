@@ -191,6 +191,7 @@ fn ws_error(payload: &[u8]) -> Option<ExecError> {
     if let Some(mut error) = codex_ws::ws_error(&text_payload, false) {
         let xai = response::status_error(error.status, payload);
         error.status = xai.status;
+        error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
         if xai.retry_after.is_some() {
             error.retry_after = xai.retry_after;
         }
@@ -214,7 +215,9 @@ fn ws_error(payload: &[u8]) -> Option<ExecError> {
         gj::set_raw(&mut out, "error", node.raw());
     }
     // Go keeps any int status; ExecError carries u16 (a larger code reads as 500).
-    Some(response::status_error(u16::try_from(status).unwrap_or(500), &out))
+    let mut error = response::status_error(u16::try_from(status).unwrap_or(500), &out);
+    error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
+    Some(error)
 }
 
 /// `xaiBareWebsocketErrorStatus`.

@@ -384,7 +384,7 @@ async fn produce<I: ResponseIngress>(
 /// The upstream body failed before `done`: the ingress publishes the upstream failure
 /// without completing the response, and the attempt fails with the body error's own scope.
 async fn cut<I: ResponseIngress>(mut ingress: I, mut writer: Writer, error: ExecError) -> Result<(), ExecError> {
-    match ingress.fail(&mut writer, error.status, "upstream") {
+    match ingress.body_failed(&mut writer, &error) {
         Ok(()) => {
             writer.finish(Terminal::UpstreamError);
             Err(error)
@@ -494,6 +494,7 @@ fn failure(lease: &Lease) -> Option<ExecError> {
         status: u16,
         scope: String,
         message: String,
+        reported_error: Option<Box<crate::reported_error::ReportedError>>,
     }
     let mut record = Vec::with_capacity(lease.record().len() as usize);
     let visited = lease.visit(|chunk| record.extend_from_slice(chunk));
@@ -507,7 +508,9 @@ fn failure(lease: &Lease) -> Option<ExecError> {
                 "upstream" => crate::upstream::scope_for(failure.status),
                 _ => FailureScope::Request,
             };
-            Some(ExecError::local(failure.status, scope, failure.message))
+            let mut error = ExecError::local(failure.status, scope, failure.message);
+            error.reported_error = failure.reported_error;
+            Some(error)
         }
         _ => None,
     }

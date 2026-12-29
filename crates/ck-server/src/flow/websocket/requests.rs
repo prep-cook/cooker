@@ -1,6 +1,7 @@
 //! Error frames for the Responses WebSocket.
 
 use axum::http::HeaderMap;
+use ck_provider::reported_error::{TEXT_LIMIT, redact};
 use serde_json::Value;
 
 use crate::http::gojson::{self, Obj};
@@ -30,7 +31,7 @@ pub(super) fn sanitize_error_text(status: u16, text: &str) -> String {
         trimmed
     };
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(trimmed) else {
-        return truncate(&redact(trimmed), 2048);
+        return truncate(&redact(trimmed), TEXT_LIMIT);
     };
     let error = root.get("error").filter(|e| e.is_object()).or_else(|| {
         root.get("response")
@@ -50,7 +51,7 @@ pub(super) fn sanitize_error_text(status: u16, text: &str) -> String {
 
 fn sanitize_node(v: &Value) -> Value {
     match v {
-        Value::String(s) => Value::String(truncate(&redact(s), 2048)),
+        Value::String(s) => Value::String(truncate(&redact(s), TEXT_LIMIT)),
         Value::Object(m) => Value::Object(
             m.iter()
                 .map(|(k, v)| {
@@ -68,19 +69,6 @@ fn sanitize_node(v: &Value) -> Value {
         Value::Array(a) => Value::Array(a.iter().map(sanitize_node).collect()),
         other => other.clone(),
     }
-}
-
-fn redact(text: &str) -> String {
-    static VALUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(?i)((?:"?(?:api[_-]?key|access[_-]?token|token|authorization|secret)"?)\s*[=:]\s*"?)([^\s"&,;}]+)"#,
-        )
-        .unwrap()
-    });
-    static BEARER: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+").unwrap());
-    let text = VALUE.replace_all(text, "${1}[REDACTED]");
-    BEARER.replace_all(&text, "Bearer [REDACTED]").into_owned()
 }
 
 fn truncate(text: &str, limit: usize) -> String {

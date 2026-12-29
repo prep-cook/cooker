@@ -330,6 +330,16 @@ pub(crate) fn upstream_failure(
     status: u16,
     scope: &'static str,
 ) -> Result<()> {
+    upstream_failure_with(emitter, owner, status, scope, None)
+}
+
+pub(crate) fn upstream_failure_with(
+    emitter: &mut event::Emitter,
+    owner: &mut Writer,
+    status: u16,
+    scope: &'static str,
+    reported: Option<&crate::reported_error::ReportedError>,
+) -> Result<()> {
     emitter.emit(
         owner,
         event::Kind::Error,
@@ -344,7 +354,8 @@ pub(crate) fn upstream_failure(
             e.bytes(b",\"message\":")?;
             e.string(timeout.unwrap_or("Invalid boundary input"))?;
             e.bytes(b",\"scope\":")?;
-            e.string(scope)
+            e.string(scope)?;
+            reported.map_or(Ok(()), |detail| detail.write(e))
         },
         |_| Ok(()),
     )?;
@@ -427,6 +438,10 @@ pub trait ResponseIngress {
     /// upstream failure with `status` and the `error` event `scope`. `Closed` once the ingress
     /// published its terminal record or failed.
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()>;
+
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> Result<()> {
+        self.fail(owner, error.status, "upstream")
+    }
 }
 pub trait ResponseEgress {
     fn advance(

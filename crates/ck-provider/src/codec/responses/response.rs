@@ -175,26 +175,18 @@ impl Ingress {
         Ok(())
     }
     fn failure(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
-        if !self.state.terminal || self.state.held {
-            codec::upstream_failure(&mut self.state.emitter, owner, status, scope)?;
-            self.state.terminal = true;
-            self.state.held = false;
-        }
-        Ok(())
+        self.state.failure(owner, status, scope, None)
     }
 }
 impl codec::ResponseIngress for Ingress {
     fn explicit_protocol_error(&self) -> Option<codec::ExplicitProtocolError> {
         self.state.explicit_protocol_error
     }
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> Result<()> {
+        self.fail_with(owner, error.status, "upstream", error.reported_error.as_deref())
+    }
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
-        crate::boundary::enter(
-            self.owner,
-            owner,
-            self.failed || (self.state.terminal && !self.state.held),
-        )?;
-        self.failed = true;
-        self.failure(owner, status, scope)
+        self.fail_with(owner, status, scope, None)
     }
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
         // SSE permits further blank lines after the terminal event.

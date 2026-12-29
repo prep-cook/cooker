@@ -63,6 +63,7 @@ pub(crate) fn status_error(status: u16, headers: http::HeaderMap, body: Bytes) -
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 

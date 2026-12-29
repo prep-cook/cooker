@@ -187,17 +187,31 @@ impl codec::ResponseIngress for Ingress {
         self.handle(owner, result)
     }
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
+        self.fail_with(owner, status, scope, None)
+    }
+
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> Result<()> {
+        self.fail_with(owner, error.status, "upstream", error.reported_error.as_deref())
+    }
+}
+impl Ingress {
+    fn fail_with(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        reported: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
         crate::boundary::enter(self.owner, owner, self.failed || self.state.terminal)?;
         self.failed = true;
         // Held audio is published once, without its media end, before the failure.
         self.state.flush_audio(owner, true)?;
         self.state.emit_usage(owner, true)?;
-        codec::upstream_failure(&mut self.state.emitter, owner, status, scope)?;
+        codec::upstream_failure_with(&mut self.state.emitter, owner, status, scope, reported)?;
         self.state.terminal = true;
         Ok(())
     }
-}
-impl Ingress {
+
     fn handle(&mut self, owner: &mut Writer, result: Result<()>) -> Result<()> {
         let Err(error) = result else { return Ok(()) };
         if !self.state.terminal && !matches!(error, Error::Storage(_)) {
@@ -351,7 +365,7 @@ impl State {
             return Err(Error::Closed);
         }
         if self.reports_error(doc)? {
-            return Err(Error::Schema);
+            return self.upstream_error(owner, doc);
         }
         let changed = self.ensure_start(owner, Some(doc))?;
         self.metadata_chunk(owner, doc, wire, changed)?;

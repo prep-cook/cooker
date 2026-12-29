@@ -33,6 +33,7 @@ pub mod quota_signals;
 pub mod redact;
 mod refresh_flight;
 pub mod registry;
+pub mod reported_error;
 pub(crate) mod schema;
 pub mod session;
 mod sign_in;

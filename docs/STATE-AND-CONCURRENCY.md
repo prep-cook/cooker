@@ -93,6 +93,7 @@ Modules: `ck-server/src/management/api/session.rs`, `passkeys.rs`, `passkeys/cer
 - The usage queue is in memory, behind a mutex, with a retention time (`ck-server/src/observability/usage.rs`). A RESP subscriber receives records instead.
 - Request counts of upstream API keys are in memory (`credential_store/outcomes.rs`).
 - Request observations are files written by one owner (`ck-server/src/observability/capture/`). `observability/logging.rs` writes the application log and `error_log.rs` the `error-*.log` files.
+- The `cooker: request` line adds `upstream_code` and `upstream_type` for failed attempts. A missing value is `-`. A value longer than 64 characters or containing characters outside `[A-Za-z0-9_.-]` is `other`. The line never includes the upstream message.
 
 A restart or crash empties the queue and the request counts.
 

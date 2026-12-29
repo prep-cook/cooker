@@ -173,7 +173,9 @@ async fn read_to(ws: &mut wreq::ws::WebSocket, kind: &str) -> Value {
     tokio::time::timeout(WAIT, async {
         while let Some(frame) = ws.next().await {
             let frame: Value = serde_json::from_str(frame.unwrap().to_text().unwrap()).unwrap();
-            if frame["type"] == kind {
+            if frame["type"] == kind
+                || (kind == "failure" && matches!(frame["type"].as_str(), Some("error" | "response.failed")))
+            {
                 return frame;
             }
         }
@@ -439,4 +441,149 @@ async fn shutdown_does_not_wait_for_a_departed_clients_turn() {
     assert!(service.terminate().success());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(service.remaining(), 30);
+}
+
+const POLICY_REFUSAL: &str = r#"{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"cyber_policy","message":"The test policy refused this request.","param":"input","request_id":"req_hidden"}}"#;
+const PROMPT_REFUSAL: &str = r#"{"type":"response.failed","response":{"id":"up_1","status":"failed","output":[],"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"The test prompt was invalid.","param":"input"}}}"#;
+const RATE_LIMIT: &str = r#"{"type":"error","status":429,"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"private rate account"}}"#;
+const SERVICE_ERROR: &str = r#"{"type":"response.failed","response":{"id":"up_1","status":"failed","output":[],"error":{"status":500,"type":"server_error","code":"server_error","message":"private service account"}}}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_socket_refusal_after_created_keeps_its_reason() {
+    let script = Script {
+        created: &EVENTS[..1],
+        released: &[POLICY_REFUSAL],
+        ..Script::default()
+    };
+    let (mock, mut service) = fixture("codex", "gpt-5.4", true, script).await;
+    let mut ws = socket(service.port).await;
+    ws.send(wreq::ws::message::Message::text(create().to_string()))
+        .await
+        .unwrap();
+    let created = read_to(&mut ws, "response.created").await;
+    assert_ne!(created["response"]["id"], "up_1");
+    mock.release.notify_one();
+    let error = read_to(&mut ws, "failure").await;
+    assert_eq!(
+        error,
+        json!({"type":"error","sequence_number":1,"code":"cyber_policy",
+        "message":"The test policy refused this request.","param":"input"})
+    );
+    let failed = read_to(&mut ws, "response.failed").await;
+    assert_eq!(
+        failed["response"]["error"],
+        json!({"code":"cyber_policy","message":"The test policy refused this request."})
+    );
+    assert_failure_log(
+        &service,
+        400,
+        "cyber_policy",
+        "invalid_request_error",
+        "The test policy refused",
+    );
+    drop(ws);
+    assert!(service.terminate().success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_socket_failure_after_text_only_explains_request_faults() {
+    for (status, released, log_code, kind, message) in [
+        (
+            400,
+            &[PROMPT_REFUSAL][..],
+            "invalid_prompt",
+            "invalid_request_error",
+            "The test prompt was invalid.",
+        ),
+        (
+            429,
+            &[RATE_LIMIT][..],
+            "rate_limit_exceeded",
+            "rate_limit_error",
+            "private rate account",
+        ),
+        (
+            500,
+            &[SERVICE_ERROR][..],
+            "server_error",
+            "server_error",
+            "private service account",
+        ),
+    ] {
+        let script = Script {
+            created: &EVENTS[..OPEN],
+            released,
+            ..Script::default()
+        };
+        let (mock, mut service) = fixture("codex", "gpt-5.4", true, script).await;
+        let mut ws = socket(service.port).await;
+        ws.send(wreq::ws::message::Message::text(create().to_string()))
+            .await
+            .unwrap();
+        let mut delta = read_to(&mut ws, "response.output_text.delta").await;
+        if delta["delta"] == "" {
+            delta = read_to(&mut ws, "response.output_text.delta").await;
+        }
+        assert_eq!(delta["delta"], "hi");
+        mock.release.notify_one();
+        let terminal = read_to(&mut ws, "failure").await;
+        let failed = if status == 400 {
+            assert_eq!(terminal["type"], "error", "{terminal}");
+            assert_eq!(terminal["code"], log_code);
+            assert_eq!(terminal["message"], message);
+            assert_eq!(terminal["param"], "input");
+            read_to(&mut ws, "response.failed").await
+        } else {
+            assert_eq!(terminal["type"], "response.failed", "{terminal}");
+            terminal
+        };
+        let expected = if status == 400 {
+            json!({"code":log_code,"message":message})
+        } else {
+            json!({"code":"server_error","message":"Response failed"})
+        };
+        assert_eq!(failed["response"]["error"], expected);
+        assert_ne!(failed["response"]["id"], "up_1");
+        assert_failure_log(&service, status, log_code, kind, message);
+        drop(ws);
+        assert!(service.terminate().success());
+    }
+}
+
+fn assert_failure_log(service: &Service, status: u16, code: &str, kind: &str, message: &str) {
+    let lines = service.wait_lines("demo route=", 1);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.starts_with("cooker: request "), "{line}");
+    assert!(line.contains(&format!(" status={status} ")), "{line}");
+    assert!(
+        line.ends_with(&format!(" upstream_code={code} upstream_type={kind}")),
+        "{line}"
+    );
+    assert!(!line.contains(message), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_stream_refusal_in_a_buffered_http_answer_keeps_openai_fields() {
+    let script = Script {
+        answer: &[EVENTS[0], PROMPT_REFUSAL],
+        ..Script::default()
+    };
+    let (_, mut service) = fixture("codex", "gpt-5.4", false, script).await;
+    let reply = wreq::Client::new()
+        .post(format!("http://127.0.0.1:{}/v1/responses", service.port))
+        .header("authorization", format!("Bearer {CLIENT_KEY}"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"fast","input":"hi","store":false}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 400);
+    let value: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    assert_eq!(
+        value,
+        json!({"error": {"code":"invalid_prompt","type":"invalid_request_error",
+        "param":"input","message":"The test prompt was invalid."}})
+    );
+    assert!(service.terminate().success());
 }

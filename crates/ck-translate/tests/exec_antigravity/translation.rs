@@ -26,6 +26,48 @@ fn with_responses(s: &mut Value, streaming: bool, replies: &[Value]) {
 }
 
 #[tokio::test]
+async fn antigravity_stream_refusal_after_text_keeps_its_reason() {
+    for name in [
+        "openai_stream",
+        "claude_stream_gemini_model",
+        "responses_stream",
+        "gemini_stream",
+    ] {
+        let streams = Streams::new();
+        let mut scenario = scenario(name);
+        let text = response(&[json!({"text":"Partial answer"})], None);
+        let refusal = json!({"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid input"}});
+        with_responses(&mut scenario, true, &[text, refusal]);
+        let run = run(&streams, &scenario).await;
+        let (outcome, published, _) = produce(&streams, run.started.unwrap()).await;
+        let error = outcome.unwrap_err();
+        assert_eq!(error.status, 400, "{name}");
+        assert_eq!(published.terminal, Some(Terminal::UpstreamError), "{name}");
+        let text = published
+            .records
+            .iter()
+            .map(|r| String::from_utf8_lossy(r))
+            .collect::<String>();
+        assert!(text.contains("Partial answer"), "{name}: {text}");
+        let error: Value = published
+            .records
+            .iter()
+            .find_map(|record| {
+                let record = std::str::from_utf8(record).unwrap();
+                let record = record.strip_prefix("event: x_ck.error\n")?;
+                let data = record.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+                Some(serde_json::from_str(data).unwrap())
+            })
+            .expect("canonical stream error");
+        assert_eq!(
+            error["reported_error"]["client"]["message"], "Invalid input",
+            "{name}: {error}"
+        );
+        assert_eq!(error["reported_error"]["client"]["rpc_status"], "INVALID_ARGUMENT");
+    }
+}
+
+#[tokio::test]
 async fn translation_parallel_chat_calls_keep_stream_wide_indices() {
     let streams = Streams::new();
     let mut s = scenario("openai_stream");

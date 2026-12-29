@@ -499,18 +499,20 @@ impl Egress {
             self.release_parked(owner, output)?;
             self.last(owner, output)?;
         }
-        let status = crate::boundary::error_status(kind, event)?;
+        let detail = crate::boundary::ClientError::new(event)?;
+        let status = detail.status(crate::boundary::error_status(kind, event)?)?;
         self.emit(owner, output, |e| {
             e.bytes(b"{\"error\":{\"code\":")?;
             e.unsigned(status.into())?;
             e.bytes(b",\"message\":")?;
-            e.string(if kind == Kind::Cancelled {
+            let fallback = if kind == Kind::Cancelled {
                 "Request cancelled"
             } else {
                 codec::upstream_timeout_message(status.into()).unwrap_or("Incomplete upstream response")
-            })?;
+            };
+            detail.write("message", e, fallback)?;
             e.bytes(b",\"status\":")?;
-            e.string(gemini_status(status))?;
+            detail.write("rpc_status", e, gemini_status(status))?;
             e.bytes(b"}}")
         })?;
         if self.framing == Framing::JsonArray {

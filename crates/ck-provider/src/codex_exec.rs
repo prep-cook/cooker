@@ -294,6 +294,13 @@ impl ResponseIngress for CodexIngress {
         }
     }
 
+    fn body_failed(&mut self, owner: &mut Writer, error: &ExecError) -> codec::Result<()> {
+        match self {
+            Self::Responses(ingress) => ingress.body_failed(owner, error),
+            _ => self.fail(owner, error.status, "upstream"),
+        }
+    }
+
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> codec::Result<()> {
         match self {
             Self::Responses(ingress) => ingress.fail(owner, status, scope),

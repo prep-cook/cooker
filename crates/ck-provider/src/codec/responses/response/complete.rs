@@ -1,7 +1,40 @@
 use super::*;
-use crate::codec::images::response::usage as image_usage;
+use crate::{codec::images::response::usage as image_usage, reported_error::ReportedError};
+
+impl Ingress {
+    pub(super) fn fail_with(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        detail: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
+        crate::boundary::enter(
+            self.owner,
+            owner,
+            self.failed || (self.state.terminal && !self.state.held),
+        )?;
+        self.failed = true;
+        self.state.failure(owner, status, scope, detail)
+    }
+}
 
 impl State {
+    pub(super) fn failure(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        detail: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
+        if !self.terminal || self.held {
+            codec::upstream_failure_with(&mut self.emitter, owner, status, scope, detail)?;
+            self.terminal = true;
+            self.held = false;
+        }
+        Ok(())
+    }
+
     /// Validates the terminal response and reconciles it with what was published, then ends
     /// the stream with the final usage, the native response fields and `done`.
     pub(super) fn complete(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
@@ -119,6 +152,13 @@ impl State {
     /// Publishes what failed response `root` may tell the client, then fails the stream.
     pub(super) fn fail(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
         self.publish_failed(owner, doc, root)?;
+        let reported = reported_error(doc, root)?;
+        let (status, scope) = if self.interrupted {
+            (499, "request")
+        } else {
+            (502, "upstream")
+        };
+        self.failure(owner, status, scope, Some(&reported))?;
         Err(Error::Schema)
     }
 
@@ -163,16 +203,17 @@ impl State {
     }
 
     /// Ends the stream with the upstream's own `error` event as the canonical upstream failure.
-    /// Its code, message and `type` are the gateway's sanitized values; no upstream detail
-    /// passes. The `type` marks a failure the upstream reported itself.
-    pub(super) fn upstream_error(&mut self, owner: &mut Writer) -> Result<()> {
+    /// The fallback is separate from the upstream detail the client may see.
+    pub(super) fn upstream_error(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
+        let reported = reported_error(doc, root)?;
         self.emitter.emit(
             owner,
             Kind::Error,
             Scope::default(),
             |e| {
                 e.bytes(b",\"code\":\"server_error\",\"status\":502,\"message\":\"Response failed\",")?;
-                e.bytes(b"\"scope\":\"upstream\",\"type\":\"server_error\"")
+                e.bytes(b"\"scope\":\"upstream\",\"type\":\"server_error\"")?;
+                reported.write(e)
             },
             |_| Ok(()),
         )?;
@@ -247,4 +288,12 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+fn reported_error(doc: &Document, root: usize) -> Result<ReportedError> {
+    let node = match doc.member(root, "error")? {
+        Some(error) if matches!(doc.node(error)?.value, Value::Object) => error,
+        _ => root,
+    };
+    ReportedError::from_document(doc, node, None, false)
 }

@@ -174,7 +174,7 @@ impl Finalizer {
         }
         let error = result.as_ref().err();
         let status = error.map_or(200, |error| error.status);
-        log::settled(&self.line, status, settled);
+        log::settled(&self.line, status, settled, error);
         attempt_log::note(&self.call.origin, target, seen.answered, status, error);
     }
 

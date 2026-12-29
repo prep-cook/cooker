@@ -37,6 +37,7 @@ pub(crate) async fn into_response(res: wreq::Response, login: bool) -> Result<Ex
             addon: None,
             upstream: true,
             stream_failure: None,
+            reported_error: None,
         });
     }
     let is_sse = headers

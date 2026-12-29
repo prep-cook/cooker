@@ -372,6 +372,8 @@ pub struct ExecError {
     pub upstream: bool,
     /// Set by [`Self::stream`] only.
     pub stream_failure: Option<StreamFailure>,
+    /// An upstream failure event’s detail and log identifiers, never used for routing.
+    pub reported_error: Option<Box<crate::reported_error::ReportedError>>,
 }
 
 impl ExecError {
@@ -386,6 +388,7 @@ impl ExecError {
             addon: None,
             upstream: false,
             stream_failure: None,
+            reported_error: None,
         }
     }
 
