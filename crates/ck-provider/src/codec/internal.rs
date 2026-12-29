@@ -320,8 +320,9 @@ pub fn next(owner: &mut Writer, reader: &mut ck_stream::Reader) -> Result<(Kind,
 /// Takes the lease of a record this writer just committed, checked against that exact record,
 /// so ingress can bind it from the coordinates it wrote instead of decoding it again.
 pub fn committed(reader: &mut ck_stream::Reader, record: Record) -> Result<Lease> {
-    match reader.try_next() {
-        std::task::Poll::Ready(Some(ck_stream::Read::Record(lease))) if lease.record() == record => Ok(lease),
+    match reader.try_next_checked() {
+        Ok(std::task::Poll::Ready(Some(ck_stream::Read::Record(lease)))) if lease.record() == record => Ok(lease),
+        Err(error @ (ck_stream::Error::StoreFull | ck_stream::Error::StorageExhausted)) => Err(error.into()),
         _ => Err(Error::Position),
     }
 }
