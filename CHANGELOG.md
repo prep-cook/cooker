@@ -6,6 +6,12 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.3] - 2026-12-30
+
+### Fixed
+
+- Long Codex conversations now finish even when the final event contains a large usage breakdown. Responses clients receive the breakdown, and the reported tokens count toward costs and key limits. The usage of an answer with very long `logprobs` is no longer lost either. (#133)
+
 ## [0.1.0-alpha.2] - 2026-12-30
 
 ### Added
@@ -49,6 +55,7 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...HEAD
+[0.1.0-alpha.3]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/prep-cook/cooker/releases/tag/v0.1.0-alpha.1
