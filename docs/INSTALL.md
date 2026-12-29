@@ -9,7 +9,7 @@ Run cooker on Linux 5.14 or newer. Its stream pool requires `MADV_POPULATE_WRITE
 ## Docker
 
 ```sh
-image='ghcr.io/prep-cook/cooker:0.1.0-alpha.2'
+image='ghcr.io/prep-cook/cooker:0.1.0-alpha.3'
 docker pull "$image"
 ```
 
