@@ -15,7 +15,7 @@
 
 </div>
 
-> **Alpha 版。** cooker 目前只用模擬的供應商測試過，尚未用真實帳號測試。之後的 alpha 版可能無法讀取先前版本的資料。
+> **已可使用，仍是 alpha 版。** cooker 已搭配真實的 Codex 帳號使用。其他供應商只用模擬伺服器測試過，尚未用真實帳號測試。之後的 alpha 版可能無法讀取先前版本的資料。
 
 cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模型的帳號或 API 金鑰，再將請求傳送給該供應商。它的管理頁 [gnocchi](https://github.com/prep-cook/gnocchi) 會顯示 cooker 的運作情形，並可變更其設定。cooker 以內含 gnocchi 的 Linux Docker 映像檔執行，並將設定儲存在 SQLite。
 
@@ -25,6 +25,7 @@ cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模�
 
 - **用戶端：** 支援 OpenAI、Anthropic 與 Gemini 協定，適用於 Claude Code、Codex CLI、Gemini CLI、OpenCode、Cursor 與 Zed 等工具。參閱[用戶端設定](docs/CLIENTS.md)。
 - **帳號：** 登入 Claude、Codex、Antigravity、GitHub Copilot、Kimi、xAI、Devin 或 Meta，或新增 Vertex AI。
+- **額度：** 查看每個帳號的剩餘額度、Codex 的積分與重設次數，也可以傳送一則請求來測試帳號。
 - **API 金鑰：** Claude、Codex、Gemini、Vertex AI、xAI、Meta 與相容於 OpenAI 的服務。
 - **用戶端金鑰：** 每把金鑰都可以設定到期時間、token 或美元上限，或停用。參閱[用戶端金鑰的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
 - **路由：** 五種策略、工作階段綁定，以及對達到上限的帳號設定冷卻。參閱[多個帳號](docs/MULTI-ACCOUNT.md)。
@@ -37,7 +38,7 @@ cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模�
 你需要 Linux 5.14 或更新版本，以及 Docker。下載映像檔：
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.2
 ```
 
 設定一個高強度的管理頁密碼，並用具名磁碟區保存資料，然後啟動：
@@ -47,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.1
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.2
 curl http://127.0.0.1:8317/healthz
 ```
 
@@ -76,6 +77,8 @@ claude
 登入帳號、新增 API 金鑰，以及停用帳號：
 
 ![gnocchi 的帳號頁面，依供應商分組顯示帳號與 API 金鑰](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/accounts.zh-TW.webp)
+
+![Codex 帳號的詳細資料，顯示各項額度、積分與可用的重設次數](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/account.zh-TW.webp)
 
 依時間與供應商比較請求和失敗次數：
 

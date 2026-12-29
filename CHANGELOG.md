@@ -6,6 +6,28 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.2] - 2026-12-30
+
+### Added
+
+- The dashboard is gnocchi 0.1.0-alpha.12. It shows Codex credits, plans and more limits, spends usage resets, tests an account, edits its proxy, prefix, headers and excluded models, and shows both steps of a sign-in.
+- Management API 0.18 can test a credential with one billable text request, even during cooldown. Tests use chat models only, retry once after a 401 if token refresh succeeds, and hide both old and new tokens in errors. (#128)
+- Credential lists, details and test results show a Google verification link when Antigravity asks the operator to verify the account. (#128)
+- Management API 0.18 shows a credential's prefix, excluded models, proxy setting and header names on read and edit. You can keep masked values without downloading the credential document. (#128)
+- The credential model list now includes excluded models and marks each model with `excluded` and `testable`. It omits models unavailable on the account's plan. (#128)
+- Credential and configuration reads show the proxy address and user name but hide the password. Enter the password again if you change the scheme, user name, host or port. (#128)
+- The server rejects proxy URLs with a path beyond `/` to prevent password disclosure. Credential uploads reject masked proxy passwords. (#128)
+- A failed proxy connection now names the proxy as the cause without revealing its credentials. (#128)
+
+### Fixed
+
+- A request that cannot be read back while the server's stream memory is short now gets 503 with `Retry-After` instead of 500. (#130)
+- Clients get the upstream's reason when it rejects a request after starting the answer, including on Antigravity streams. Account and service errors stay generic after the answer starts. (#126)
+- Failed attempt logs show the upstream error code and type, not its message. (#126)
+- Long conversations can use more of the server's stream memory. If a request still exceeds its own limit, cooker returns 413 and asks you to shorten the conversation. A temporary shortage still returns 503 with `Retry-After`. (#129)
+- Requests continuing the same stored response no longer share one allowance for rebuilding its history. If the server lacks space to read a stored record, it returns 503 with `Retry-After` instead of 500. (#129)
+- The error log now records refused Responses WebSocket turns, including the reason for storage refusals. (#129)
+
 ## [0.1.0-alpha.1] - 2026-12-29
 
 The first release. It is tested against simulated providers, not yet with real accounts.
@@ -27,5 +49,6 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.1...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...HEAD
+[0.1.0-alpha.2]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/prep-cook/cooker/releases/tag/v0.1.0-alpha.1
