@@ -152,6 +152,23 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capped_refresh_does_not_hold_a_codex_request_or_repeat_on_reload() {
+    let now = chrono::Utc::now();
+    let mut doc = (CODEX.file)(CODEX.new);
+    doc["expired"] = json!((now + TimeDelta::hours(36)).to_rfc3339());
+    doc["last_refresh"] = json!((now - TimeDelta::hours(12)).to_rfc3339());
+    let f = CODEX.disk_of(doc, false, 0).await;
+    let (status, _) = joined(CODEX.send(&f.rt).await).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(&f), CODEX.bearers(&[CODEX.new]));
+    assert!(f.grants().is_empty());
+
+    f.mock.gate.add_permits(1);
+    prepare(&f.other_process(), CODEX.id).await.unwrap();
+    assert!(f.grants().is_empty(), "reloading the stored token triggered a grant");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_401_refreshes_once_and_the_retry_answers() {
     for provider in PROVIDERS {
         let f = provider.disk(false, 1000).await;

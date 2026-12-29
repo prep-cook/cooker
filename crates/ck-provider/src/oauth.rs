@@ -497,11 +497,24 @@ fn refresh_token(credential: &Credential) -> &str {
 }
 
 fn refresh_due(credential: &Credential, now: DateTime<Utc>) -> bool {
-    !refresh_token(credential).is_empty()
-        && credential
-            .str("expired")
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_some_and(|expiry| expiry <= now + chrono::Duration::hours(4))
+    if refresh_token(credential).is_empty() {
+        return false;
+    }
+    if credential.str("access_token").is_none_or(str::is_empty) {
+        return true;
+    }
+    let Some(expiry) = credential
+        .str("expired")
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+    else {
+        return false;
+    };
+    crate::kimi_http::due_with_lead(
+        now,
+        Some(expiry.to_utc()),
+        crate::kimi_http::last_refresh(credential),
+        chrono::Duration::hours(4),
+    )
 }
 
 fn setup_token(credential: &Credential) -> bool {

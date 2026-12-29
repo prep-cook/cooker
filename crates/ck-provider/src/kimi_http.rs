@@ -304,25 +304,58 @@ fn parse_duration_string(s: &str) -> Option<chrono::Duration> {
     go_duration(s).or_else(|| s.parse::<f64>().ok().and_then(seconds))
 }
 
-/// Go `shouldRefresh` timing for one credential (backoff and lifecycle gates belong to the
-/// runtime). `lead` is the provider's SDK refresh lead; `None` means no scheduled refresh.
+pub(crate) const NANOS: i128 = 1_000_000_000;
+
+/// Unix nanoseconds keep the full range of partition timestamps.
+pub(crate) fn unix_nanos(time: DateTime<Utc>) -> i128 {
+    i128::from(time.timestamp()) * NANOS + i128::from(time.timestamp_subsec_nanos())
+}
+
+/// A grant inside the lead can leave the expiry unchanged. Anchor the next
+/// attempt to that grant, not the scan time, so a restart keeps the deadline.
+pub(crate) fn refresh_at(expiry: i128, last: Option<i128>, lead: i128) -> i128 {
+    let due = expiry - lead;
+    let Some(last) = last.filter(|&at| due <= at && at < expiry) else {
+        return due;
+    };
+    let step = ((expiry - last) / 2).max(30 * NANOS);
+    (last + step).min(expiry)
+}
+
+pub(crate) fn due_with_lead(
+    now: DateTime<Utc>,
+    expiry: Option<DateTime<Utc>>,
+    last: Option<DateTime<Utc>>,
+    lead: chrono::Duration,
+) -> bool {
+    let Some(expiry) = expiry else {
+        return last.is_none_or(|last| now - last >= lead);
+    };
+    let lead = i128::from(lead.num_nanoseconds().expect("refresh lead fits nanoseconds"));
+    unix_nanos(now) >= refresh_at(unix_nanos(expiry), last.map(unix_nanos), lead)
+}
+
+/// An explicit interval replaces the provider lead and also limits the time between grants.
 pub(crate) fn refresh_due(credential: &Credential, lead: Option<chrono::Duration>, now: DateTime<Utc>) -> bool {
-    let expiry = expiration(credential);
-    if let Some(interval) = preferred_interval(credential) {
-        if let Some(expiry) = expiry
-            && (expiry <= now || expiry - now <= interval)
-        {
-            return true;
-        }
-        return last_refresh(credential).is_none_or(|last| now - last >= interval);
-    }
-    let Some(lead) = lead else {
+    let interval = preferred_interval(credential);
+    let Some(window) = interval.or(lead) else {
         return false;
     };
-    if let Some(expiry) = expiry {
-        return expiry - now <= lead;
+    if lead.is_some() && credential.str("access_token").is_none_or(str::is_empty) {
+        return true;
     }
-    last_refresh(credential).is_none_or(|last| now - last >= lead)
+    // This provider records the grant time in milliseconds alongside expires_in.
+    let last = if credential.provider == crate::antigravity::PROVIDER {
+        credential
+            .metadata
+            .get("timestamp")
+            .and_then(parse_time)
+            .or_else(|| last_refresh(credential))
+    } else {
+        last_refresh(credential)
+    };
+    (interval.is_some() && last.is_none_or(|last| now - last >= window))
+        || due_with_lead(now, expiration(credential), last, window)
 }
 
 mod capture;
