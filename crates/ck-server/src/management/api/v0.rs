@@ -12,18 +12,17 @@ use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::MethodRouter;
 use serde::Serialize;
+#[cfg(test)]
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityRequirement, SecurityScheme};
-use utoipa::openapi::{ComponentsBuilder, InfoBuilder, OpenApiBuilder};
 #[cfg(test)]
 use utoipa::openapi::{
-    HeaderBuilder, ObjectBuilder, OpenApi, Ref, RefOr, Schema, Type,
+    ComponentsBuilder, HeaderBuilder, InfoBuilder, ObjectBuilder, OpenApi, OpenApiBuilder, Ref, RefOr, Schema, Type,
     path::{ParameterBuilder, ParameterIn},
     schema::AdditionalProperties,
 };
 use utoipa::{ToResponse, ToSchema};
-use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
-use utoipa_axum::routes;
 
+use self::registry::{Registry, routes};
 use super::{Management, access, admin, methods, observability};
 use crate::observability::api::is_v0_path;
 use crate::routes::{REDIRECT, public};
@@ -34,6 +33,7 @@ mod model_prices;
 mod passkeys;
 mod quota;
 mod quota_probes;
+mod registry;
 mod session;
 mod usage;
 mod usage_costs;
@@ -45,8 +45,11 @@ pub const API_VERSION: &str = "0.18";
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
 /// The names of the credentials in the document.
+#[cfg(test)]
 const MANAGEMENT_KEY: &str = "managementKey";
+#[cfg(test)]
 const SESSION_COOKIE: &str = "dashboardSession";
+#[cfg(test)]
 const SESSION_HEADER: &str = "dashboardHeader";
 
 /// The versions of the management API that this server speaks.
@@ -190,53 +193,20 @@ pub(crate) struct ErrorObject {
 /// `own_check`, its sign-out through `sign_out`, and its sign-in with a passkey, whose
 /// credential is the passkey, through `keyless`.
 fn operations(
+    registry: Registry,
     guard: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     open: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     own_check: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     sign_out: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     redirect: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     keyless: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
-) -> OpenApiRouter<Arc<Management>> {
-    let info = InfoBuilder::new()
-        .title("Cooker management API")
-        .version(API_VERSION)
-        .description(Some("The `/admin/v0` operations. EXPERIMENTAL."));
-    let mut key = Http::new(HttpAuthScheme::Bearer);
-    key.description = Some("The management key, as `Authorization: Bearer <key>`.".into());
-    let cookie = ApiKeyValue::with_description(
-        super::session::COOKIE,
-        "Cookie of a dashboard session, set by a sign-in. Read only when no bearer key is sent, and only \
-         on a same-origin request that also carries the secret of that session in `X-Ck-Dashboard`.",
-    );
-    let header = ApiKeyValue::with_description(
-        super::session::DASHBOARD,
-        "The `dashboard_token` that the sign-in answered, beside the cookie of that session. An operation \
-         that asks for this header alone takes any value.",
-    );
-    let shared = ComponentsBuilder::new()
-        .schema_from::<ErrorObject>()
-        .schema_from::<session::SignIn>()
-        .schema_from::<credentials::test::CredentialTest>()
-        .response_from::<Errors>()
-        .security_scheme(MANAGEMENT_KEY, SecurityScheme::Http(key))
-        .security_scheme(SESSION_COOKIE, SecurityScheme::ApiKey(ApiKey::Cookie(cookie)))
-        .security_scheme(SESSION_HEADER, SecurityScheme::ApiKey(ApiKey::Header(header)));
-    // Either of the two, on every operation that does not declare its own.
-    let none = Vec::<String>::new;
-    let security = [
-        SecurityRequirement::new(MANAGEMENT_KEY, none()),
-        SecurityRequirement::new(SESSION_COOKIE, none()).add(SESSION_HEADER, none()),
-    ];
-    let base = OpenApiBuilder::new()
-        .info(info)
-        .components(Some(shared.build()))
-        .security(Some(security));
-    OpenApiRouter::with_openapi(base.build())
+) -> Registry {
+    let registry = registry
         .routes(routes!(api_version).map(&open))
         .routes(routes!(observability::latest_version).map(&guard))
         .routes(routes!(session::check, session::create).map(&own_check))
-        .routes(routes!(session::revoke).map(&sign_out))
-        .merge(passkeys::operations(&guard, &own_check, &keyless))
+        .routes(routes!(session::revoke).map(&sign_out));
+    let registry = passkeys::operations(registry, &guard, &own_check, &keyless)
         .routes(routes!(logs::read_logs, logs::clear_logs).map(&guard))
         .routes(routes!(logs::list_error_logs).map(&guard))
         .routes(routes!(logs::download_error_log).map(&guard))
@@ -248,8 +218,8 @@ fn operations(
         .routes(routes!(usage_costs::usage_costs).map(&guard))
         .routes(routes!(model_prices::list_model_prices).map(&guard))
         .routes(routes!(quota::fetch_credential_quota).map(&guard))
-        .routes(routes!(quota_probes::create_probe).map(&guard))
-        .merge(config::operations(&guard))
+        .routes(routes!(quota_probes::create_probe).map(&guard));
+    let registry = config::operations(registry, &guard)
         // Credentials.
         .routes(routes!(credentials::list, credentials::upload).map(&guard))
         .routes(routes!(credentials::batch::batch).map(&guard))
@@ -259,8 +229,8 @@ fn operations(
         .routes(routes!(credentials::download).map(&guard))
         .routes(routes!(credentials::refresh).map(&guard))
         .routes(routes!(credentials::reset_cooldown).map(&guard))
-        .routes(routes!(credentials::definitions).map(&guard))
-        .merge(sign_ins::operations(&guard, &redirect))
+        .routes(routes!(credentials::definitions).map(&guard));
+    sign_ins::operations(registry, &guard, &redirect)
 }
 
 /// The served routes: each `/admin/v0` handler behind the management guard, `GET /admin` and
@@ -289,9 +259,7 @@ pub(super) fn router(state: &Arc<Management>) -> Router<Arc<Management>> {
         let handler = handler.route_layer(available());
         methods().merge(handler.route_layer(public("the passkey is the credential, checked by the operation")))
     };
-    operations(guard, open, own_check, sign_out, redirect, keyless)
-        .split_for_parts()
-        .0
+    operations(Registry::default(), guard, open, own_check, sign_out, redirect, keyless).router
 }
 
 /// The version header, added here so that no handler repeats it: on each answer, and under
@@ -424,10 +392,51 @@ fn add_shared_errors(api: &mut OpenApi) {
     }
 }
 
+#[cfg(test)]
+fn document_base() -> OpenApi {
+    let info = InfoBuilder::new()
+        .title("Cooker management API")
+        .version(API_VERSION)
+        .description(Some("The `/admin/v0` operations. EXPERIMENTAL."));
+    let mut key = Http::new(HttpAuthScheme::Bearer);
+    key.description = Some("The management key, as `Authorization: Bearer <key>`.".into());
+    let cookie = ApiKeyValue::with_description(
+        super::session::COOKIE,
+        "Cookie of a dashboard session, set by a sign-in. Read only when no bearer key is sent, and only \
+         on a same-origin request that also carries the secret of that session in `X-Ck-Dashboard`.",
+    );
+    let header = ApiKeyValue::with_description(
+        super::session::DASHBOARD,
+        "The `dashboard_token` that the sign-in answered, beside the cookie of that session. An operation \
+         that asks for this header alone takes any value.",
+    );
+    let shared = ComponentsBuilder::new()
+        .schema_from::<ErrorObject>()
+        .schema_from::<session::SignIn>()
+        .schema_from::<credentials::test::CredentialTest>()
+        .response_from::<Errors>()
+        .security_scheme(MANAGEMENT_KEY, SecurityScheme::Http(key))
+        .security_scheme(SESSION_COOKIE, SecurityScheme::ApiKey(ApiKey::Cookie(cookie)))
+        .security_scheme(SESSION_HEADER, SecurityScheme::ApiKey(ApiKey::Header(header)));
+    // Either of the two, on every operation that does not declare its own.
+    let none = Vec::<String>::new;
+    let security = [
+        SecurityRequirement::new(MANAGEMENT_KEY, none()),
+        SecurityRequirement::new(SESSION_COOKIE, none()).add(SESSION_HEADER, none()),
+    ];
+    OpenApiBuilder::new()
+        .info(info)
+        .components(Some(shared.build()))
+        .security(Some(security))
+        .build()
+}
+
 /// `api/openapi.json`: the same bytes on every run, as the maps of the document are sorted.
 #[cfg(test)]
 pub(crate) fn document() -> String {
-    let mut api = operations(|it| it, |it| it, |it| it, |it| it, |it| it, |it| it).into_openapi();
+    let bare = |it| it;
+    let registry = operations(Registry::describe(document_base()), bare, bare, bare, bare, bare, bare);
+    let mut api = registry.api.unwrap().into_openapi();
     add_shared_errors(&mut api);
     complete_operations(&mut api);
     describe_nullable_fields(&mut api, "ModelPriceRow");

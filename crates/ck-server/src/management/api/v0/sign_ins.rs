@@ -18,9 +18,8 @@ use axum::response::Response;
 use axum::routing::MethodRouter;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
-use utoipa_axum::routes;
 
+use super::registry::{Registry, routes};
 use super::{Errors, credential_imports, sign_in_callback};
 use crate::management::api::admin::extract::{AdminQuery, LimitedBody, path};
 use crate::management::api::admin::{AdminError, error_at, send};
@@ -29,10 +28,11 @@ use crate::management::api::{Management, oauth, siwc};
 /// The operations of the sign-ins: `guard` in front of those that need the key, `redirect`
 /// in front of the callback that a browser without one reaches.
 pub(super) fn operations(
+    registry: Registry,
     guard: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     redirect: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
-) -> OpenApiRouter<Arc<Management>> {
-    OpenApiRouter::new()
+) -> Registry {
+    registry
         .routes(routes!(start_sign_in).map(guard))
         .routes(routes!(get_sign_in, cancel_sign_in).map(guard))
         .routes(routes!(submit_sign_in_callback).map(guard))

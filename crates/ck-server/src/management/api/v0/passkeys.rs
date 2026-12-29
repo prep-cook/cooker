@@ -18,10 +18,9 @@ use ck_config::Config;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
-use utoipa_axum::routes;
 use webauthn_rs::prelude::{RegisterPublicKeyCredential, Uuid};
 
+use super::registry::{Registry, routes};
 use super::session::{Caller, answer, caller, foreign};
 use super::{Errors, Link, config_page, denied};
 use crate::management::api::Management;
@@ -48,11 +47,12 @@ address (behind a reverse proxy, server.trusted-proxies has to list the proxy)";
 /// The operations: `guard` takes a key or a session, `own_check` leaves the credentials to the
 /// handler, and `keyless` marks the sign-in, which has none yet.
 pub(super) fn operations(
+    registry: Registry,
     guard: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     own_check: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     keyless: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
-) -> OpenApiRouter<Arc<Management>> {
-    OpenApiRouter::new()
+) -> Registry {
+    registry
         .routes(routes!(list_passkeys).map(guard))
         .routes(routes!(delete_passkey).map(own_check))
         .routes(routes!(start_passkey_enrolment).map(own_check))
