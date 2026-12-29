@@ -105,7 +105,7 @@ async fn one_resource_can_be_read_with_its_secrets_without_the_full_export() {
     let masked = read("").await.unwrap();
     assert_eq!(masked.status(), 200);
     let masked: Value = masked.json().await.unwrap();
-    assert_eq!(masked["spec"]["proxy-url"], "$secret");
+    assert_eq!(masked["spec"]["proxy-url"], "http://user:$secret@127.0.0.1:1");
     let revealed = read("?include_secrets=true").await.unwrap();
     assert_eq!(revealed.status(), 200);
     assert_eq!(revealed.headers().get("cache-control").unwrap(), "no-store");

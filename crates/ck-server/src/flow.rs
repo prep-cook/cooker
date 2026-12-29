@@ -72,6 +72,7 @@ use crate::runtime::state::Runtime;
 
 use self::attempt_log::{entry_name, pick_name};
 
+pub(crate) mod account_test;
 mod attempt;
 mod attempt_log;
 mod attempts;
@@ -89,6 +90,7 @@ use crate::observability::capture::projection::{AttemptFailure, Rejection};
 use count_rejection::{CountRejection, Paired};
 mod lease;
 mod policy;
+mod private_chat;
 mod prompt;
 mod refresh;
 pub(crate) mod resume;
@@ -141,6 +143,9 @@ type Local = (u16, Response);
 /// The target an attempt binds (`BoundTarget`): ck-provider's candidate and
 /// the configured capability of the target's model.
 type Target = BoundTarget<Arc<ProviderCandidate>, Option<ck_provider::exec::ResolvedModel>, Arc<str>>;
+
+#[cfg(test)]
+pub(crate) use tests::stream_upstream::{Reply, StreamUpstream};
 
 #[cfg(test)]
 #[path = "flow_tests.rs"]

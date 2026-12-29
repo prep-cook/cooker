@@ -20,6 +20,7 @@ const GO_ONLY: &[(&str, &str, &str)] = &[
     ("the AI Studio relay has no ws-auth switch", "aistudio:", "ws-auth:"),
     ("a client key is listed once", "access:", "[fixture-one, fixture-one]"),
     ("a number is no text", "payload: {filter:", "params: [42]"),
+    ("a proxy URL has no path beyond /", "proxy-url:", "@same.test/"),
 ];
 
 fn go_only(text: &str) -> Option<&'static str> {
@@ -498,4 +499,82 @@ fn reimport_keeps_password_hash() {
     let hash = |set: &[Resource]| config(set).unwrap().0.management.secret_key;
     assert!(hash(&same) == hash(&initial));
     assert!(bcrypt::verify("new-password", hash(&changed).as_str()).unwrap());
+}
+
+#[test]
+fn only_proxy_passwords_get_a_partial_mask() {
+    for (text, expected) in [
+        ("direct", "direct"),
+        ("none", "none"),
+        ("not a proxy", SECRET),
+        ("ftp://name:fake@localhost", SECRET),
+        ("http://bob:1234/xyz@proxy:8080", SECRET),
+        (r"http://bob:12\34@proxy", SECRET),
+        ("http://localhost?", SECRET),
+        ("http://localhost#", SECRET),
+        ("http://u:fake@localhost?a=b", SECRET),
+        ("http://u:fake@localhost#part", SECRET),
+        ("https://team%40x@localhost", "https://team%40x@localhost"),
+        ("http://:fake@localhost:80", "http://:$secret@localhost:80"),
+        ("http://bob:12%2F34@proxy/", "http://bob:$secret@proxy/"),
+        ("socks5://a%3Ab:fake%40p@[::1]:9", "socks5://a%3Ab:$secret@[::1]:9"),
+    ] {
+        assert_eq!(masked_proxy(text), expected);
+    }
+    let url = "https://team:fake@localhost:443";
+    let mut r = provider("main", "claude", "fake-key");
+    r.spec["proxy-url"] = url.into();
+    r.spec["base-url"] = url.into();
+    r.spec["headers"] = json!({"proxy-url": url});
+    let view = spec_for_read(&r);
+    assert_eq!(view["proxy-url"], "https://team:$secret@localhost:443");
+    assert_eq!(view["base-url"], SECRET);
+    assert_eq!(view["headers"]["proxy-url"], SECRET);
+    assert!(!format!("{r:?}").contains("team"));
+    assert_eq!(redacted(&r).spec["proxy-url"], SECRET);
+    assert_eq!(export_json(1, &[r], false)["resources"][0]["spec"]["proxy-url"], SECRET);
+}
+
+#[test]
+fn proxy_passwords_follow_provider_key_ids() {
+    let mut stored = provider("main", "claude", "fake-key");
+    stored.spec["keys"] = json!([
+        {"api-key":"fake-a", "proxy-url":"http://u:fake-one@localhost:80"},
+        {"api-key":"fake-b", "proxy-url":"http://u:fake-two@localhost:80"}
+    ]);
+    resolve_secrets(&mut stored, None).unwrap();
+    let mut edit = stored.clone();
+    edit.spec = spec_for_read(&stored);
+    edit.spec["keys"].as_array_mut().unwrap().swap(0, 1);
+    edit.spec["keys"][0]["api-key"] = "fake-new".into();
+    resolve_secrets(&mut edit, Some(&stored)).unwrap();
+    assert_eq!(edit.spec["keys"][0]["proxy-url"], stored.spec["keys"][1]["proxy-url"]);
+    assert_eq!(edit.spec["keys"][1], stored.spec["keys"][0]);
+    assert!(!edit.spec.to_string().contains(SECRET));
+    edit.spec = spec_for_read(&stored);
+    edit.spec["keys"][0]["proxy-url"] = "http://u:$secret@other.invalid:80".into();
+    let fault = resolve_secrets(&mut edit, Some(&stored)).unwrap_err();
+    assert_eq!(fault.pointer.as_deref(), Some("/keys/0/proxy-url"));
+    assert_eq!(fault.code, Some(INVALID_VALUE));
+}
+
+#[test]
+fn only_a_matching_stored_proxy_with_a_password_can_supply_one() {
+    let mask = "https://a%40b:$secret@localhost:9011";
+    for stored in [None, Some("direct"), Some("https://a%40b@localhost:9011"), Some(mask)] {
+        assert_eq!(resolve_proxy_password(mask, stored), Err(REENTER_PASSWORD));
+    }
+    let stored = "https://a%40b:fake%3Apass@localhost:9011";
+    let encoded = "https://a%40b:%24se%63ret@localhost:9011";
+    assert_eq!(resolve_proxy_password(encoded, Some(stored)), Ok(Some(stored.into())));
+    assert_eq!(resolve_proxy_password(mask, Some(encoded)), Err(REENTER_PASSWORD));
+    assert_eq!(
+        resolve_proxy_password(&format!("{mask}/path"), Some(stored)),
+        Err(REENTER_PASSWORD)
+    );
+    let mut r = Resource::new(Kind::Setting, "requests", 0, json!({"proxy-url": stored}));
+    let old = r.clone();
+    r.spec["proxy-url"] = SECRET.into();
+    resolve_secrets(&mut r, Some(&old)).unwrap();
+    assert_eq!(r, old);
 }

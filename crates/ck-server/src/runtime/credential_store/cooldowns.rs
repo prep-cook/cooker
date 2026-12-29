@@ -168,6 +168,9 @@ impl CredentialStore {
             .iter()
             .filter(|next| {
                 before.iter().find(|c| c.id == next.id).is_some_and(|old| {
+                    if ck_provider::antigravity::handles(&old.provider) && credentials_changed(old, next) {
+                        self.clear_verification(&old.id);
+                    }
                     // Enabling is how a person says a held account is free again.
                     !next.disabled
                         && if old.disabled {
@@ -214,6 +217,7 @@ impl CredentialStore {
         let upstream = self.control.selector().upstream();
         let had = !upstream.cooldowns_of(id, self.now()).is_empty();
         let models = upstream.reset_cooldowns(id);
+        self.clear_verification(id);
         if had {
             // Go `ResetQuota` persists the cleared state.
             self.persist_cooldowns();

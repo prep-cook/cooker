@@ -4,7 +4,7 @@ use super::reply::go_time;
 use super::values::{access_token_expiry, go_parse_bool, int_value, jwt_claims, meta_str, parse_time};
 use crate::management::api::Management;
 use crate::management::api::v0::credentials::types::{
-    Cooldown, Credential as Shown, IdToken, QuotaObservation, UsageBucket,
+    Cooldown, Credential as Shown, CredentialDetail, IdToken, QuotaObservation, UsageBucket,
 };
 use ck_provider::credential::{AccountId, Credential, Source};
 use ck_provider::credentials;
@@ -145,7 +145,7 @@ pub(in crate::management::api) fn listed(c: &Credential) -> bool {
 
 /// Whether `c` is switched off. An API key of the configuration is when it excludes every
 /// model, which is how the status endpoint switches one off.
-fn switched_off(c: &Credential) -> bool {
+pub(in crate::management::api) fn switched_off(c: &Credential) -> bool {
     let excludes_all = || {
         c.attributes
             .get("excluded_models")
@@ -201,6 +201,29 @@ fn id_token(c: &Credential) -> Option<IdToken> {
     let named = token.chatgpt_account_id.is_some() || token.plan_type.is_some();
     let dated = token.chatgpt_subscription_active_start.is_some() || token.chatgpt_subscription_active_until.is_some();
     (named || dated).then_some(token)
+}
+
+/// Read the same key group overrides and file attributes that routing uses. Do not
+/// include the server proxy or provider exclusions: saving those would pin defaults.
+pub(in crate::management::api) fn detail(credential: Shown, c: &Credential) -> CredentialDetail {
+    use ck_config::resources::{SECRET, masked_proxy};
+    use ck_config::sensitive::masked;
+    let prefix = ck_provider::registry::dynamic::credential_prefix(c);
+    let proxy_url = ck_provider::proxy::Proxy::own_url(c).map(masked_proxy);
+    let headers = c
+        .attributes
+        .keys()
+        .filter_map(|key| key.strip_prefix("header:"))
+        .map(|name| (masked(name.into()), SECRET.into()))
+        .collect();
+    let (rules, _) = credentials::excluded_models_from_metadata(&c.metadata);
+    CredentialDetail {
+        credential,
+        excluded_models: rules,
+        headers,
+        prefix: (!prefix.is_empty()).then(|| prefix.into()),
+        proxy_url,
+    }
 }
 
 /// The fields of the document that the operator sets.
@@ -338,6 +361,7 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
         source: if file.readable { "file" } else { "memory" },
         status,
         status_message,
+        verification_url: state.rt.store().verification_url(&c.id),
         success: activity.success,
         supports_quota: probe.map(|_| true),
         unavailable,

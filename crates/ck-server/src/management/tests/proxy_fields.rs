@@ -38,6 +38,17 @@ async fn a_credential_upload_and_fields_edit_refuse_an_unusable_proxy() {
     };
     refused(upload("not a url").send().await.unwrap()).await;
     refused(form.send().await.unwrap()).await;
+    for proxy in [
+        "$secret",
+        "http://user:$secret@localhost",
+        "http://user:%24secret@localhost",
+    ] {
+        let response = upload(proxy).send().await.unwrap();
+        assert_eq!(response.status(), 400);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["errors"][0]["pointer"], "/proxy_url");
+        assert!(body["errors"][0]["detail"].as_str().unwrap().contains("password"));
+    }
     assert!(db.documents().unwrap().is_empty());
     assert_eq!(upload("direct").send().await.unwrap().status(), 200);
     refused(patch(json!("not a url")).send().await.unwrap()).await;

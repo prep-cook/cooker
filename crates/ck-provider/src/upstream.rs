@@ -24,6 +24,9 @@ pub(crate) use acquisition::{into_response, token_scope};
 
 pub(crate) fn transport_error(e: wreq::Error) -> ExecError {
     // Source text can include credentials even after removing URLs.
+    if e.is_proxy_connect() {
+        return ExecError::local(502, FailureScope::Transport, "proxy connection failed");
+    }
     let cause = if e.is_timeout() {
         "timeout"
     } else if e.is_connect() {

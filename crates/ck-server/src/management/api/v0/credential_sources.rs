@@ -215,8 +215,8 @@ fn refuse_document(state: &Management, i: usize, name: &str, path: &Path, bytes:
     if auth_files::sensitive_note(state, name, bytes) {
         return refused("sensitive_value", SENSITIVE, "note");
     }
-    if auth_files::added_unusable_proxy(state, name, bytes) {
-        let detail = "the server cannot use the value at the pointer";
+    let invalid = "the server cannot use the value at the pointer";
+    if let Some(detail) = auth_files::upload_proxy_error(state, name, bytes, invalid) {
         return refused("invalid_value", detail, "proxy_url");
     }
     Ok(())

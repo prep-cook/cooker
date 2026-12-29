@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.17"
+    "version": "0.18"
   },
   "paths": {
     "/admin": {
@@ -1880,7 +1880,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Credential"
+                  "$ref": "#/components/schemas/CredentialDetail"
                 }
               }
             }
@@ -1990,7 +1990,7 @@
           "credentials"
         ],
         "summary": "Edit a credential",
-        "description": "Writes fields into the credential document. An API key of the configuration takes\n`disabled` alone.",
+        "description": "Writes fields into the credential document. An API key of the configuration takes\n`disabled` alone. Return `$secret` unchanged to keep a masked proxy or header value.\nA refused request setting has a JSON pointer to the field or member.",
         "operationId": "updateCredential",
         "parameters": [
           {
@@ -2048,7 +2048,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Credential"
+                  "$ref": "#/components/schemas/CredentialDetail"
                 }
               }
             }
@@ -2240,7 +2240,7 @@
           "credentials"
         ],
         "summary": "Models of a credential",
-        "description": "The models that a credential serves.",
+        "description": "List the models this credential would serve without exclusions. Excluded models count toward the page limit.",
         "operationId": "listCredentialModels",
         "parameters": [
           {
@@ -2459,6 +2459,87 @@
             "$ref": "#/components/responses/Errors"
           },
           "502": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/test": {
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Test a credential",
+        "description": "Send one billable text request without a client key. The test runs for at most 60 seconds.\nCooldown does not prevent it. A disabled account, a required sign-in or a test already running returns 409.",
+        "operationId": "testCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The model to test. An empty body selects the default.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialTest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The result, including a refusal or timeout.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
             "$ref": "#/components/responses/Errors"
           },
           "503": {
@@ -4810,7 +4891,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.17"
+          "0.18"
         ]
       },
       "BatchResult": {
@@ -5375,7 +5456,7 @@
             "minimum": 0
           },
           "spec": {
-            "description": "The settings of the resource. A secret reads as `$secret` unless it was asked for."
+            "description": "Secrets read as `$secret` unless requested. In `proxy-url` only the password is masked\nunless the URL is invalid or contains a query or fragment. Keep the scheme, user name,\nhost and port unchanged to reuse a masked password."
           }
         }
       },
@@ -5576,7 +5657,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The models whose cooldown ended, or every model of the credential when none was cooling\ndown."
+            "description": "The models whose cooldown ended, or every model the credential serves when none was cooling\ndown."
           }
         }
       },
@@ -5617,6 +5698,7 @@
           "source",
           "status",
           "status_message",
+          "verification_url",
           "success",
           "unavailable"
         ],
@@ -5789,6 +5871,13 @@
             "type": "boolean",
             "description": "Codex: whether requests use the bound login."
           },
+          "verification_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to verify the account, when the upstream requires it."
+          },
           "websockets": {
             "type": "boolean",
             "description": "Whether requests go over a WebSocket."
@@ -5864,6 +5953,57 @@
         },
         "additionalProperties": false
       },
+      "CredentialDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Credential",
+            "description": "The same fields as in the listing."
+          },
+          {
+            "type": "object",
+            "required": [
+              "excluded_models",
+              "headers",
+              "prefix",
+              "proxy_url"
+            ],
+            "properties": {
+              "excluded_models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Model patterns excluded by this credential, without provider defaults."
+              },
+              "headers": {
+                "type": "object",
+                "description": "Custom request header names. Every value is `$secret`.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Model prefix, or null when unset."
+              },
+              "proxy_url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Proxy setting, or null when unset. Only the password reads as `$secret`. An invalid URL or one\nwith a query or fragment reads as `$secret` in full."
+              }
+            }
+          }
+        ],
+        "description": "A single credential with its own request settings, including inherited key group settings."
+      },
       "CredentialDocument": {
         "type": "object",
         "description": "A document to write.",
@@ -5913,14 +6053,20 @@
       },
       "CredentialModel": {
         "type": "object",
-        "description": "A model that a credential serves.",
+        "description": "A model available to a credential before exclusions.",
         "required": [
-          "id"
+          "id",
+          "excluded",
+          "testable"
         ],
         "properties": {
           "display_name": {
             "type": "string",
             "description": "Display name."
+          },
+          "excluded": {
+            "type": "boolean",
+            "description": "The credential or its provider configuration excludes this model."
           },
           "id": {
             "type": "string",
@@ -5930,6 +6076,10 @@
             "type": "string",
             "description": "Owner of the model."
           },
+          "testable": {
+            "type": "boolean",
+            "description": "The credential test accepts this name for a text request. Always false for excluded models."
+          },
           "type": {
             "type": "string",
             "description": "Provider type."
@@ -5938,7 +6088,7 @@
       },
       "CredentialModels": {
         "type": "object",
-        "description": "A page of the models that a credential serves.",
+        "description": "A page of the credential's models, including excluded models.",
         "required": [
           "models",
           "links"
@@ -5986,7 +6136,10 @@
               "object",
               "null"
             ],
-            "description": "Request headers to merge; an empty value removes one."
+            "description": "Merge request headers. `$secret` keeps a value, an empty string removes it and null clears the map.",
+            "additionalProperties": {
+              "type": "string"
+            }
           },
           "note": {
             "type": [
@@ -6000,7 +6153,7 @@
               "string",
               "null"
             ],
-            "description": "Model prefix."
+            "description": "One model prefix without an internal slash, or null to clear it."
           },
           "priority": {
             "type": [
@@ -6014,7 +6167,7 @@
               "string",
               "null"
             ],
-            "description": "Proxy for the credential's requests."
+            "description": "Proxy URL, direct or none. A `$secret` password keeps the stored password only for the same scheme, user name, host and port. `$secret` alone keeps the whole setting. Null clears it."
           },
           "request_retry": {
             "type": [
@@ -6115,6 +6268,99 @@
               "$ref": "#/components/schemas/Link"
             },
             "description": "`next`, where more documents follow."
+          }
+        }
+      },
+      "CredentialTest": {
+        "type": "object",
+        "description": "Which model to test. An empty body also selects the default.",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "A model marked `testable`. Defaults to the cheapest priced testable model, then the first testable model."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialTestCode": {
+        "type": "string",
+        "description": "The failure of the test, independent of the management request's status.",
+        "enum": [
+          "upstream_error",
+          "request_failed",
+          "timeout"
+        ]
+      },
+      "CredentialTestError": {
+        "type": "object",
+        "description": "Why the request did not succeed.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/CredentialTestCode",
+            "description": "`upstream_error`, `request_failed` or `timeout`."
+          },
+          "message": {
+            "type": "string",
+            "description": "The upstream message or a local explanation, with secrets removed."
+          }
+        }
+      },
+      "CredentialTestResult": {
+        "type": "object",
+        "description": "The completed test. A provider refusal is a result, not a management error.",
+        "required": [
+          "ok",
+          "model",
+          "status",
+          "latency_ms",
+          "error",
+          "verification_url"
+        ],
+        "properties": {
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CredentialTestError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The failure, or null on success."
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Time taken in milliseconds.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "The model tested."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the request succeeded."
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The upstream HTTP status, or null without an answer.",
+            "minimum": 0
+          },
+          "verification_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to verify the account, or null when the account has no verification link."
           }
         }
       },

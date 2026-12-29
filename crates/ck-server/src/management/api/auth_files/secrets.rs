@@ -36,7 +36,7 @@ pub(super) fn note_holds_secret(note: &Value) -> bool {
 /// Whether the document `data`, to be stored as `file` in the credential directory, has a
 /// `note` with a secret or a card number that the stored document does not have.
 pub(in crate::management::api) fn sensitive_note(state: &Management, file: &str, data: &[u8]) -> bool {
-    added(state, file, data, "note", note_holds_secret)
+    field(data, "note").is_some_and(|note| note_holds_secret(&note) && changed(state, file, "note", note))
 }
 
 pub(super) const UNUSABLE_PROXY: &str = "proxy_url is not a usable proxy address";
@@ -47,22 +47,30 @@ pub(super) fn unusable_proxy(value: &Value) -> bool {
     !value.is_null() && !value.as_str().is_some_and(ck_config::usable_proxy)
 }
 
-/// [`sensitive_note`] for a proxy address the server cannot use.
-pub(in crate::management::api) fn added_unusable_proxy(state: &Management, file: &str, data: &[u8]) -> bool {
-    added(state, file, data, "proxy_url", unusable_proxy)
+/// Uploads replace the document. Only a field edit can keep a masked password.
+pub(in crate::management::api) fn upload_proxy_error(
+    state: &Management,
+    file: &str,
+    data: &[u8],
+    invalid: &'static str,
+) -> Option<&'static str> {
+    let proxy = field(data, "proxy_url")?;
+    if let Some(text) = proxy.as_str()
+        && (text == ck_config::resources::SECRET || ck_config::resources::resolve_proxy_password(text, None).is_err())
+    {
+        return Some("proxy_url is masked; enter the proxy password before uploading");
+    }
+    (unusable_proxy(&proxy) && changed(state, file, "proxy_url", proxy)).then_some(invalid)
 }
 
-/// Whether `data` has a `bad` value in `field` that the document stored as `file` does not.
-fn added(state: &Management, file: &str, data: &[u8], field: &str, bad: impl Fn(&Value) -> bool) -> bool {
-    let value = |bytes: &[u8]| {
-        let mut meta = serde_json::from_slice::<Map<String, Value>>(bytes).ok()?;
-        ck_provider::credentials::normalize_metadata(&mut meta);
-        meta.remove(field)
-    };
-    let Some(new) = value(data).filter(|new| bad(new)) else {
-        return false;
-    };
+fn field(data: &[u8], key: &str) -> Option<Value> {
+    let mut meta = serde_json::from_slice::<Map<String, Value>>(data).ok()?;
+    ck_provider::credentials::normalize_metadata(&mut meta);
+    meta.remove(key)
+}
+
+fn changed(state: &Management, file: &str, key: &str, new: Value) -> bool {
     let db = state.rt.store().credential_backend();
     let stored = db.read(&db.auth_dir().join(file)).ok().flatten();
-    stored.and_then(|bytes| value(&bytes)) != Some(new)
+    stored.and_then(|bytes| field(&bytes, key)) != Some(new)
 }

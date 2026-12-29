@@ -453,7 +453,7 @@ fn credential_like_resource_ids_survive_effective_reads_and_unrelated_sets() {
     let shown = resources::document_for_read(&store.resources().unwrap());
     assert_eq!(shown["access"]["api-keys"][0]["@id"], id);
     assert_eq!(shown["access"]["api-keys"][0]["key"], resources::SECRET);
-    assert_eq!(shown["requests"]["proxy-url"], resources::SECRET);
+    assert_eq!(shown["requests"]["proxy-url"], "http://user:$secret@example.invalid");
     store
         .commit(
             &[Op::Set {

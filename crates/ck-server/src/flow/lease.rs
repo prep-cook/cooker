@@ -31,6 +31,7 @@ pub(crate) struct Lease {
     pub(super) bind_on_dispatch: bool,
     pub(super) started: bool,
     pub(super) job_submitted: bool,
+    pub(super) account_test: bool,
 }
 
 impl Lease {
@@ -53,6 +54,7 @@ impl Lease {
             bind_on_dispatch,
             started: false,
             job_submitted: false,
+            account_test: false,
         }
     }
 
@@ -95,6 +97,11 @@ impl Lease {
     pub(super) fn begin_attempt(&mut self) -> Arc<ProviderCandidate> {
         self.started = false;
         self.job_submitted = false;
+        // A refresh replaces the candidate, so mark each send rather than the initial pick.
+        if self.account_test && ck_provider::antigravity::handles(&self.credential().provider) {
+            let test = ck_provider::antigravity::for_account_test(self.credential());
+            Arc::make_mut(&mut self.candidate).credential = Arc::new(test);
+        }
         self.candidate.clone()
     }
 
@@ -208,6 +215,10 @@ impl Drop for Held {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        // A cancelled account test has no probe of its own to release.
+        if self.account_test && !self.reported {
+            self.picked.generation = self.control.selector().upstream().outside_selection_generation();
+        }
         if self.started {
             self.report(&Selected::Cancelled);
         } else if !self.reported {

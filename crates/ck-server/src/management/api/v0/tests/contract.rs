@@ -404,6 +404,11 @@ fn fix(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(fix),
         Value::Object(map) => {
             map.values_mut().for_each(fix);
+            if map.contains_key("verification_url")
+                && let Some(ms) = map.get_mut("latency_ms")
+            {
+                *ms = 1.into();
+            }
             // Keep the ten-minute spacing when replacing the clock with a fixed date.
             if let Some(Value::Array(windows)) = map.get_mut("recent_requests") {
                 let end = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();

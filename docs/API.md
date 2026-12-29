@@ -4,7 +4,7 @@
 
 ## Version
 
-The current version is `0.17`.
+The current version is `0.18`.
 
 `GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
 
@@ -100,17 +100,52 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `DELETE /admin/v0/credentials/{id}` | Delete a credential. | Document hash |
 | `POST /admin/v0/credentials/batch` | Delete several credentials, or switch several on or off: all of them or none. | Each document's hash, in the body |
 | `GET /admin/v0/credentials/{id}/download` | Download the document with its secrets. | |
-| `GET /admin/v0/credentials/{id}/models` | List the models the credential serves. | |
+| `GET /admin/v0/credentials/{id}/models` | List the credential's models, including excluded ones. | |
+| `POST /admin/v0/credentials/{id}/test` | Send one billable text request with this credential, even during cooldown. | No document hash. Optional body: `{"model":"name"}` |
 | `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. | Nothing: the refresh takes the stored document |
 | `POST /admin/v0/credentials/{id}/cooldown/reset` | End the credential's cooldowns. | Nothing: no document changes |
 
 A credential identifies its provider with `provider`. For a stored document, `updated_at` is the last write time. For credentials that live only in memory, `created_at` records when the server first saw them. `next_retry_after` is the credential cooldown's `retry_at` in UTC.
 
+The credential list, detail and test result include `verification_url`. When Antigravity requires account verification, this is an HTTPS link to `accounts.google.com` for the operator. Otherwise it is `null`. The server keeps the link in memory only. A successful request, a new sign-in or a cooldown reset clears it. The provider's 403 still puts the model in cooldown by default. Waiting does not verify the account.
+
 Credentials and [upstream key usage](#usage) report `recent_requests` as twenty ten-minute windows, oldest first. Each has `start` (UTC, RFC 3339), `success` and `failed`. Identify a window by `start`. To display its range in local time, convert both `start` and the instant ten minutes later.
 
-The server returns 200 when it stores every file. A 207 lists the stored names in `saved` and each refusal's `name`, `code` and `detail` in `failed`. If no file passes validation, the server returns the first refusal as a standard error, not a list of files.
+**List a credential's models.** `GET /admin/v0/credentials/{id}/models` lists only the models this account would serve without exclusions, in registration order. Each entry has two booleans:
+
+- `excluded` is true when the credential's exclusion patterns remove the model. For an OAuth account without its own patterns, the provider's `oauth.excluded-models` apply. An explicit `excluded_models: []` overrides those defaults. Excluded models count toward the page limit but do not become available for routing.
+- `testable` is true when the test accepts this model name for a text request. Excluded models and image-only models are never testable. The server checks both the public name and the upstream name behind an alias.
+
+**Test a credential.** Set `model` to an `id` marked `testable: true`. With an empty body or `{}`, the server compares the price of one input and one output token for text chat models. It picks the cheapest, or the first such model if none has both prices. If the named model cannot serve text chat on this account, or no model qualifies, the server returns 400 with `pointer: "/model"` without sending a request.
+
+The test uses the account's normal proxy, headers and token refresh. It sends no request if the account is disabled, needs a new sign-in or already has a test running (409). It never switches accounts or binds a session. Disconnecting cancels the test. There is no answer to resume.
+
+A completed test returns 200 even on refusal or timeout (60 seconds). For example:
+
+```json
+{"ok":false,"model":"gemini-3-flash","status":429,"latency_ms":241,"error":{"code":"upstream_error","message":"Quota exceeded"},"verification_url":null}
+```
+
+`status` is the upstream HTTP status or `null` without an answer. `error` is `null` on success. Otherwise its `code` is `upstream_error`, `request_failed` or `timeout`. The server bounds the message to 256 characters and masks secrets. The result updates account state like an ordinary request. Reported tokens and cost count against the account, not a client key. Usage records have `api_key: ""`, and costs grouped by `client_key` use the empty value.
+
+**Upload credentials.** The server returns 200 when it stores every file. A 207 lists the stored names in `saved` and each refusal's `name`, `code` and `detail` in `failed`. If no file passes validation, the server returns the first refusal as a standard error, not a list of files.
 
 All credential deletion routes wait for a refresh to release the document, then check every hash again. A stale hash returns 412 without deleting anything. If retries are exhausted or shutdown ends the wait, the server returns 409 `credential_busy`. Reread the hashes before retrying.
+
+**Edit request settings.** Read `GET /admin/v0/credentials/{id}` and send its `ETag` as `If-Match` on `PATCH` to the same path. Both answers include the credential's own settings below. The list omits them. A configuration key shows its settings after group inheritance and overrides. Edit those settings in the configuration: the credential route accepts only `disabled` for a configuration key.
+
+| Field | What the answer shows |
+|---|---|
+| `prefix` | Model prefix, or `null` when unset. |
+| `excluded_models` | The credential's exclusion patterns, or `[]`. This does not include provider defaults. |
+| `proxy_url` | Proxy setting, or `null` when unset. A password reads as `$secret`, for example `http://team%40work:$secret@localhost:9011`. |
+| `headers` | An object of request header names, or `{}`. Every value is `"$secret"`. |
+
+Credential details, configuration resources and the effective configuration show the proxy address and percent-encoded user name. A user name without a password needs no mask. Proxy URLs cannot have a path beyond `/`. Percent-encode slashes and backslashes in passwords as `%2F` and `%5C`. An invalid URL or one with a query or fragment reads as `"$secret"` in full. Revision history and ordinary exports still hide the entire authenticated URL.
+
+For `proxy_url` on a credential and `proxy-url` under `requests`, on a provider or on one of its keys, send `$secret` as the password to keep the stored password. If you change the scheme, user name, host or port, enter the password again. Without a matching stored password the server returns 400 and points to the field, for example `/keys/0/proxy-url`. The same rule applies to dry runs and JSON imports. Credential document uploads require the actual password, not `$secret` or its percent-encoded form.
+
+Omit unchanged fields or send `"$secret"` back for the same proxy or header. A mask without a stored value is invalid. A refused setting returns 400 with a JSON `pointer` such as `/proxy_url`, `/headers/X-Team`, `/excluded_models/0` or `/prefix`. The document stays unchanged.
 
 The body of a `PATCH` is a JSON object of document fields; a name with dots, such as `meta.inner`, reaches into an object. Values are stored as written, `null` included: this is not the merge patch of configuration resources, so `{"note": null}` leaves `"note": null` in the document. Numbers that an edit does not change keep their text. These fields differ:
 
@@ -119,7 +154,9 @@ The body of a `PATCH` is a JSON object of document fields; a name with dots, suc
 | `disabled` | A boolean, or a string such as `"true"`, switches the credential. Any other value changes nothing. |
 | `weight` | An integer; `null` removes it. No dotted names. |
 | `request_retry` | An integer; `null` or a negative number removes it. No dotted names. |
-| `headers` | An object of strings is merged into the stored headers, an empty value removing one. Anything else, `null` included, replaces them. |
+| `prefix` | A string without an internal slash or control characters, or `null` to clear it. |
+| `proxy_url` | An HTTP, HTTPS, SOCKS5 or SOCKS5h proxy URL, `"direct"` or `"none"` to bypass proxies, or `null` to inherit the default. |
+| `headers` | An object of HTTP header names and string values. Entries merge by name. An empty string removes one header. Set `headers` to `null` to clear all. |
 | `excluded_models` | An array of strings, or `null`. No dotted names. |
 | `use_siwc` | A boolean or `null`. Only `true` enables Sign in with ChatGPT. No dotted names. |
 | Fields a Codex sign-in owns | A signed-in Codex credential keeps its stored tokens, `account_id`, `last_refresh`, `email`, `expired`, `plan_type` and `siwc`; sign in again to change them. |

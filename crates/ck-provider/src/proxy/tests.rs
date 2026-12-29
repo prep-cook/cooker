@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::Arc;
 
+mod authentication;
 mod clients;
 mod public;
 mod redirects;

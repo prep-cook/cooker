@@ -76,7 +76,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -217,7 +217,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -356,7 +356,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -493,7 +493,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -584,7 +584,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -682,7 +682,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -771,7 +771,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -889,7 +889,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1027,7 +1027,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1162,7 +1162,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1237,7 +1237,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1316,7 +1316,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1403,7 +1403,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1502,7 +1502,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1595,7 +1595,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1685,7 +1685,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1790,7 +1790,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1907,7 +1907,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2008,7 +2008,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2056,7 +2056,7 @@
         {
           "id": "v0",
           "status": "EXPERIMENTAL",
-          "version": "0.17",
+          "version": "0.18",
           "links": [
             {
               "rel": "self",
@@ -2194,7 +2194,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2293,7 +2293,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2400,7 +2400,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2553,9 +2553,14 @@
       "source": "file",
       "status": "active",
       "status_message": "",
+      "verification_url": null,
       "success": 0,
       "unavailable": false,
-      "updated_at": "2026-01-01T00:00:00Z"
+      "updated_at": "2026-01-01T00:00:00Z",
+      "excluded_models": [],
+      "headers": {},
+      "prefix": null,
+      "proxy_url": null
     },
     "401": {
       "errors": [
@@ -2600,7 +2605,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2673,7 +2678,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2738,7 +2743,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2838,7 +2843,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2913,7 +2918,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3004,7 +3009,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3192,7 +3197,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3311,7 +3316,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3405,7 +3410,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3559,7 +3564,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3674,7 +3679,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3765,7 +3770,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3800,7 +3805,17 @@
       "models": [
         {
           "id": "claude-haiku-4-5-20251001",
+          "excluded": true,
+          "testable": false,
           "display_name": "Claude 4.5 Haiku",
+          "type": "claude",
+          "owned_by": "anthropic"
+        },
+        {
+          "id": "claude-sonnet-4-5-20250929",
+          "excluded": false,
+          "testable": true,
+          "display_name": "Claude 4.5 Sonnet",
           "type": "claude",
           "owned_by": "anthropic"
         }
@@ -3808,7 +3823,7 @@
       "links": [
         {
           "rel": "next",
-          "href": "?limit=1&marker=claude-haiku-4-5-20251001"
+          "href": "?limit=2&marker=claude-sonnet-4-5-20250929"
         }
       ]
     },
@@ -3867,7 +3882,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3952,7 +3967,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4107,6 +4122,7 @@
           "source": "file",
           "status": "active",
           "status_message": "",
+          "verification_url": null,
           "success": 0,
           "unavailable": false,
           "updated_at": "2026-01-01T00:00:00Z"
@@ -4233,6 +4249,7 @@
           "source": "file",
           "status": "error",
           "status_message": "unsupported credential type",
+          "verification_url": null,
           "success": 0,
           "unavailable": true,
           "updated_at": "2026-01-01T00:00:00Z"
@@ -4284,7 +4301,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4378,7 +4395,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4492,7 +4509,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4596,7 +4613,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4682,7 +4699,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4807,7 +4824,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4949,7 +4966,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5067,7 +5084,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5209,7 +5226,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5374,6 +5391,7 @@
       "source": "file",
       "status": "active",
       "status_message": "",
+      "verification_url": null,
       "success": 0,
       "unavailable": false,
       "updated_at": "2026-01-01T00:00:00Z"
@@ -5421,7 +5439,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5510,7 +5528,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5589,7 +5607,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5682,7 +5700,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5862,7 +5880,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5973,7 +5991,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6078,7 +6096,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6184,7 +6202,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6286,7 +6304,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6328,13 +6346,120 @@
       ]
     }
   },
+  "testCredential": {
+    "200": {
+      "ok": true,
+      "model": "gemini-3-flash",
+      "status": 200,
+      "latency_ms": 1,
+      "error": null,
+      "verification_url": null
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_value",
+          "status": 400,
+          "title": "a field holds a value the server cannot use",
+          "detail": "the credential does not serve this model",
+          "links": [],
+          "pointer": "/model"
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "credential_unavailable",
+          "status": 409,
+          "title": "the credential is disabled or needs a new sign-in",
+          "detail": "credential is disabled",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
   "updateCredential": {
     "200": {
       "account_type": "oauth",
       "auth_index": "0123456789abcdef",
       "cooldowns": [],
       "disabled": false,
-      "document_hash": "f70c65d8ad678e2f807c46f2fbac3634649460d77550515be8a103baf56f8660",
+      "document_hash": "2b7066fdb8bcbd6b6a57c604c5225130440ea58eb3dc13c4353dc911f753c13a",
       "failed": 0,
       "id": "a.json",
       "label": "claude",
@@ -6449,13 +6574,22 @@
         }
       ],
       "runtime_only": false,
-      "size": 86,
+      "size": 220,
       "source": "file",
       "status": "active",
       "status_message": "",
+      "verification_url": null,
       "success": 0,
       "unavailable": false,
-      "updated_at": "2026-01-01T00:00:00Z"
+      "updated_at": "2026-01-01T00:00:00Z",
+      "excluded_models": [
+        "small*"
+      ],
+      "headers": {
+        "X-Team": "$secret"
+      },
+      "prefix": "team",
+      "proxy_url": "http://team%40work:$secret@localhost:9011"
     },
     "400": {
       "errors": [
@@ -6464,8 +6598,9 @@
           "code": "invalid_credential",
           "status": 400,
           "title": "a credential document is not valid",
-          "detail": "weight must be an integer",
-          "links": []
+          "detail": "excluded_models must be a string array or null",
+          "links": [],
+          "pointer": "/excluded_models/0"
         }
       ]
     },
@@ -6512,7 +6647,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6640,7 +6775,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.17; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.18; send that value once, or no such header",
           "links": []
         }
       ]

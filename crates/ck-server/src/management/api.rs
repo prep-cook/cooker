@@ -64,6 +64,7 @@ pub struct Management {
     /// Uploaded files no synthesizer claims, kept listed until restart like Go's
     /// fallback auths (see `credentials::upload_fallback`).
     pub(crate) fallbacks: Mutex<std::collections::BTreeSet<PathBuf>>,
+    pub(crate) testing_accounts: Mutex<std::collections::BTreeSet<String>>,
     /// Credentials disabled through the status or fields endpoints: Go's in-memory
     /// auth then reports `disabled via management API` until re-enabled.
     pub(crate) disabled_via_api: Mutex<std::collections::BTreeSet<String>>,
@@ -243,6 +244,7 @@ impl Management {
             callback_listener: Mutex::default(),
             disk: Mutex::new(()),
             fallbacks: Mutex::default(),
+            testing_accounts: Mutex::default(),
             disabled_via_api: Mutex::default(),
             runtime_seen: Mutex::default(),
             clients: ck_provider::proxy::GoClients::new(ck_provider::proxy::Hooks::default()),

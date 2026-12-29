@@ -78,7 +78,7 @@ impl Proxy {
     }
 
     /// The credential's own proxy setting, trimmed, when it has one.
-    pub(crate) fn own_url(credential: &Credential) -> Option<&str> {
+    pub fn own_url(credential: &Credential) -> Option<&str> {
         credential
             .attributes
             .get("proxy_url")

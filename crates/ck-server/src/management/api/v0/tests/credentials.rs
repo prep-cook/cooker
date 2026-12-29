@@ -6,6 +6,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 
+pub(super) mod account_test;
+mod account_view;
 mod multipart;
 mod recovery;
 
@@ -23,7 +25,7 @@ pub(super) fn seeded(key: &str) -> Served {
     with(key, &[("a.json", A), ("b.json", B)])
 }
 
-fn with(key: &str, documents: &[(&str, &str)]) -> Served {
+pub(super) fn with(key: &str, documents: &[(&str, &str)]) -> Served {
     let served = served(key, "http://127.0.0.1:1/latest", false);
     let state = &served.state;
     let db = state.rt.store().credential_backend();

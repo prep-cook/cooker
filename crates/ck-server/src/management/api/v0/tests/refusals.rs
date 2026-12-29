@@ -347,7 +347,7 @@ async fn key_resources_answer_a_masked_key() {
 #[tokio::test]
 async fn a_credential_document_with_an_unusable_proxy_is_refused() {
     let server = server();
-    for proxy in [json!("not a url"), json!(123)] {
+    for proxy in [json!("not a url"), json!(123), json!("http://user:%24secret@localhost")] {
         let text = json!({"type": "claude", "access_token": "fixture", "proxy_url": proxy}).to_string();
         let data = base64::engine::general_purpose::STANDARD.encode(text);
         let body = json!({"documents": [{"name": "claude-proxy.json", "data": data, "if_none_match": true}]});
@@ -429,4 +429,88 @@ async fn a_probe_does_not_borrow_a_proxy_from_another_entry_with_the_same_key() 
         _ = upstream.accept() => panic!("the probe bypassed the global proxy"),
     };
     assert_eq!(answer.0, 502, "{}", answer.1);
+}
+
+#[tokio::test]
+async fn proxy_passwords_on_resource_reads_writes_and_imports() {
+    let server = server();
+    let url = "http://team%40work:fake%3Apw@localhost:9011";
+    let mask = "http://team%40work:$secret@localhost:9011";
+    let other = "http://team%40work:$secret@localhost:9012";
+    let path = "/admin/v0/config/resources/provider/main";
+    let (status, receipt) = put(&server, "provider", "main", provider(url, url)).await;
+    assert_eq!(status, 200, "{receipt}");
+    assert!(!receipt["changes"].to_string().contains("team%40work"));
+    assert_eq!(receipt["resource"]["spec"]["proxy-url"], mask);
+    let mut shown = get(&server, path).await["spec"].clone();
+    assert_eq!(shown["proxy-url"], mask);
+    assert_eq!(shown["keys"][0]["proxy-url"], mask);
+    assert_eq!(put(&server, "provider", "main", shown.clone()).await.0, 200);
+    let effective = get(&server, "/admin/v0/config/effective").await;
+    assert_eq!(effective["api-keys"]["claude"][0]["keys"][0]["proxy-url"], mask);
+    let mut export = get(&server, "/admin/v0/config/export").await;
+    assert!(!export.to_string().contains("team%40work"));
+    let index = export["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|r| r["id"] == "main")
+        .unwrap();
+    assert_eq!(export["resources"][index]["spec"]["proxy-url"], "$secret");
+    export["resources"][index]["spec"]["keys"][0]["proxy-url"] = other.into();
+    let answer = import(&server, "application/json", export.to_string()).await;
+    assert_refused(answer, 400, "invalid_value", "/keys/0/proxy-url", "fake%3Apw");
+    export["resources"][index]["spec"] = shown.clone();
+    let (status, answer) = import(&server, "application/json", export.to_string()).await;
+    assert_eq!(status, 200, "{answer}");
+    for pointer in ["/proxy-url", "/keys/0/proxy-url"] {
+        *shown.pointer_mut(pointer).unwrap() = other.into();
+        let answer = put(&server, "provider", "main", shown.clone()).await;
+        assert!(
+            answer.1["errors"][0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("password again")
+        );
+        assert_refused(answer, 400, "invalid_value", pointer, "fake%3Apw");
+        *shown.pointer_mut(pointer).unwrap() = mask.into();
+    }
+    let saved = get(&server, &format!("{path}?include_secrets=true")).await;
+    assert_eq!(saved["spec"]["proxy-url"], url);
+    assert_eq!(saved["spec"]["keys"][0]["proxy-url"], url);
+    assert!(!saved["spec"].to_string().contains("$secret"));
+}
+
+#[tokio::test]
+async fn server_proxy_password_on_patch_and_dry_run() {
+    let server = server();
+    let path = "/admin/v0/config/resources/setting/requests";
+    let url = "socks5://team:fake-pw@localhost:9011";
+    let mask = "socks5://team:$secret@localhost:9011";
+    let spec = |url: &str| json!({"proxy-url":url});
+    let missing = put(&server, "setting", "requests", spec(mask)).await;
+    assert_refused(missing, 400, "invalid_value", "/proxy-url", "team");
+    assert_eq!(put(&server, "setting", "requests", spec(url)).await.0, 200);
+    let effective = get(&server, "/admin/v0/config/effective").await;
+    assert_eq!(effective["requests"]["proxy-url"], mask);
+    let shown = get(&server, path).await;
+    assert_eq!(shown["spec"], spec(mask));
+    let patch = |target, body: Value| {
+        send(
+            &server,
+            Method::PATCH,
+            target,
+            Some((header::IF_MATCH, format!("\"{}\"", shown["rev"]))),
+            "application/json",
+            body.to_string(),
+        )
+    };
+    assert_eq!(patch(path, shown["spec"].clone()).await.0, 200);
+    let dry = format!("{path}?dry_run=true");
+    let refused = patch(&dry, spec("socks5h://team:$secret@localhost:9011")).await;
+    assert_refused(refused, 400, "invalid_value", "/proxy-url", "fake-pw");
+    let revealed = format!("{path}?include_secrets=true");
+    assert_eq!(get(&server, &revealed).await["spec"], spec(url));
+    assert_eq!(patch(path, json!({"proxy-url":null})).await.0, 200);
+    assert_eq!(get(&server, &revealed).await["spec"], json!({}));
 }

@@ -45,6 +45,15 @@ use crate::proxy::{self, GoClients, GoHeaders, Hooks, Proxy, Upstream};
 mod compact_count;
 mod execute;
 mod stream;
+mod verification;
+pub use verification::take_verification;
+
+/// Skip only the executor's short wait, not the policy that records this attempt's result.
+pub fn for_account_test(c: &Credential) -> Credential {
+    let mut test = c.clone();
+    test.attributes.insert("account_test".into(), "true".into());
+    test
+}
 
 pub const PROVIDER: &str = auth::PROVIDER;
 

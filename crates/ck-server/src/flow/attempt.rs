@@ -100,7 +100,7 @@ impl Run<'_> {
             Err(refusal) => return self.refused_start(flight, refusal, ask, sent).await,
         };
         let Some(egress) = egress else {
-            return judged(handle, client_reader, flight).await;
+            return judged(handle, client_reader, flight, upstream_status).await;
         };
         let delivery = Delivery {
             observation: self.call.observation.clone(),
@@ -312,7 +312,7 @@ impl Run<'_> {
 }
 
 /// The grade a private judge's reply gives, once the attempt settled.
-async fn judged(mut handle: Writer, mut reader: Reader, mut flight: Flight) -> Ran {
+async fn judged(mut handle: Writer, mut reader: Reader, mut flight: Flight, status: u16) -> Ran {
     let grade = router::private_grade(&mut handle, &mut reader).await;
     if grade.is_err() {
         handle.finish(Terminal::Cancelled);
@@ -320,7 +320,7 @@ async fn judged(mut handle: Writer, mut reader: Reader, mut flight: Flight) -> R
     match flight.settled().await {
         Ok(Ok(())) => {
             flight.lease.take().complete(Selected::Success);
-            Ran::Judged(grade.ok().flatten())
+            Ran::Judged(grade.ok().flatten(), status)
         }
         Ok(Err(error)) => failed(error, flight.lease.take()),
         Err(_) => Ran::Stop(defective(), flight.lease.take()),

@@ -1,8 +1,10 @@
 //! Model listings.
 use crate::management::api::Management;
-use crate::management::api::v0::credentials::types::{CredentialModel, ModelDefinition};
+use crate::management::api::v0::credentials::types::ModelDefinition;
 use ck_provider::credential::Credential;
+use ck_provider::registry::dynamic::{self, Spec};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 /// A model as Go's `registry.ModelInfo` decodes and encodes it
@@ -34,29 +36,32 @@ fn dynamic_definitions(state: &Management, channel: &str) -> Vec<ModelDefinition
     models.iter().filter_map(definition).collect()
 }
 
-/// Go `GetModelsForClient`: the models the credential registers (the dynamic
-/// registry's `models_for`), in registration order.
-pub(in crate::management::api) fn models_for(state: &Management, c: &Credential) -> Vec<CredentialModel> {
-    let cfg = state.rt.config();
-    let aliases = ck_provider::registry::dynamic::global_aliases(&cfg);
-    let now = SystemTime::now()
+fn now() -> i64 {
+    SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let mut seen = std::collections::HashSet::new();
-    ck_provider::registry::dynamic::account_models(
-        &cfg,
-        &aliases,
-        c,
-        now,
-        &state.rt.executors.devices.copilot.catalogs(),
-    )
-    .into_iter()
-    .filter(|m| !m.id.is_empty() && seen.insert(m.id.clone()))
-    .map(|m| CredentialModel {
-        id: m.id,
-        display_name: m.display_name,
-        kind: m.kind,
-        owned_by: m.owned_by,
-    })
-    .collect()
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Only registered models qualify for a test or a cooldown reset.
+pub(in crate::management::api) fn models_for(state: &Management, cfg: &ck_config::Config, c: &Credential) -> Vec<Spec> {
+    let aliases = dynamic::global_aliases(cfg);
+    let catalogs = state.rt.executors.devices.copilot.catalogs();
+    let mut seen = HashSet::new();
+    dynamic::account_models(cfg, &aliases, c, now(), &catalogs)
+        .into_iter()
+        .filter(|m| !m.id.is_empty() && seen.insert(m.id.clone()))
+        .collect()
+}
+
+pub(in crate::management::api) fn model_listing(
+    state: &Management,
+    cfg: &ck_config::Config,
+    c: &Credential,
+) -> Vec<(Spec, bool)> {
+    let aliases = dynamic::global_aliases(cfg);
+    let catalogs = state.rt.executors.devices.copilot.catalogs();
+    let mut seen = HashSet::new();
+    dynamic::account_model_listing(cfg, &aliases, c, now(), &catalogs)
+        .filter(|(m, _)| !m.id.is_empty() && seen.insert(m.id.clone()))
+        .collect()
 }

@@ -205,8 +205,7 @@ impl Costs {
         read(&self.list.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Admission needs both rates, even when one token kind is free.
-    pub(crate) fn priced(&self, config: &Config, credential: &Credential, model: &str) -> bool {
+    fn short_request_price(&self, config: &Config, credential: &Credential, model: &str) -> model_prices::Resolved {
         let (provider, _) = executor_identity(credential);
         self.with_prices(config, |list| {
             list.resolve(
@@ -216,8 +215,19 @@ impl Costs {
                 &config.model_prices.models,
                 credential.group_prices.as_deref(),
             )
-            .both
         })
+    }
+
+    /// Admission needs both rates, even when one token kind is free.
+    pub(crate) fn priced(&self, config: &Config, credential: &Credential, model: &str) -> bool {
+        self.short_request_price(config, credential, model).both
+    }
+
+    /// Compare models at one uncached input and one output token without rounding.
+    pub(crate) fn unit_price(&self, config: &Config, credential: &Credential, model: &str) -> Option<u128> {
+        let price = self.short_request_price(config, credential, model);
+        let [input, output, ..] = price.price?;
+        price.both.then_some(u128::from(input) + u128::from(output))
     }
 
     /// Goes on from the days saved in `store` that are not too old.

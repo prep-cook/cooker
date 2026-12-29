@@ -127,6 +127,16 @@ fn expect_literal_numbers(step: &mut Value, i: usize) {
     if i >= 20 {
         replace("raw-up-codex.json", r#""n":1,"#, r#""n":1.0,"#);
     }
+    // Headers take strings only. Exercise the same nested number under a metadata field.
+    if i >= 15 {
+        replace("raw-reload.json", r#""headers":"#, r#""nested":"#);
+        let file = step["files"]["raw-reload.json"].as_object_mut().unwrap();
+        let nested = file.remove("headers").unwrap();
+        file.insert("nested".into(), nested);
+        if i == 15 {
+            step["body"] = step["body"].as_str().unwrap().replace("headers", "nested").into();
+        }
+    }
     step["files"]["raw-reload.json"]["big"] = serde_json::from_str("18446744073709553665").unwrap();
     step["files"]["raw-reload.json"]["request_retry"] = json!(9_007_199_254_740_993_u64);
 }
