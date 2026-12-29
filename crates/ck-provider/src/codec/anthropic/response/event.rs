@@ -1,4 +1,5 @@
 use super::*;
+use crate::reported_error::{TEXT_LIMIT, redact};
 
 impl State {
     pub(super) fn event(&mut self, owner: &mut Writer, source: &Source, event: &sse::Event) -> Result<()> {
@@ -242,6 +243,46 @@ impl State {
         )?;
         Ok(())
     }
+    pub(super) fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
+        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
+            self.finish_unstated(owner)?;
+        }
+        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
+            return Err(Error::Truncated);
+        }
+        if self.usage.seen() {
+            self.emitter.emit(
+                owner,
+                Kind::Usage,
+                Scope::default(),
+                |e| {
+                    e.bytes(b",\"usage\":")?;
+                    self.usage.write(e, true)
+                },
+                |_| Ok(()),
+            )?;
+        }
+        self.emitter.emit(
+            owner,
+            Kind::Done,
+            Scope::default(),
+            |_| Ok(()),
+            |e| {
+                // A stop reason can precede an explicit error. Only a completed turn carries refusal details.
+                if let Some(refusal) = &self.refusal {
+                    e.bytes(b",\"refusal\":{\"code\":")?;
+                    e.string(&refusal.code)?;
+                    e.bytes(b",\"message\":")?;
+                    e.string(&refusal.message)?;
+                    e.bytes(b"}")?;
+                }
+                event_origin(origin, "message_stop", &["type"], e)
+            },
+        )?;
+        self.terminal = true;
+        self.completed = true;
+        Ok(())
+    }
 }
 
 /// Requires the SSE event name, when present, to equal the data's `type`.
@@ -257,4 +298,43 @@ fn names_type(doc: &Document, kind: usize, source: &Source, name: Span) -> Resul
         return Err(Error::Schema);
     }
     Ok(())
+}
+
+pub(super) struct Refusal {
+    code: String,
+    message: String,
+}
+
+impl Refusal {
+    pub(super) fn read(doc: &Document, parent: usize) -> Result<Option<Self>> {
+        let Some(details) = doc.member(parent, "stop_details")? else {
+            return Ok(None);
+        };
+        let field = |key| -> Result<Option<String>> {
+            // Without details the upstream sends null, which has no members.
+            let Ok(Some(node)) = doc.member(details, key) else {
+                return Ok(None);
+            };
+            let Ok(mut chars) = doc.chars(node) else {
+                return Ok(None);
+            };
+            let mut text = String::new();
+            for _ in 0..TEXT_LIMIT {
+                let Some(c) = chars.next_scalar()? else { break };
+                text.push(c);
+            }
+            let text = text.trim();
+            Ok((!text.is_empty()).then(|| redact(text).chars().take(TEXT_LIMIT).collect()))
+        };
+        let code = field("category")?;
+        let message = field("explanation")?;
+        Ok(if code.is_some() || message.is_some() {
+            Some(Self {
+                code: code.unwrap_or_else(|| "refusal".into()),
+                message: message.unwrap_or_else(|| "Claude refused the request.".into()),
+            })
+        } else {
+            None
+        })
+    }
 }

@@ -160,7 +160,6 @@ pub(crate) fn shape_body(
         normalize_parallel_tool_calls(body, headers)
     };
     let mut body = normalize_tool_schemas(body);
-    // A Sign in with ChatGPT or API key credential on another endpoint takes the OpenAI shape.
     if takes_audio_url(view.siwc, view.api_key, view.base_url) {
         let audio = crate::codex_upload::audio_as_data_url(body.into_bytes());
         body = String::from_utf8(audio).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
@@ -180,19 +179,27 @@ pub(crate) fn shape_body(
     }
 }
 
-/// Whether the upstream takes inline audio as a data URL: a ChatGPT login, or any
-/// credential on the ChatGPT Codex backend.
 fn takes_audio_url(siwc: bool, api_key: bool, base_url: &str) -> bool {
-    !(siwc || api_key) || is_chatgpt_backend(base_url)
+    !(siwc || api_key)
+        || base_url.trim().parse::<http::Uri>().is_ok_and(|url| {
+            let Some(host) = url.host() else { return false };
+            let path = url.path().trim_end_matches('/');
+            (host.trim_end_matches('.').eq_ignore_ascii_case("chatgpt.com")
+                && (path == "/backend-api/codex" || path.starts_with("/backend-api/codex/")))
+                || (matches!(url.scheme_str(), Some("http" | "https" | "ws" | "wss")) && is_openai_api_host(host))
+        })
 }
 
-fn is_chatgpt_backend(base_url: &str) -> bool {
-    base_url.trim().parse::<http::Uri>().is_ok_and(|url| {
-        let path = url.path().trim_end_matches('/');
-        url.host()
-            .is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case("chatgpt.com"))
-            && (path == "/backend-api/codex" || path.starts_with("/backend-api/codex/"))
-    })
+fn is_openai_api_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.eq_ignore_ascii_case("api.openai.com")
+        || host.split_once('.').is_some_and(|(region, suffix)| {
+            suffix.eq_ignore_ascii_case("api.openai.com")
+                && !region.is_empty()
+                && !region.starts_with('-')
+                && !region.ends_with('-')
+                && region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// The smallest `max_output_tokens` the Codex backend accepts.
@@ -414,6 +421,8 @@ mod tests {
         let backend = "https://chatgpt.com/backend-api/codex";
         assert!(takes_audio_url(false, true, backend));
         assert!(takes_audio_url(true, false, backend));
-        assert!(!takes_audio_url(false, true, "https://api.openai.com/v1"));
+        assert!(!takes_audio_url(false, true, "https://chatgpt.com/other"));
+        assert!(!takes_audio_url(true, false, "https://gateway.invalid/v1"));
+        assert!(takes_audio_url(false, false, "https://gateway.invalid/v1"));
     }
 }

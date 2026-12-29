@@ -55,6 +55,7 @@ struct State {
     usage: Usage,
     message_started: bool,
     finished: bool,
+    refusal: Option<event::Refusal>,
     terminal: bool,
     /// `done` was published: the response is complete and canonical.
     completed: bool,
@@ -98,6 +99,7 @@ impl Ingress {
                 usage: Usage::default(),
                 message_started: false,
                 finished: false,
+                refusal: None,
                 terminal: false,
                 completed: false,
             },
@@ -404,6 +406,7 @@ impl State {
             } else if doc.string_is(reason, "tool_use")? {
                 "tool_calls"
             } else if doc.string_is(reason, "refusal")? {
+                self.refusal = event::Refusal::read(doc, parent)?;
                 "content_filter"
             } else {
                 "stop"
@@ -485,36 +488,6 @@ impl State {
             |e| e.bytes(b",\"source\":{\"protocol\":\"anthropic\"}"),
         )?;
         self.finished = true;
-        Ok(())
-    }
-    fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
-        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
-            self.finish_unstated(owner)?;
-        }
-        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
-            return Err(Error::Truncated);
-        }
-        if self.usage.seen() {
-            self.emitter.emit(
-                owner,
-                Kind::Usage,
-                Scope::default(),
-                |e| {
-                    e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, true)
-                },
-                |_| Ok(()),
-            )?;
-        }
-        self.emitter.emit(
-            owner,
-            Kind::Done,
-            Scope::default(),
-            |_| Ok(()),
-            |e| event_origin(origin, "message_stop", &["type"], e),
-        )?;
-        self.terminal = true;
-        self.completed = true;
         Ok(())
     }
 }
