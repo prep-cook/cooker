@@ -166,6 +166,7 @@ fn upstream_error(status: u16, headers: http::HeaderMap, body: Bytes) -> ExecErr
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 

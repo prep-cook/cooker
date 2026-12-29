@@ -64,6 +64,10 @@ const RPC_STATUSES: &[(&str, u64)] = &[
     ("DATA_LOSS", 500),
 ];
 
+pub(crate) fn rpc_status(name: &str) -> bool {
+    RPC_STATUSES.iter().any(|(known, _)| *known == name)
+}
+
 struct Choice {
     index: u64,
     index_reported: bool,
@@ -102,7 +106,7 @@ struct State {
 impl State {
     /// Ends the stream with the upstream's own `error` object: the attempt fails with its HTTP
     /// status (else the one its RPC status stands for, else 502), and the record keeps a known
-    /// RPC status as its code. The upstream message never passes.
+    /// RPC status as its fallback code.
     fn upstream_error(&mut self, owner: &mut Writer, doc: &Document, error: usize) -> Result<()> {
         let mut rpc = None;
         let mut status = None;
@@ -121,6 +125,7 @@ impl State {
             }
         }
         let status = status.or(rpc.map(|(_, status)| status)).unwrap_or(502);
+        let reported = crate::reported_error::ReportedError::from_document(doc, error, Some(status as u16), true)?;
         self.emitter.emit(
             owner,
             Kind::Error,
@@ -130,7 +135,8 @@ impl State {
                 e.string(rpc.map_or("api_error", |(name, _)| name))?;
                 e.bytes(b",\"status\":")?;
                 e.unsigned(status)?;
-                e.bytes(b",\"message\":\"Response failed\",\"scope\":\"upstream\"")
+                e.bytes(b",\"message\":\"Response failed\",\"scope\":\"upstream\"")?;
+                reported.write(e)
             },
             |_| Ok(()),
         )?;
@@ -262,12 +268,24 @@ impl Ingress {
         }
         Ok(())
     }
+    fn fail_with(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        reported: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
+        crate::boundary::enter(self.owner, owner, self.closed)?;
+        self.closed = true;
+        codec::upstream_failure_with(&mut self.state.emitter, owner, status, scope, reported)
+    }
 }
 impl codec::ResponseIngress for Ingress {
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
-        self.closed = true;
-        codec::upstream_failure(&mut self.state.emitter, owner, status, scope)
+        self.fail_with(owner, status, scope, None)
+    }
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> Result<()> {
+        self.fail_with(owner, error.status, "upstream", error.reported_error.as_deref())
     }
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
         crate::boundary::enter(self.owner, owner, self.closed)?;

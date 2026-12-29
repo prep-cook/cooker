@@ -1,10 +1,8 @@
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
-    /// Ends the response as failed with a sanitized error, as the body in buffered mode and in
-    /// a `response.failed` event when streaming. A failure the upstream reported itself (an
-    /// `error` record with a `type`) first gets the official `error` event, which the client SDK
-    /// raises, with the same sanitized values as its top-level `code`, `message` and `param`.
+    /// A request fault or a native protocol error gets the `error` event the SDK raises.
+    /// The failed response also carries the code and message for clients that read its envelope.
     pub(super) fn failed(
         &mut self,
         owner: &mut Writer,
@@ -18,14 +16,29 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         self.terminal = true;
         let status = crate::boundary::error_status(kind, &record)?;
         let message = codec::upstream_timeout_message(status.into()).unwrap_or("Response failed");
-        if kind == Kind::Error && record.member(record.root(), "type")?.is_some() {
+        let detail = crate::boundary::ClientError::new(&record)?;
+        let fields = |e: &mut Encoder<'_, '_>| {
+            e.bytes(b"\"code\":")?;
+            if let Some(code) = detail
+                .field("code")?
+                .filter(|&n| crate::boundary::string(&record, n).is_ok())
+            {
+                record.write(code, e)?;
+            } else {
+                e.string("server_error")?;
+            }
+            e.bytes(b",\"message\":")?;
+            detail.write("message", e, message)
+        };
+        if kind == Kind::Error && (detail.present() || record.member(record.root(), "type")?.is_some()) {
             self.emit(
                 owner,
                 "error",
                 |e| {
-                    e.bytes(b",\"code\":\"server_error\",\"message\":")?;
-                    e.string(message)?;
-                    e.bytes(b",\"param\":null")
+                    e.bytes(b",")?;
+                    fields(e)?;
+                    e.bytes(b",\"param\":")?;
+                    detail.param(e)
                 },
                 output,
             )?;
@@ -34,8 +47,18 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let root = doc.root();
         doc.set(root, "status", Value::Text("failed"))?;
         let error = doc.set(root, "error", Value::Object)?;
-        doc.set(error, "code", Value::Text("server_error"))?;
-        doc.set(error, "message", Value::Text(message))?;
+        if detail.present() {
+            let projected = crate::boundary::mapped(owner, |e| {
+                e.bytes(b"{")?;
+                fields(e)?;
+                e.bytes(b"}")
+            })?;
+            let node = doc.absorb(projected)?;
+            doc.merge(error, node)?;
+        } else {
+            doc.set(error, "code", Value::Text("server_error"))?;
+            doc.set(error, "message", Value::Text(message))?;
+        }
         order_array(doc, doc.required(root, "output")?, "output_index", owner)?;
         let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;
         if self.mode == BodyMode::Buffered {

@@ -193,6 +193,7 @@ pub(crate) async fn refused(upstream: proxy::Upstream) -> ExecError {
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 

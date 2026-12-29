@@ -447,7 +447,7 @@ impl State {
 
     /// `error` / `response.failed` / `interaction.failed`, a failed or cancelled completion, or
     /// a body with only an `error`: the attempt fails with the status the native code stands for (Go's `mapInteractionsErrorToGemini`),
-    /// and the record keeps a known native type. No other upstream text passes.
+    /// and the record keeps a known native type as a fallback.
     fn failed(&mut self, owner: &mut Writer, doc: &Document, interaction: Option<usize>, root: usize) -> Result<()> {
         let error = failure_member(doc, interaction, root)?;
         let code = match error {
@@ -469,6 +469,12 @@ impl State {
             Some(error) => known_type(doc, error)?,
             None => None,
         };
+        let reported = crate::reported_error::ReportedError::from_document(
+            doc,
+            error.unwrap_or(root),
+            u16::try_from(status).ok(),
+            false,
+        )?;
         self.close_all(owner)?;
         // Every attempt is charged what it reports, also when the request moves to another credential.
         self.usage(owner, doc, root)?;
@@ -489,7 +495,7 @@ impl State {
                     e.bytes(b",\"type\":")?;
                     doc.write(n, e)?;
                 }
-                Ok(())
+                reported.write(e)
             },
             |_| Ok(()),
         )?;

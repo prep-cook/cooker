@@ -122,22 +122,32 @@ impl Ingress {
         if let Err(error) = result {
             self.failed = true;
             if !matches!(error, Error::Storage(_)) {
-                self.failure(owner, 502, "upstream")?;
+                self.failure(owner, 502, "upstream", None)?;
             }
             return Err(error);
         }
         Ok(())
     }
-    fn failure(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
+    fn failure(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        reported: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
         if !self.state.terminal {
-            codec::upstream_failure(&mut self.state.emitter, owner, status, scope)?;
+            codec::upstream_failure_with(&mut self.state.emitter, owner, status, scope, reported)?;
             self.state.terminal = true;
         }
         Ok(())
     }
-}
-impl codec::ResponseIngress for Ingress {
-    fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
+    fn fail_with(
+        &mut self,
+        owner: &mut Writer,
+        status: u16,
+        scope: &'static str,
+        reported: Option<&crate::reported_error::ReportedError>,
+    ) -> Result<()> {
         if owner.id() != self.owner {
             return Err(Error::Position);
         }
@@ -145,7 +155,15 @@ impl codec::ResponseIngress for Ingress {
             return Err(Error::Closed);
         }
         self.failed = true;
-        self.failure(owner, status, scope)
+        self.failure(owner, status, scope, reported)
+    }
+}
+impl codec::ResponseIngress for Ingress {
+    fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> Result<()> {
+        self.fail_with(owner, status, scope, None)
+    }
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> Result<()> {
+        self.fail_with(owner, error.status, "upstream", error.reported_error.as_deref())
     }
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
         if owner.id() != self.owner {
@@ -334,10 +352,11 @@ impl State {
     }
     /// Ends the stream with the upstream's own `error` event: the attempt fails with the status
     /// its official type stands for, else 502, and the record keeps that type for egress. The
-    /// upstream message never passes.
+    /// client detail is kept separately so it does not affect routing.
     fn upstream_error(&mut self, owner: &mut Writer, doc: &Document) -> Result<()> {
         let error = doc.required(doc.root(), "error")?;
         let (kind, status) = super::error_type(doc, doc.member(error, "type")?)?.unwrap_or(("api_error", 502));
+        let reported = crate::reported_error::ReportedError::from_document(doc, error, Some(status), false)?;
         self.emitter.emit(
             owner,
             Kind::Error,
@@ -348,7 +367,8 @@ impl State {
                 e.bytes(b",\"status\":")?;
                 e.unsigned(u64::from(status))?;
                 e.bytes(b",\"message\":\"Response failed\",\"scope\":\"upstream\",\"type\":")?;
-                e.string(kind)
+                e.string(kind)?;
+                reported.write(e)
             },
             |_| Ok(()),
         )?;

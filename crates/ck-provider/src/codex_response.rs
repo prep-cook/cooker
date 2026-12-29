@@ -270,6 +270,7 @@ pub(crate) fn status_error_raw(code: u16, message: &str, headers: HeaderMap, mod
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 
@@ -376,7 +377,7 @@ fn context_length(body: &str) -> bool {
 }
 
 /// `codexTerminalFailureStatus`.
-fn terminal_status(body: &str) -> u16 {
+pub(crate) fn terminal_status(body: &str) -> u16 {
     for path in ["error.status_code", "error.status"] {
         let status = rawjson::get(body, path).i64();
         if (400..=599).contains(&status) {
@@ -406,6 +407,7 @@ pub(crate) fn terminal_failure(kind: &str, event: &str, model_level_cooling: boo
         || classification(400, &body).is_some_and(|(code, _)| code == "thinking_signature_invalid");
     let status = if stream_handled { 400 } else { terminal_status(&body) };
     let mut error = status_error(status, body.as_bytes(), HeaderMap::new(), model_level_cooling);
+    error.reported_error = crate::reported_error::ReportedError::openai(event, error.status);
     event_retry_after(&mut error, event);
     Some((error, body))
 }

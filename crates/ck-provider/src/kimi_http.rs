@@ -127,6 +127,7 @@ pub(crate) async fn status_error(upstream: crate::proxy::Upstream) -> ExecError 
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 

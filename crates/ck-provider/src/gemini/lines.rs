@@ -130,11 +130,9 @@ pub(crate) fn antigravity_error_event(payload: &[u8], headers: &http::HeaderMap)
         .ok()
         .filter(|code| (400..=599).contains(code))
         .unwrap_or(502);
-    Some(crate::antigravity::upstream_error(
-        status,
-        headers,
-        Bytes::copy_from_slice(payload),
-    ))
+    let mut error = crate::antigravity::upstream_error(status, headers, Bytes::copy_from_slice(payload));
+    error.reported_error = crate::reported_error::ReportedError::gemini(payload, status);
+    Some(error)
 }
 
 /// The Antigravity stream loop's line handling before a payload is used (Go v8.0.27,

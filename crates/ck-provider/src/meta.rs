@@ -219,6 +219,7 @@ fn classified(status: u16, body: &[u8], error: &str) -> ExecError {
         addon: None,
         upstream: true,
         stream_failure: None,
+        reported_error: None,
     }
 }
 
@@ -265,7 +266,11 @@ pub(crate) fn stream_event_error(event: &[u8]) -> Option<ExecError> {
     };
     let code = gj::get(event, &format!("{error}.code")).int();
     let status = if (400..=599).contains(&code) { code as u16 } else { 502 };
-    Some(classified(status, event, error))
+    let mut error = classified(status, event, error);
+    if let Ok(event) = std::str::from_utf8(event) {
+        error.reported_error = crate::reported_error::ReportedError::openai(event, error.status);
+    }
+    Some(error)
 }
 
 /// The Refresh metadata change after a successful mint.

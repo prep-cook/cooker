@@ -229,12 +229,26 @@ impl Egress {
         record: &Document,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        let kind = super::super::error_type(record, record.member(record.root(), "type")?)?;
+        let detail = crate::boundary::ClientError::new(record)?;
+        let source_type = if detail.present() {
+            detail.field("type")?
+        } else {
+            record.member(record.root(), "type")?
+        };
+        let kind = super::super::error_type(record, source_type)?;
         let status = match record.member(record.root(), "status")? {
             Some(n) => record.unsigned(n)?,
             None => 500,
         };
-        let kind = kind.map_or_else(|| super::super::status_error_type(status), |(kind, _)| kind);
+        let kind = match kind {
+            Some((kind, _)) => kind,
+            None if detail.present() => match detail.status(400)? {
+                404 => "not_found_error",
+                413 => "request_too_large",
+                _ => "invalid_request_error",
+            },
+            None => super::super::status_error_type(status),
+        };
         use ck_provider::codec::gemini::response::{MALFORMED_FUNCTION_CALL, MALFORMED_FUNCTION_CALL_MESSAGE};
         let malformed = match record.member(record.root(), "code")? {
             Some(n) => record.string_is(n, MALFORMED_FUNCTION_CALL)?,
@@ -256,7 +270,7 @@ impl Egress {
             e.bytes(b"\"error\":{\"type\":")?;
             e.string(kind)?;
             e.bytes(b",\"message\":")?;
-            e.string(message)?;
+            detail.write("message", e, message)?;
             e.bytes(b"}")
         };
         if self.mode == BodyMode::Streaming {

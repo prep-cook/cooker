@@ -72,9 +72,19 @@ impl State {
         let length = data.len();
         let mut doc = Document::parse(owner, data, length)?;
         if error_event || self.reports_error(&doc)? {
-            return Err(Error::Schema);
+            return self.upstream_error(owner, &doc);
         }
         self.document(owner, &mut doc, false, Some((source, event)))
+    }
+
+    pub(super) fn upstream_error(&mut self, owner: &mut Writer, doc: &Document) -> Result<()> {
+        let node = doc.member(doc.root(), "error")?.unwrap_or(doc.root());
+        let reported = crate::reported_error::ReportedError::from_document(doc, node, None, false)?;
+        self.flush_audio(owner, true)?;
+        self.emit_usage(owner, true)?;
+        codec::upstream_failure_with(&mut self.emitter, owner, 502, "upstream", Some(&reported))?;
+        self.terminal = true;
+        Err(Error::Schema)
     }
 
     /// The chunk that keeps a record's root extensions and source framing once, however many

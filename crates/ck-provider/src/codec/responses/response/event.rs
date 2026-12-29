@@ -304,7 +304,7 @@ impl State {
             Class::Failure | Class::ExplicitError => match doc.member(root, "response")? {
                 Some(response) => self.fail(owner, doc, response),
                 None => {
-                    self.upstream_error(owner)?;
+                    self.upstream_error(owner, doc, root)?;
                     if matches!(class, Class::ExplicitError) {
                         self.explicit_protocol_error = Some(codec::ExplicitProtocolError(()));
                     }

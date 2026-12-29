@@ -390,6 +390,7 @@ pub(crate) fn ws_error(payload: &str, model_level_cooling: bool) -> Option<ExecE
     let addon = (!headers.is_empty()).then(|| Box::new(headers.clone()));
     let mut error = response::status_error_raw(status, &out, headers, model_level_cooling);
     error.addon = addon;
+    error.reported_error = crate::reported_error::ReportedError::openai(payload, error.status);
     response::event_retry_after(&mut error, payload);
     if error.retry_after.is_none() && connection_limit {
         error.retry_after = Some(Duration::ZERO);

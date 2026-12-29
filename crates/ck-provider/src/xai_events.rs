@@ -97,6 +97,21 @@ impl ResponseIngress for XaiIngress {
         }
     }
 
+    fn body_failed(&mut self, owner: &mut Writer, error: &crate::exec::ExecError) -> codec::Result<()> {
+        match self {
+            Self::Generate(events) if error.reported_error.is_some() => {
+                let (_, refused) = events.bridge.finish_stream();
+                if refused.is_some() {
+                    events.inner.fail(owner, 502, "upstream")
+                } else {
+                    events.inner.body_failed(owner, error)
+                }
+            }
+            Self::Compact(compact) => compact.ingress.body_failed(owner, error),
+            _ => self.fail(owner, error.status, "upstream"),
+        }
+    }
+
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> codec::Result<()> {
         match self {
             Self::Generate(events) => events.fail(owner, status, scope),

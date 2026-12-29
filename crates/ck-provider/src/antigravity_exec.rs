@@ -179,6 +179,10 @@ impl ResponseIngress for AntigravityIngress {
         each!(self, ingress => ingress.finish(owner))
     }
 
+    fn body_failed(&mut self, owner: &mut Writer, error: &ExecError) -> codec::Result<()> {
+        each!(self, ingress => ingress.body_failed(owner, error))
+    }
+
     fn fail(&mut self, owner: &mut Writer, status: u16, scope: &'static str) -> codec::Result<()> {
         each!(self, ingress => ingress.fail(owner, status, scope))
     }

@@ -350,9 +350,12 @@ impl Egress {
                 e.bytes(b"data: ")?;
             }
             let status = crate::boundary::error_status(kind, doc)?;
+            let detail = crate::boundary::ClientError::new(doc)?;
             e.bytes(b"{\"error\":{\"message\":")?;
             if kind == Kind::Cancelled {
                 e.string("Request cancelled")?;
+            } else if detail.present() {
+                detail.write("message", e, "Response failed")?;
             } else if let Some(message) = doc.member(root, "message")? {
                 doc.write(message, e)?;
             } else {
@@ -375,11 +378,20 @@ impl Egress {
                     }
                 }
             }
-            e.string(category)?;
-            e.bytes(b",\"param\":null,\"code\":")?;
+            if detail.present() {
+                category = error_type(detail.status(status)?);
+            }
+            detail.write("type", e, category)?;
+            e.bytes(b",\"param\":")?;
+            detail.param(e)?;
+            e.bytes(b",\"code\":")?;
             if kind == Kind::Cancelled {
                 e.string("stream.cancelled")?;
-            } else if let Some(code) = doc.member(root, "code")? {
+            } else if let Some(code) = if detail.present() {
+                detail.field("code")?
+            } else {
+                doc.member(root, "code")?
+            } {
                 doc.write(code, e)?;
             } else {
                 e.bytes(b"null")?;

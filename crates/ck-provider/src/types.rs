@@ -328,5 +328,6 @@ pub(crate) fn status_err(status: u16, message: impl Into<Bytes>) -> ExecError {
         addon: None,
         upstream: false,
         stream_failure: None,
+        reported_error: None,
     }
 }

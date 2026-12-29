@@ -163,10 +163,36 @@ fn safe_claude_code(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Use the published request fault if present; other failures keep their original envelope.
+fn client_text(failure: &Failure, gemini: bool) -> String {
+    if let Failure::Exec(error) = failure
+        && let Some(detail) = error.reported_error.as_ref().and_then(|error| error.client.as_ref())
+    {
+        let message = detail.message.as_deref().unwrap_or("Response failed");
+        if gemini {
+            let rpc = detail
+                .rpc_status
+                .as_deref()
+                .unwrap_or_else(|| ck_translate::gemini::egress::gemini_status(detail.status));
+            return serde_json::json!({"error": {"code": failure.status(), "message": message, "status": rpc}})
+                .to_string();
+        }
+        let kind = detail
+            .kind
+            .as_deref()
+            .unwrap_or_else(|| ck_translate::chat::egress::error_type(detail.status));
+        return serde_json::json!({"error": {
+            "code": detail.code, "type": kind, "param": detail.param, "message": message,
+        }})
+        .to_string();
+    }
+    failure.text()
+}
+
 /// Builds the client's envelope even when an executor requested a direct response.
-fn write(failure: &Failure, render: impl FnOnce(u16, &str) -> Response) -> Response {
+fn write(failure: &Failure, gemini: bool, render: impl FnOnce(u16, &str) -> Response) -> Response {
     let status = failure.status();
-    let mut response = render(status, &failure.text());
+    let mut response = render(status, &client_text(failure, gemini));
     if let Some(error) = failure.direct() {
         let headers = crate::http::respond::filter_upstream_headers(&error.headers);
         for name in headers.keys() {
@@ -196,7 +222,7 @@ pub fn not_implemented(message: &str) -> Response {
 }
 
 pub fn openai(failure: &Failure) -> Response {
-    write(failure, |status, text| {
+    write(failure, false, |status, text| {
         crate::http::respond::json(status, "application/json", openai_body(status, text))
     })
 }
@@ -206,17 +232,21 @@ pub fn claude(failure: &Failure) -> Response {
     // hidden. Upstream messages and local request-scoped 4xx errors, which name what the
     // client sent, pass through.
     let redact_message = match failure {
-        Failure::Exec(error) => !error.upstream && !(error.scope == FailureScope::Request && error.status < 500),
+        Failure::Exec(error) => {
+            error.reported_error.as_ref().and_then(|r| r.client.as_ref()).is_none()
+                && !error.upstream
+                && !(error.scope == FailureScope::Request && error.status < 500)
+        }
         Failure::UnknownModel(_) | Failure::ImageOnly(_) | Failure::SpeechOnly(_) | Failure::Cooldown { .. } => false,
         Failure::Unavailable { .. } => true,
     };
-    write(failure, |status, text| {
+    write(failure, false, |status, text| {
         crate::http::errors::anthropic_body(status, claude_envelope(status, text, true, redact_message))
     })
 }
 
 pub fn gemini(failure: &Failure) -> Response {
-    write(failure, crate::http::errors::gemini)
+    write(failure, true, crate::http::errors::gemini)
 }
 
 /// Why early admission refuses a request before it reads one body byte. Each API's own builder
@@ -289,6 +319,33 @@ mod tests {
             openai_body(429, &failure.text()),
             r#"{"error":{"message":"All credentials for model fast are cooling down (last error: rate_limit_error: slow down)","type":"rate_limit_error","param":null,"code":"model_cooldown","reset_seconds":1,"last_upstream_error":"rate_limit_error: slow down","reset_time":"1s","model":"fast"}}"#
         );
+    }
+
+    #[test]
+    fn uncommitted_upstream_failures_keep_the_existing_body() {
+        use ck_provider::{exec::ExecError, reported_error::ReportedError};
+        for (status, body, kind) in [
+            (
+                429,
+                r#"{"status":429,"error":{"type":"usage_limit_reached","resets_at":2000000000}}"#,
+                "usage_limit_reached",
+            ),
+            (
+                503,
+                r#"{"status":503,"error":{"type":"server_error","message":"unavailable","retry_hint":2}}"#,
+                "server_error",
+            ),
+        ] {
+            let mut error = ExecError::local(status, FailureScope::Credential, body).from_upstream();
+            error.reported_error = Some(Box::new(ReportedError {
+                log_code: "-".into(),
+                log_type: kind.into(),
+                client: None,
+            }));
+            let failure = Failure::Exec(error);
+            assert_eq!(client_text(&failure, false), body);
+            assert_eq!(client_text(&failure, true), body);
+        }
     }
 
     #[test]

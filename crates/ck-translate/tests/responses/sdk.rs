@@ -5,7 +5,7 @@ use super::*;
 /// still reach the egress.
 pub(super) fn to_client(input: &[u8], client: &str, downstream: BodyMode) -> Vec<u8> {
     let mut m = Mapped::new();
-    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
+    let ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -13,6 +13,16 @@ pub(super) fn to_client(input: &[u8], client: &str, downstream: BodyMode) -> Vec
         1_000_000,
     )
     .unwrap();
+    project_failure(input, client, downstream, m, ingress)
+}
+
+fn project_failure(
+    input: &[u8],
+    client: &str,
+    downstream: BodyMode,
+    mut m: Mapped,
+    mut ingress: impl ResponseIngress,
+) -> Vec<u8> {
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
     let mut failed = false;
     for chunk in input.chunks(37) {
@@ -33,26 +43,46 @@ pub(super) fn to_client(input: &[u8], client: &str, downstream: BodyMode) -> Vec
     while let std::task::Poll::Ready(Some(ck_stream::Read::Record(record))) = reader.try_next() {
         records.push(record);
     }
-    if client == "chat" {
-        let mut egress = ck_translate::chat::egress::Egress::new(
-            &mut m.writer,
-            identity(Direction::Response),
-            Operation::Generate,
-            downstream,
-            true,
-            |_| {},
-        )
-        .unwrap();
+    fn deliver(
+        mut egress: impl ResponseEgress,
+        owner: &mut ck_stream::Writer,
+        records: Vec<ck_stream::Lease>,
+        sink: impl FnMut(ck_stream::ScratchLease) -> codec::Result<()>,
+    ) {
+        let mut sink = sink;
         for record in records {
-            egress.advance(&mut m.writer, record, &mut sink).unwrap();
+            egress.advance(owner, record, &mut sink).unwrap();
         }
         egress.finish().unwrap();
-    } else {
-        let mut egress = crate::client_egress(&mut m.writer, Operation::Generate, downstream).unwrap();
-        for record in records {
-            egress.advance(&mut m.writer, record, &mut sink).unwrap();
-        }
-        egress.finish().unwrap();
+    }
+    let writer = &mut m.writer;
+    let id = identity(Direction::Response);
+    let op = Operation::Generate;
+    match client {
+        "chat" => deliver(
+            ck_translate::chat::egress::Egress::new(writer, id, op, downstream, true, |_| {}).unwrap(),
+            writer,
+            records,
+            &mut sink,
+        ),
+        "claude" => deliver(
+            ck_translate::anthropic::egress::Egress::new(writer, id, op, downstream, |_| {}).unwrap(),
+            writer,
+            records,
+            &mut sink,
+        ),
+        "gemini" => deliver(
+            ck_translate::gemini::egress::Egress::new(writer, id, op, downstream, |_| {}).unwrap(),
+            writer,
+            records,
+            &mut sink,
+        ),
+        _ => deliver(
+            crate::client_egress(writer, op, downstream).unwrap(),
+            writer,
+            records,
+            &mut sink,
+        ),
     }
     output
 }
@@ -423,5 +453,137 @@ fn a_classified_failure_takes_the_executors_status() {
             .position(|e| e["usage"].to_string().contains("\"input_tokens\":7"))
             .unwrap_or_else(|| panic!("no usage: {text}"));
         assert!(usage < errors[0], "{text}");
+    }
+}
+
+#[test]
+fn non_object_responses_error_still_records_a_protocol_error() {
+    for error in [json!("private account detail"), Value::Null] {
+        let mut m = Mapped::new();
+        let mut ingress = codec::responses::response::Ingress::new(
+            &mut m.writer,
+            identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Streaming,
+            1_000_000,
+        )
+        .unwrap();
+        let wire = format!("event: error\ndata: {}\n\n", json!({"type":"error","error":error}));
+        ingress.advance(&mut m.writer, wire.as_bytes()).unwrap();
+        assert!(ingress.explicit_protocol_error().is_some());
+        let records = events(&m);
+        assert_eq!(records.last().unwrap()["code"], "server_error");
+        assert_eq!(records.last().unwrap()["message"], "Response failed");
+    }
+}
+
+#[test]
+fn failed_response_with_a_non_object_error_reads_detail_from_the_response() {
+    for error in [json!("text"), Value::Null] {
+        let failed = json!({"type":"response.failed","response":{
+            "status":"failed","output":[],"error":error,"code":"invalid_prompt","message":"Invalid input"
+        }});
+        let wire = format!("data: {failed}\n\n");
+        let output = to_client(wire.as_bytes(), "responses", BodyMode::Buffered);
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(
+            response["error"],
+            json!({"code":"invalid_prompt","message":"Invalid input"})
+        );
+    }
+}
+
+#[test]
+fn request_failure_reaches_all_client_protocols_in_both_modes() {
+    let error = json!({"code":"cyber_policy","type":"invalid_request_error","param":"input",
+        "message":"Quoted \"input\"\nwas refused", "request_id":"req_private"});
+    let response = json!({"id":"resp_private","status":"failed","output":[],"error":error});
+    for terminal in [
+        json!({"type":"response.failed","response":response}),
+        json!({"type":"error","error":error}),
+    ] {
+        let input = format!("data: {terminal}\n\n");
+        for client in ["responses", "chat", "claude", "gemini"] {
+            for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+                let wire = String::from_utf8(to_client(input.as_bytes(), client, mode)).unwrap();
+                assert!(
+                    !wire.contains("resp_private") && !wire.contains("req_private"),
+                    "{wire}"
+                );
+                let terminal = terminal_json(&wire, mode);
+                let message = &error["message"];
+                let detail = if client == "responses" && mode == BodyMode::Streaming {
+                    let event = super::cross::client_events(wire.as_bytes())
+                        .into_iter()
+                        .find(|v| v["type"] == "error")
+                        .unwrap();
+                    assert_eq!(event["param"], "input");
+                    assert_eq!(event["message"], *message);
+                    assert_eq!(event["code"], "cyber_policy");
+                    &terminal["response"]["error"]
+                } else {
+                    &terminal["error"]
+                };
+                let expected = match client {
+                    "responses" => json!({"code":"cyber_policy","message":message}),
+                    "chat" => {
+                        json!({"code":"cyber_policy","type":"invalid_request_error","param":"input","message":message})
+                    }
+                    "claude" => json!({"type":"invalid_request_error","message":message}),
+                    "gemini" => json!({"code":400,"status":"INVALID_ARGUMENT","message":message}),
+                    _ => unreachable!(),
+                };
+                assert_eq!(*detail, expected, "{client} {mode:?}: {wire}");
+            }
+        }
+    }
+}
+
+fn terminal_json(wire: &str, mode: BodyMode) -> Value {
+    if mode == BodyMode::Streaming {
+        let data = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .next_back()
+            .unwrap();
+        serde_json::from_str(data).unwrap()
+    } else {
+        serde_json::from_str(wire).unwrap()
+    }
+}
+
+#[test]
+fn native_messages_and_generate_content_errors_keep_the_request_detail() {
+    for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+        let mut m = Mapped::new();
+        let id = identity(Direction::Response);
+        let ingress = codec::anthropic::response::Ingress::new(
+            &mut m.writer,
+            id,
+            Operation::Generate,
+            BodyMode::Streaming,
+            1_000_000,
+        )
+        .unwrap();
+        let error = json!({"type":"invalid_request_error","message":"The prompt has an invalid block."});
+        let event = json!({"type":"error","error":error});
+        let input = format!("event: error\ndata: {event}\n\n");
+        let wire = project_failure(input.as_bytes(), "claude", mode, m, ingress);
+        assert_eq!(terminal_json(std::str::from_utf8(&wire).unwrap(), mode), event);
+
+        let mut m = Mapped::new();
+        let ingress = codec::gemini::response::Ingress::new(
+            &mut m.writer,
+            id,
+            Operation::Generate,
+            BodyMode::Streaming,
+            1_000_000,
+        )
+        .unwrap();
+        let event =
+            json!({"error":{"code":400,"status":"FAILED_PRECONDITION","message":"That argument needs another field."}});
+        let input = format!("data: {event}\n\n");
+        let wire = project_failure(input.as_bytes(), "gemini", mode, m, ingress);
+        assert_eq!(terminal_json(std::str::from_utf8(&wire).unwrap(), mode), event);
     }
 }
