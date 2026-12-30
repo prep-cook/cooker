@@ -159,8 +159,10 @@ fn codex_builtins_match_go_models_list() {
 
     // The Codex client's own catalog hides the image models.
     let (_, _, body) = get("/v1/models?client_version=0.166.0", fixture["config"].as_str().unwrap());
+    let models = body["models"].as_array().unwrap();
+    assert!(!models.iter().any(|m| m["slug"] == "gpt-image-1.5"));
     for id in &LATER[5..] {
-        let entry = body["models"].as_array().unwrap().iter().find(|m| m["slug"] == *id);
+        let entry = models.iter().find(|m| m["slug"] == *id);
         assert_eq!(entry.unwrap_or_else(|| panic!("no {id}"))["visibility"], "hide", "{id}");
     }
 }

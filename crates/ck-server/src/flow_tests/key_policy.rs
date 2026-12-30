@@ -453,6 +453,35 @@ async fn a_websocket_cooldown_refusal_carries_its_retry_after() {
 const USD: &str = "{key: held, limit: {usd: 1, reset: never}}";
 
 #[tokio::test]
+async fn official_image_rate_admits_and_charges_a_dollar_limited_key() {
+    let upstream = StreamUpstream::start([Reply::json(
+        r#"{"created":5,"data":[{"b64_json":"AAEC"}],"usage":{"input_tokens":7,"input_tokens_details":{"cached_tokens":4},"output_tokens":2,"total_tokens":9}}"#,
+    )])
+    .await;
+    let yaml = config(
+        USD,
+        "codex",
+        &upstream,
+        "{name: gpt-image-2.6-flare}, {name: gpt-image-2.6}",
+    );
+    let (rt, addr, server) = serving(&yaml).await;
+    let path = "POST /v1/images/generations";
+    let body = r#"{"model":"gpt-image-2.6-flare","prompt":"a cat"}"#;
+    let unpriced = answer(addr, "held", path, &body.replace("-flare", "")).await;
+    assert_status(&unpriced, 403, "no price");
+    let retired = answer(addr, "held", path, &body.replace("2.6-flare", "1.5")).await;
+    assert_status(&retired, 400, "is not supported");
+    assert!(!retired.contains("Use gpt-image-1.5"), "{retired}");
+    assert_eq!(upstream.requests(), 0);
+    assert_status(&answer(addr, "held", path, body).await, 200, "AAEC");
+    let sent = upstream.captured();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, "/v1/images/generations");
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 80_000);
+    server.abort();
+}
+
+#[tokio::test]
 async fn usd_image_checks_the_main_model_when_the_body_omits_model() {
     let upstream = StreamUpstream::start([]).await;
     let yaml = config(USD, "codex", &upstream, "{name: custom-img, alias: gpt-image-2}");

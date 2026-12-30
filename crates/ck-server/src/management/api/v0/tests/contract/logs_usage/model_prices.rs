@@ -57,6 +57,52 @@ async fn model_prices_reject_invalid_paging_queries() {
 }
 
 #[tokio::test]
+async fn official_image_rate_is_reported_until_the_refreshed_list_has_a_rate() {
+    use crate::observability::model_prices::PriceList;
+    use ck_model_catalog::catalog_sources::{PriceRefresh, fetch_prices};
+
+    let server = served_with(
+        "api-keys: {codex: [{base-url: 'http://127.0.0.1:9/v1', keys: [{api-key: fixture}], models: [{name: openai/gpt-image-2.6-flare}]}]}",
+        Options {
+            management_password: Some(KEY.to_owned()),
+            ..Options::default()
+        },
+        |_| {},
+    );
+    let body = json_of(&server, Method::GET, MODEL_PRICES, 200).await;
+    let row = &body["models"][0];
+    assert_eq!(row["model"], "openai/gpt-image-2.6-flare");
+    assert_eq!(row["origin"], "built_in");
+    assert_eq!(
+        row["default"],
+        json!({"input":"5", "output":"30", "cache_read":"1.25", "cache_write":null})
+    );
+    assert_eq!(
+        row["price"],
+        json!({"input":"5", "output":"30", "cache_read":"1.25", "cache_write":"5"})
+    );
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        file.path(),
+        r#"{"openai":{"models":{"gpt-image-2.6-flare":{"cost":{"input":6,"output":32}}}}}"#,
+    )
+    .unwrap();
+    let source = file.path().to_str().unwrap();
+    let PriceRefresh::Updated { prices, .. } = fetch_prices(source, None, "").await.unwrap() else {
+        panic!("expected a new price list");
+    };
+    *server.state.rt.costs.list.write().unwrap() = PriceList::refreshed(prices, source, chrono::Utc::now());
+    let body = json_of(&server, Method::GET, MODEL_PRICES, 200).await;
+    let row = &body["models"][0];
+    assert_eq!(row["origin"], "list");
+    assert_eq!(
+        row["default"],
+        json!({"input":"6", "output":"32", "cache_read":null, "cache_write":null})
+    );
+}
+
+#[tokio::test]
 async fn model_prices_distinguish_list_rates_from_effective_fallbacks() {
     use crate::observability::model_prices::PriceList;
     use ck_model_catalog::catalog_sources::{PriceRefresh, fetch_prices};
