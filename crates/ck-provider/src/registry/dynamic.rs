@@ -37,8 +37,8 @@ pub use definitions::static_definitions;
 use definitions::*;
 mod models;
 pub use models::{
-    account_model_listing, account_models, capabilities_generation, for_each_model_name, models_for,
-    set_web_search_hints,
+    AntigravityModels, account_model_listing, account_models, capabilities_generation, for_each_model_name, models_for,
+    set_antigravity_models,
 };
 mod clients;
 pub use clients::{Registry, Suspension};

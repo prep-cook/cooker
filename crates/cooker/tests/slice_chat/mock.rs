@@ -212,7 +212,9 @@ fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<(bool, Opti
     let auth = header(&head, "authorization");
     let body = String::from_utf8_lossy(&body).into_owned();
     if path.ends_with(":fetchAvailableModels") {
-        let answer = json!({"webSearchModelIds": *shared.searchable.lock().unwrap()}).to_string();
+        let searchable = shared.searchable.lock().unwrap();
+        let models: serde_json::Map<String, Value> = searchable.iter().map(|&id| (id.into(), json!({}))).collect();
+        let answer = json!({"models": models, "webSearchModelIds": *searchable}).to_string();
         shared.probes.lock().unwrap().push(Seen { path, auth, body });
         write_json(stream, 200, &answer, answer.len());
         return None;

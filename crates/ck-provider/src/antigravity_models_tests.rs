@@ -136,8 +136,23 @@ fn client() -> wreq::Client {
     GoClients::new(Default::default()).get(&Proxy::Inherit)
 }
 
-fn ids(list: &[&str]) -> Hints {
+async fn fetch(caps: &Capabilities, credential: &Credential, proxy: &str) -> Answer {
+    caps.fetch(&client(), credential, ProbeKey::new(credential, proxy, 0))
+        .await
+}
+
+fn ids(list: &[&str]) -> HashSet<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+const LITE: &str = "gemini-3.1-flash-lite";
+const LITE_ANSWER: &str = r#"{"models":{"gemini-3.1-flash-lite":{}},"webSearchModelIds":["gemini-3.1-flash-lite"]}"#;
+
+fn models(available: &[&str], web_search: &[&str]) -> Arc<AntigravityModels> {
+    Arc::new(AntigravityModels {
+        available: ids(available),
+        web_search: ids(web_search),
+    })
 }
 
 #[test]
@@ -154,42 +169,52 @@ fn probe_base_url_uses_attribute_then_metadata_then_daily() {
 
 #[test]
 fn parse_follows_json_unmarshal() {
+    let hints = |body: &[u8]| parse(body).map(|answer| answer.web_search);
     assert_eq!(
-        parse(br#"{"webSearchModelIds":[" Gemini-3.1-Flash-Lite ",""]}"#),
-        Some(ids(&["gemini-3.1-flash-lite"]))
+        hints(br#"{"models":{"gemini-3.1-flash-lite":{}},"webSearchModelIds":[" Gemini-3.1-Flash-Lite ",""]}"#),
+        Some(ids(&[LITE]))
     );
-    // Keys match case-insensitively; the last match wins, and null clears.
     assert_eq!(
-        parse(br#"{"webSearchModelIds":["a"],"WEBSEARCHMODELIDS":["b"]}"#),
+        hints(br#"{"models":{"b":{}},"webSearchModelIds":["a"],"WEBSEARCHMODELIDS":["b"]}"#),
         Some(ids(&["b"]))
     );
     assert_eq!(
-        parse(br#"{"webSearchModelIds":["a"],"websearchmodelids":null}"#),
+        hints(br#"{"models":{"a":{}},"webSearchModelIds":["a"],"websearchmodelids":null}"#),
         Some(ids(&[]))
     );
-    assert_eq!(parse(b"null"), Some(ids(&[])));
-    assert_eq!(parse(br#"{"webSearchModelIds":[null,"x"]}"#), Some(ids(&["x"])));
-    assert_eq!(parse(br#"{"other":1}"#), Some(ids(&[])));
+    assert_eq!(
+        hints(br#"{"models":{"x":{}},"webSearchModelIds":[null,"x"]}"#),
+        Some(ids(&["x"]))
+    );
+    assert_eq!(hints(br#"{"models":{"x":{}},"other":1}"#), Some(ids(&[])));
     for invalid in [
         &br#"{not-valid-json"#[..],
-        br#"{"webSearchModelIds":[1]}"#,
-        br#"{"webSearchModelIds":"x"}"#,
+        br#"{"models":{"x":{}},"webSearchModelIds":[1]}"#,
+        br#"{"models":{"x":{}},"webSearchModelIds":"x"}"#,
         br#"["x"]"#,
-        br#"{"webSearchModelIds":[]} x"#,
+        br#"{"models":{"x":{}},"webSearchModelIds":[]} x"#,
+        br#"{"models":{},"webSearchModelIds":["x"]}"#,
+        br#"{"models":[]}"#,
+        br#"{"webSearchModelIds":["x"]}"#,
+        b"null",
     ] {
         assert_eq!(parse(invalid), None, "{}", String::from_utf8_lossy(invalid));
     }
+    assert_eq!(
+        parse(br#"{"models":{"x":{"disabled":true}}}"#),
+        Some(AntigravityModels {
+            available: ids(&[]),
+            web_search: ids(&[])
+        })
+    );
 }
 
 #[tokio::test]
 async fn probe_request_matches_go() {
-    let up = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#)).await;
+    let up = upstream(|_| Reply::Answer(200, LITE_ANSWER)).await;
     let (caps, _) = clock();
     let c = credential("ag-req", " ya29.req ", &[("base_url", &format!("{}/", up.base))]);
-    assert_eq!(
-        caps.fetch(&client(), &c, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
+    assert_eq!(fetch(&caps, &c, "").await, Some(models(&[LITE], &[LITE])));
     let head = lock(&up.last).clone();
     assert!(
         head.starts_with("POST /v1internal:fetchAvailableModels HTTP/1.1\r\n"),
@@ -206,7 +231,7 @@ async fn probe_request_matches_go() {
     assert!(head.ends_with("\r\n\r\n{}"), "{head}");
     // No token, no probe.
     assert!(
-        caps.fetch(&client(), &credential("x", " ", &[("base_url", &up.base)]), "")
+        fetch(&caps, &credential("x", " ", &[("base_url", &up.base)]), "")
             .await
             .is_none()
     );
@@ -216,112 +241,81 @@ async fn probe_request_matches_go() {
 #[tokio::test]
 async fn concurrent_probes_share_one_request() {
     // TestAntigravityCapabilityProbe_DeduplicatesConcurrentRequests.
-    let up = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#)).await;
+    let up = upstream(|_| Reply::Answer(200, LITE_ANSWER)).await;
     let (caps, _) = clock();
     let caps = Arc::new(caps);
     let mut tasks = Vec::new();
-    for i in 0..5 {
+    for _ in 0..5 {
         let (caps, base) = (caps.clone(), up.base.clone());
         tasks.push(tokio::spawn(async move {
-            let c = credential(&format!("dedup-{i}"), &format!("ya29.{i}"), &[("base_url", &base)]);
-            caps.fetch(&client(), &c, "").await
+            let c = credential("dedup", "ya29.same", &[("base_url", &base)]);
+            fetch(&caps, &c, "").await
         }));
     }
     for task in tasks {
-        assert_eq!(task.await.unwrap(), Some(ids(&["gemini-3.1-flash-lite"])));
+        assert_eq!(task.await.unwrap(), Some(models(&[LITE], &[LITE])));
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn results_are_cached_for_five_minutes_and_failures_for_one() {
-    // TestAntigravityCapabilityProbe_CachedWithinTTL,
-    // TestAntigravityCapabilityProbe_CacheExpiresAfterTTL and
-    // TestAntigravityCapabilityProbe_CachesEmptyWebSearchModelIDs.
-    let up = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":[]}"#)).await;
+    let up =
+        upstream(|_| Reply::Answer(200, r#"{"models":{"gemini-3.1-flash-lite":{}},"webSearchModelIds":[]}"#)).await;
     let (caps, now) = clock();
-    let first = credential("ttl-1", "ya29.1", &[("base_url", &up.base)]);
-    let other = credential("ttl-2", "ya29.2", &[("base_url", &up.base)]);
-    assert_eq!(caps.fetch(&client(), &first, "").await, Some(Hints::new()));
+    let c = credential("ttl", "ya29.1", &[("base_url", &up.base)]);
+    let answer = Some(models(&[LITE], &[]));
+    assert_eq!(fetch(&caps, &c, "").await, answer);
     advance(&now, 299);
-    assert_eq!(caps.fetch(&client(), &other, "").await, Some(Hints::new()));
+    assert_eq!(fetch(&caps, &c, "").await, answer);
     assert_eq!(up.hits.load(Ordering::SeqCst), 1, "served from the cache");
     advance(&now, 1);
-    assert_eq!(caps.fetch(&client(), &first, "").await, Some(Hints::new()));
+    assert_eq!(fetch(&caps, &c, "").await, answer);
     assert_eq!(up.hits.load(Ordering::SeqCst), 2, "expired at 5 minutes");
-    // The proxy is part of the cache key.
-    assert_eq!(
-        caps.cached(&format!("{}#", up.base), (caps.clock)()),
-        Some(Some(Hints::new()))
-    );
-    assert_eq!(caps.cached(&format!("{}#http://p", up.base), (caps.clock)()), None);
+    assert_eq!(fetch(&caps, &c, "http://p").await, answer);
+    assert_eq!(up.hits.load(Ordering::SeqCst), 3, "a different proxy probes again");
 
-    // TestAntigravityCapabilityProbe_CachesFailureWithBackoff.
-    let failing = upstream(|_| Reply::Answer(500, "")).await;
-    let (caps, now) = clock();
-    let a = credential("fail-1", "ya29.1", &[("base_url", &failing.base)]);
-    let b = credential("fail-2", "ya29.2", &[("base_url", &failing.base)]);
-    assert!(caps.fetch(&client(), &a, "").await.is_none());
-    advance(&now, 30);
-    assert!(caps.fetch(&client(), &b, "").await.is_none());
-    assert_eq!(failing.hits.load(Ordering::SeqCst), 1);
-    advance(&now, 31);
-    assert!(caps.fetch(&client(), &b, "").await.is_none());
-    assert_eq!(failing.hits.load(Ordering::SeqCst), 2);
-
-    // TestAntigravityCapabilityProbe_InvalidJSONHandledAsFailure.
-    let invalid = upstream(|_| Reply::Answer(200, "{not-valid-json")).await;
-    let (caps, now) = clock();
-    let c = credential("bad-json", "ya29", &[("base_url", &invalid.base)]);
-    assert!(caps.fetch(&client(), &c, "").await.is_none());
-    advance(&now, 70);
-    caps.fetch(&client(), &c, "").await;
-    assert_eq!(invalid.hits.load(Ordering::SeqCst), 2);
+    for (status, body) in [(500, ""), (200, "{not-valid-json"), (200, r#"{"models":{}}"#)] {
+        let failing = upstream(move |_| Reply::Answer(status, body)).await;
+        let (caps, now) = clock();
+        let c = credential("fail", "ya29.1", &[("base_url", &failing.base)]);
+        assert!(fetch(&caps, &c, "").await.is_none());
+        advance(&now, 59);
+        assert!(fetch(&caps, &c, "").await.is_none());
+        assert_eq!(failing.hits.load(Ordering::SeqCst), 1);
+        advance(&now, 1);
+        assert!(fetch(&caps, &c, "").await.is_none());
+        assert_eq!(failing.hits.load(Ordering::SeqCst), 2);
+    }
 }
 
 #[tokio::test]
 async fn rejected_tokens_back_off_without_poisoning_the_cache() {
-    // TestAntigravityCapabilityProbe_AuthErrorDoesNotPoisonCache.
     let up = upstream(|authorization| match authorization {
         "Bearer ya29.bad-token" => Reply::Answer(401, r#"{"error":"unauthorized"}"#),
         "Bearer ya29.forbidden" => Reply::Answer(403, ""),
-        _ => Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#),
+        _ => Reply::Answer(200, LITE_ANSWER),
     })
     .await;
     let (caps, now) = clock();
-    let bad = credential("ag-bad", "ya29.bad-token", &[("base_url", &up.base)]);
-    let good = credential("ag-good", "ya29.good-token", &[("base_url", &up.base)]);
-    assert!(caps.fetch(&client(), &bad, "").await.is_none());
+    let bad = credential("ag-token", "ya29.bad-token", &[("base_url", &up.base)]);
+    let good = credential("ag-token", "ya29.good-token", &[("base_url", &up.base)]);
+    assert!(fetch(&caps, &bad, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        caps.fetch(&client(), &good, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
+    assert_eq!(fetch(&caps, &good, "").await, Some(models(&[LITE], &[LITE])));
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
-    // Within the backoff the bad token gets nothing, even though a good answer is cached.
-    assert!(caps.fetch(&client(), &bad, "").await.is_none());
+    assert!(fetch(&caps, &bad, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
-    // A 403 backs off too; once the backoff ends the cached good answer serves it.
-    let forbidden = credential(
-        "ag-forbidden",
-        "ya29.forbidden",
-        &[("base_url", &format!("{}/", up.base))],
-    );
+
+    let forbidden = credential("ag-token", "ya29.forbidden", &[("base_url", &up.base)]);
     advance(&now, 301);
-    assert!(caps.fetch(&client(), &forbidden, "").await.is_none());
+    assert!(fetch(&caps, &forbidden, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 3);
-    assert!(caps.fetch(&client(), &forbidden, "").await.is_none());
+    advance(&now, 59);
+    assert!(fetch(&caps, &forbidden, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        caps.fetch(&client(), &good, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
-    assert_eq!(up.hits.load(Ordering::SeqCst), 4);
-    advance(&now, 61);
-    assert_eq!(
-        caps.fetch(&client(), &forbidden, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
+    advance(&now, 1);
+    assert!(fetch(&caps, &forbidden, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 4);
 }
 
@@ -337,32 +331,30 @@ async fn in_flight(caps: &Capabilities, count: usize) {
 }
 
 #[tokio::test]
-async fn a_rejected_probe_does_not_block_a_waiting_account() {
-    // TestAntigravityCapabilityProbe_ConcurrentAuthErrorDoesNotBlockHealthyAccount: the
-    // healthy caller joins the rejected probe in flight, then probes with its own token.
+async fn a_rejected_probe_does_not_block_a_waiting_token() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let held = gate.clone();
     let up = upstream(move |authorization| match authorization {
         "Bearer ya29.bad-token" => Reply::Gated(held.clone(), 401, r#"{"error":"unauthorized"}"#),
-        _ => Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#),
+        _ => Reply::Answer(200, LITE_ANSWER),
     })
     .await;
     let caps = Arc::new(clock().0);
-    let bad = credential("ag-bad-concurrent", "ya29.bad-token", &[("base_url", &up.base)]);
-    let good = credential("ag-good-concurrent", "ya29.good-token", &[("base_url", &up.base)]);
+    let bad = credential("ag-concurrent", "ya29.bad-token", &[("base_url", &up.base)]);
+    let good = credential("ag-concurrent", "ya29.good-token", &[("base_url", &up.base)]);
     let first = tokio::spawn({
         let caps = caps.clone();
-        async move { caps.fetch(&client(), &bad, "").await }
+        async move { fetch(&caps, &bad, "").await }
     });
     in_flight(&caps, 1).await;
     let second = tokio::spawn({
         let caps = caps.clone();
-        async move { caps.fetch(&client(), &good, "").await }
+        async move { fetch(&caps, &good, "").await }
     });
     in_flight(&caps, 2).await;
     gate.notify_one();
     assert!(first.await.unwrap().is_none());
-    assert_eq!(second.await.unwrap(), Some(ids(&["gemini-3.1-flash-lite"])));
+    assert_eq!(second.await.unwrap(), Some(models(&[LITE], &[LITE])));
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
 }
 
@@ -373,25 +365,24 @@ async fn a_rejection_holds_for_its_own_proxy_only() {
     let caps = clock().0;
     let c = credential("proxy-change", "ya29", &[("base_url", &up.base)]);
     for (proxy, hits) in [("", 1), ("", 1), ("http://p", 2)] {
-        assert!(caps.fetch(&client(), &c, proxy).await.is_none());
+        assert!(fetch(&caps, &c, proxy).await.is_none());
         assert_eq!(up.hits.load(Ordering::SeqCst), hits, "{proxy}");
     }
 }
 
 #[tokio::test]
 async fn callers_with_the_rejected_token_share_the_rejection() {
-    // Go's singleflight hands the follower the leader's result: same token, no retry.
     let gate = Arc::new(tokio::sync::Notify::new());
     let held = gate.clone();
     let up = upstream(move |_| Reply::Gated(held.clone(), 403, "")).await;
     let caps = Arc::new(clock().0);
     let callers: Vec<_> = (0..2)
-        .map(|i| credential(&format!("same-token-{i}"), "ya29.shared-bad", &[("base_url", &up.base)]))
+        .map(|_| credential("same-token", "ya29.shared-bad", &[("base_url", &up.base)]))
         .collect();
     let mut tasks = Vec::new();
     for (i, c) in callers.iter().cloned().enumerate() {
         let task_caps = caps.clone();
-        tasks.push(tokio::spawn(async move { task_caps.fetch(&client(), &c, "").await }));
+        tasks.push(tokio::spawn(async move { fetch(&task_caps, &c, "").await }));
         in_flight(&caps, i + 1).await;
     }
     gate.notify_one();
@@ -399,12 +390,12 @@ async fn callers_with_the_rejected_token_share_the_rejection() {
         assert!(task.await.unwrap().is_none());
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
-    // Both credentials back off now.
+    // Both callers still see the rejection.
     for c in &callers {
-        assert!(caps.fetch(&client(), c, "").await.is_none());
+        assert!(fetch(&caps, c, "").await.is_none());
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
-    assert_eq!(lock(&caps.failures).len(), 2);
+    assert_eq!(lock(&caps.failures).len(), 1);
 }
 
 #[tokio::test]
@@ -412,15 +403,12 @@ async fn probes_follow_redirects() {
     // Go probes with a plain http.Client, which follows a 307 with the same POST.
     let up = routed(|_, path| match path {
         "/v1internal:fetchAvailableModels" => Reply::Redirect(307, "/moved/v1internal:fetchAvailableModels"),
-        _ => Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#),
+        _ => Reply::Answer(200, LITE_ANSWER),
     })
     .await;
     let caps = clock().0;
     let c = credential("redirect", "ya29", &[("base_url", &up.base)]);
-    assert_eq!(
-        caps.fetch(&client(), &c, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
+    assert_eq!(fetch(&caps, &c, "").await, Some(models(&[LITE], &[LITE])));
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
     let head = lock(&up.last).clone();
     assert!(
@@ -445,12 +433,12 @@ async fn probes_time_out() {
     let caps = quick();
     let started = Instant::now();
     let c = credential("hang", "ya29", &[("base_url", &up.base)]);
-    assert!(caps.fetch(&client(), &c, "").await.is_none());
+    assert!(fetch(&caps, &c, "").await.is_none());
     let elapsed = started.elapsed();
     assert!(
         elapsed >= caps.timeout && elapsed < Duration::from_secs(2),
         "{elapsed:?}"
     );
     // A timeout is a transient failure: cached for a minute.
-    assert_eq!(caps.cached(&format!("{}#", up.base), (caps.clock)()), Some(None));
+    assert_eq!(caps.cached(&ProbeKey::new(&c, "", 0), caps.now()), Some(None));
 }
