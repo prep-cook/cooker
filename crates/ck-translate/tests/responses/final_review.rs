@@ -532,19 +532,13 @@ fn encrypted_content_may_be_provisional() {
         };
         assert_eq!(body["output"][0]["encrypted_content"], "abcdef");
     }
-    // Once published, a snapshot must agree.
-    assert!(
-        try_streamed(
-            &lifecycle(Some(item(json!("abcdef"))), item(json!("x"))),
-            BodyMode::Buffered
-        )
-        .is_err()
-    );
-    assert!(
-        try_streamed(
-            &lifecycle(Some(item(json!("abcdef"))), item(Value::Null)),
-            BodyMode::Buffered
-        )
-        .is_err()
-    );
+    // Once published, it stays, whatever a later snapshot holds.
+    for last in [item(json!("x")), item(Value::Null)] {
+        let records = lifecycle(Some(item(json!("abcdef"))), last);
+        let (out, canonical) = try_streamed(&records, BodyMode::Buffered).unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(out["output"][0]["encrypted_content"], "abcdef");
+        let published = canonical.iter().filter(|e| e["kind"] == "responses_encrypted");
+        assert_eq!(published.count(), 1);
+    }
 }

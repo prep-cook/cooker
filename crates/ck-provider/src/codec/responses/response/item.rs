@@ -159,7 +159,8 @@ impl State {
 
     /// Reconciles `encrypted_content`. A value before the item closes is provisional, since
     /// `output_item.added` may carry an incomplete one: at close the snapshot's value, else the
-    /// provisional one, is published once as its own block, and later snapshots must equal it.
+    /// provisional one, is published once as its own block. Later snapshots are not compared: Meta
+    /// encrypts the same reasoning again in each one.
     /// Null publishes nothing and stays a native attribute (`item_metadata`), as does the value
     /// of an item type that maps no encryption.
     fn encrypted(&mut self, owner: &mut Writer, at: usize, doc: &Document, node: usize, close: bool) -> Result<()> {
@@ -170,11 +171,7 @@ impl State {
             return Ok(());
         }
         if item.encrypted {
-            let published = item.doc.required(root, "encrypted_content")?;
-            return match incoming {
-                Some(value) if !equal(&item.doc, published, doc, value)? => Err(Error::Schema),
-                _ => Ok(()),
-            };
+            return Ok(());
         }
         if let Some(value) = incoming {
             if let Some(provisional) = item.doc.member(root, "encrypted_content")? {
