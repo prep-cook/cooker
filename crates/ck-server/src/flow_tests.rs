@@ -112,6 +112,34 @@ const BODY: &str = r#"{"model":"up-model","messages":[{"role":"user","content":"
 const REPLY: &str = r#"{"id":"c","object":"chat.completion","model":"up-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const BOOM: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
+#[tokio::test]
+async fn maker_listings_admit_a_dollar_limited_key() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let upstream = stream_upstream::StreamUpstream::start([stream_upstream::Reply::json(REPLY)]).await;
+    let (rt, addr, server) = serving(&format!(
+        "access: {{api-keys: [{{key: held, limit: {{usd: 1, reset: never}}}}]}}
+api-keys:
+  openai-compatibility:
+    - name: dschat
+      base-url: '{}/v1'
+      keys: [{{api-key: fixture}}]
+      models: [{{name: deepseek-flash}}]
+",
+        upstream.url()
+    ))
+    .await;
+    let body = BODY.replace("up-model", "deepseek-flash");
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = head(&body).replace("host: x\r\n", "host: x\r\nauthorization: Bearer held\r\n");
+    client.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+    let reply = response_text(&mut client).await;
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    assert_eq!(upstream.requests(), 1);
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 1_650);
+    server.abort();
+}
+
 fn head(body: &str) -> String {
     format!(
         "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",

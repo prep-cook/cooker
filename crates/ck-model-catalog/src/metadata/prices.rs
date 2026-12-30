@@ -52,8 +52,6 @@ fn maker(provider: &str) -> Option<&'static str> {
     })
 }
 
-/// The model at the maker of `provider`, else at the maker that the model's id names, as
-/// Antigravity also serves Claude, else at the one that models.dev's providers name for the id.
 /// Antigravity lists a model once for each reasoning level, which its maker does not.
 fn lookup<'a>(index: Index<'a>, provider: &str, model: &str) -> Option<Prices<'a>> {
     at_model(provider, model, |model| one(index, provider, model))
@@ -89,11 +87,21 @@ fn named(index: Index<'_>, model: &str) -> Option<u32> {
     index.models_dev_record(maker, id)
 }
 
-/// The record at its maker of the model that providers list as `model`, when all that name a
-/// canonical model for this id name the same one. The maker's own entry of the id goes before
-/// that of the canonical model: a faster variant has other prices.
+/// The maker can set different rates for a variant it lists under its own id, even when
+/// resellers use that id for different models. Without an exact maker listing, require agreement.
 fn listed(index: Index<'_>, model: &str) -> Option<u32> {
     let hits = index.get(SEG_MODELS_DEV, query_segment(model), 0);
+    let mut own = hits.iter().filter(|hit| {
+        hit.source_key == model
+            && hit.source_id == model
+            && hit
+                .canonical
+                .and_then(|id| id.split_once('/'))
+                .is_some_and(|(maker, _)| maker == hit.provider)
+    });
+    if let Some(hit) = own.next() {
+        return own.next().is_none().then_some(hit.record);
+    }
     let mut canonicals = hits.iter().filter_map(|hit| hit.canonical);
     let canonical = canonicals.next()?;
     if canonicals.any(|other| other != canonical) {
@@ -216,6 +224,64 @@ mod tests {
                 rates(provider, model, input),
                 Some(expected.map(|rate| rate.map(Decimal::thousandths)))
             );
+        }
+    }
+
+    #[test]
+    fn maker_listings_keep_price_lookup_order() {
+        let providers = json!({
+            "deepseek": {"models": {
+                "deepseek-flash": {"canonical_model_id": "deepseek/deepseek-v4.1-flash-1214",
+                    "cost": {"input": 0.15, "output": 0.6, "cache_read": 0.003}},
+                "shared": {"canonical_model_id": "deepseek/deepseek-v4.1-flash-1214",
+                    "cost": {"input": 1, "output": 1}},
+                "source-listed": {"canonical_model_id": "deepseek/deepseek-v4.1-flash-1214",
+                    "cost": {"input": 1, "output": 1}},
+                "canonical-name": {"canonical_model_id": "deepseek/deepseek-v4.1-flash-1214",
+                    "cost": {"input": 1, "output": 1}}
+            }},
+            "anthropic": {"models": {
+                "shared": {"canonical_model_id": "anthropic/native", "cost": {"input": 2, "output": 2}},
+                "source-listed": {"canonical_model_id": "deepseek/deepseek-v4.1-flash-1017",
+                    "cost": {"input": 3, "output": 3}},
+                "canonical-name": {"canonical_model_id": "anthropic/canonical-name",
+                    "cost": {"input": 4, "output": 4}},
+                "native": {"id": "alias-only", "canonical_model_id": "anthropic/native",
+                    "cost": {"input": 5, "output": 5}}
+            }},
+            "reseller": {"models": {
+                "deepseek-flash": {"canonical_model_id": "deepseek/deepseek-v4.1-flash",
+                    "cost": {"input": 9, "output": 9}},
+                "alias-only": {"canonical_model_id": "deepseek/deepseek-v4.1-flash"}
+            }}
+        });
+        let live = LivePrices::parse(&serde_json::to_vec(&providers).unwrap()).unwrap();
+        let tables = SourceTables::from_value(json!({"modelsDev": {
+            "providers": providers,
+            "models": {"anthropic/canonical-name": {}}
+        }}));
+        let data = IndexData::build(&tables, false);
+        let flash = Some([Some(150_000_000), Some(600_000_000), Some(3_000_000), None]);
+        let flat = |rate| Some([Some(rate), Some(rate), None, None]);
+        let units = |rates: Rates| rates.map(|rate| rate.map(|rate| rate.rate(Decimal::ONE)));
+        for (provider, name, expected) in [
+            ("openai-compatible-dschat", "deepseek-flash", flash),
+            ("claude", "deepseek-flash", flash),
+            ("openai-compatible-dschat", "shared", None),
+            ("openai-compatible-dschat", "source-listed", flat(1_000_000_000)),
+            ("claude", "source-listed", flat(3_000_000_000)),
+            ("openai-compatible-dschat", "canonical-name", flat(4_000_000_000)),
+            ("openai-compatible-dschat", "alias-only", None),
+        ] {
+            for (list, actual) in [
+                (
+                    "bundled",
+                    lookup(data.view(), provider, name).map(|prices| prices.rates(0)),
+                ),
+                ("live", live.rates(provider, name, 0)),
+            ] {
+                assert_eq!(actual.map(units), expected, "{list}: {provider}/{name}");
+            }
         }
     }
 

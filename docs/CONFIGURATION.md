@@ -429,6 +429,8 @@ A listener change cancels the old listener's requests. The listener serves at mo
 
 The server checks the price source at startup and every three hours. For URLs it uses `requests.proxy-url`, or the environment proxy when that setting is empty. It sends `If-None-Match` when the last accepted response had an `ETag`. A failed read, a body larger than 8 MiB, malformed JSON or a list without a usable input or output rate leaves the last good list in use. The refreshed list takes precedence over the bundled list. If neither list has a price, the server uses published maker rates where available. The refreshed list changes prices, not which models the server serves.
 
+Within each list, a direct match for the source's provider or a provider-qualified name takes precedence, followed by a unique canonical name. Next, the maker's listing under the exact model ID sets the price even if resellers use that ID for other models. If two makers list their own models under the same ID, this step yields no price. Without a maker listing, the listings must agree on the canonical model.
+
 When a model lists supported reasoning levels, an unsupported standard level snaps to the nearest supported level in this order: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ties choose the lower level. Requests below or above the supported range use its lowest or highest level. This applies within a provider family and across families; `none`, `auto`, budgets and models without a level list keep their existing handling. Unknown level strings are not snapped.
 
 ## model-prices
