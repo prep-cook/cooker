@@ -968,7 +968,7 @@
             "codex:sess-FAKE"
           ]
         },
-        "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"be brief\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"shell\",\"parameters\":{\"type\":\"object\",\"properties\":{}}},{\"type\":\"image_generation\",\"output_format\":\"png\"}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"low\",\"summary\":\"auto\"},\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"pck-FAKE\",\"service_tier\":\"priority\",\"text\":{\"verbosity\":\"low\"},\"stream_options\":{\"reasoning_summary_delivery\":\"inline\"}}"
+        "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"be brief\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"shell\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"low\",\"summary\":\"auto\"},\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"pck-FAKE\",\"service_tier\":\"priority\",\"text\":{\"verbosity\":\"low\"},\"stream_options\":{\"reasoning_summary_delivery\":\"inline\"}}"
       },
       "output": {
         "chunks": [
@@ -1032,7 +1032,7 @@
             "v"
           ]
         },
-        "body": "{\"model\":\"gpt-5.4\",\"input\":[],\"instructions\":\"\",\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]}"
+        "body": "{\"model\":\"gpt-5.4\",\"input\":[],\"instructions\":\"\"}"
       },
       "output": {
         "chunks": [
@@ -1402,7 +1402,7 @@
               "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
             ]
           },
-          "body": "{\"model\":\"gpt-5.4\",\"input\":[],\"stream\":true,\"instructions\":\"\",\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]}"
+          "body": "{\"model\":\"gpt-5.4\",\"input\":[],\"stream\":true,\"instructions\":\"\"}"
         },
         {
           "method": "GET",

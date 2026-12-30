@@ -275,7 +275,7 @@ async fn siwc_requests_match_the_recordings() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A history with web search calls gets the web search tool, before the image tool.
+/// A history with web search calls gets the web search tool even on an API-key source.
 #[tokio::test]
 async fn replayed_web_searches_bring_their_tool() {
     let cases = fixture(include_str!(

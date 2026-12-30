@@ -146,7 +146,7 @@ pub(crate) fn shape_body(
     if call == Call::Compact {
         body = ensure_web_search_for_history(body, headers);
     }
-    if call != Call::Compact && settings.image_generation && !view.siwc {
+    if call != Call::Compact && settings.image_generation && !view.siwc && !view.api_key {
         body = ensure_image_tool(body, model, view, headers);
     }
     body = sanitize_reasoning(body, is_compat);
@@ -408,6 +408,80 @@ pub(crate) fn replay_turn(scope: &codex_replay::Scope, items: impl Iterator<Item
 #[cfg(test)]
 mod tests {
     use super::{Call, call_rules, takes_audio_url};
+
+    #[test]
+    fn image_tool_policy_by_credential_setting_and_call() {
+        use super::{ClientBody, Format, Inbound, Settings, View, shape_body};
+        use serde_json::{Value, json};
+        use std::path::Path;
+
+        let account = crate::credentials::from_document(
+            Path::new("/auth"),
+            Path::new("/auth/codex.json"),
+            json!({"type":"codex","access_token":"fixture","plan_type":"plus"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut key = account.clone();
+        key.attributes.insert("api_key".into(), "test".into());
+        key.attributes.insert("auth_kind".into(), "api_key".into());
+        let client_tool = json!([{"type":"image_generation","output_format":"webp"}]);
+        let default_tool = json!([{"type":"image_generation","output_format":"png"}]);
+        for (credential, signed_in) in [(&account, true), (&key, false)] {
+            let view = View::new(credential);
+            for mode in ["false", "passthrough", "chat", "true"] {
+                let config =
+                    ck_config::Config::parse(&format!("multimedia: {{disable-image-generation: {mode}}}")).unwrap();
+                let settings = Settings::scoped(&config, &view);
+                for call in [Call::Stream, Call::NonStream, Call::Websocket, Call::Compact] {
+                    for with_tool in [false, true] {
+                        let mut body = json!({"input": "hi"});
+                        if with_tool {
+                            body["tools"] = client_tool.clone();
+                        }
+                        let body = body.to_string();
+                        let inbound = Inbound {
+                            model: "gpt-5",
+                            requested_model: "gpt-5",
+                            source: Format::OpenAIResponse,
+                            client_body: ClientBody::Whole(body.as_bytes()),
+                            headers: &http::HeaderMap::new(),
+                            request_path: if call == Call::Compact {
+                                "/v1/responses/compact"
+                            } else {
+                                "/v1/responses"
+                            },
+                            resolved: None,
+                            execution_session: None,
+                            derived_session: None,
+                            principal: "test",
+                        };
+                        let shaped =
+                            shape_body(&inbound, &view, &settings, call, body.clone(), body.as_bytes().to_vec());
+                        let sent = shaped.finalize.finish(&inbound, &settings, shaped.body).unwrap();
+                        let sent: Value = serde_json::from_str(&sent).unwrap();
+                        let want = if with_tool && matches!(mode, "false" | "passthrough") {
+                            &client_tool
+                        } else if !with_tool && signed_in && mode == "false" && call != Call::Compact {
+                            &default_tool
+                        } else {
+                            &Value::Null
+                        };
+                        let tools = sent["tools"].as_array().filter(|tools| !tools.is_empty());
+                        assert_eq!(
+                            tools,
+                            want.as_array(),
+                            "{call:?}, {mode}, api_key={}, with_tool={with_tool}: {sent}",
+                            view.api_key
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_dropped_member_goes_once_under_any_spelling() {

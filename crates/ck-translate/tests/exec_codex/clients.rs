@@ -72,8 +72,7 @@ async fn claude_code_goes_on_after_a_failed_tool() {
             "model": MODEL,
             "max_output_tokens": 32000,
             "metadata": {"user_id": "{\"session_id\":\"\"}"},
-            "tools": [{"type": "function", "name": "Bash", "description": "Runs a command.", "parameters": schema},
-                {"type": "image_generation", "output_format": "png"}],
+            "tools": [{"type": "function", "name": "Bash", "description": "Runs a command.", "parameters": schema}],
             "reasoning": {"effort": "high"},
             "store": false,
             "parallel_tool_calls": true,
@@ -93,8 +92,7 @@ async fn adaptive_thinking_alone_asks_for_xhigh() {
     assert!(["xhigh", "high"].contains(&effort), "{upload}");
 }
 
-/// Codex CLI's own request goes on as it was, hosted and namespace tools included; the image
-/// tool is the one the provider adds.
+/// An API-key source forwards the client's hosted and namespace tools without adding any.
 #[tokio::test]
 async fn codex_cli_goes_through_unchanged() {
     let function = json!({"type": "function", "name": "close_agent", "description": "Close an agent.", "strict": false,
@@ -123,7 +121,5 @@ async fn codex_cli_goes_through_unchanged() {
         "client_metadata": {"turn_id": "turn-1"}});
     let upload = sent("responses", &body).await;
     body["model"] = json!(MODEL);
-    let tools = body["tools"].as_array_mut().unwrap();
-    tools.push(json!({"type": "image_generation", "output_format": "png"}));
     assert_eq!(upload, body);
 }

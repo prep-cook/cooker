@@ -109,6 +109,15 @@ async fn a_turn_sends_the_codex_frame_and_handshake() {
         assert_eq!(frames.len(), 1, "{kind:?}");
         // The Sign in with ChatGPT WebSocket rules drop `stream`.
         assert_eq!(frames[0].get("stream").is_none(), kind == Kind::Siwc, "{kind:?}");
+        assert_eq!(
+            frames[0]["tools"],
+            if oauth {
+                json!([{"type":"image_generation","output_format":"png"}])
+            } else {
+                Value::Null
+            },
+            "{kind:?}"
+        );
         let upgrades: Vec<_> = upstream.upgrades().iter().map(handshake).collect();
         let [new] = <[_; 1]>::try_from(upgrades).unwrap();
         let header = |name: &str| new.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
