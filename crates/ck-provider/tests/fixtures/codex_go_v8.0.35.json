@@ -55,7 +55,7 @@
             "codex:sess-FAKE"
           ]
         },
-        "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"be brief\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"shell\",\"parameters\":{\"type\":\"object\",\"properties\":{}}},{\"type\":\"image_generation\",\"output_format\":\"png\"}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"low\",\"summary\":\"auto\"},\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"pck-FAKE\",\"service_tier\":\"priority\",\"stream_options\":{\"reasoning_summary_delivery\":\"inline\"},\"text\":{\"verbosity\":\"low\"}}"
+        "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"be brief\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"shell\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"low\",\"summary\":\"auto\"},\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"pck-FAKE\",\"service_tier\":\"priority\",\"stream_options\":{\"reasoning_summary_delivery\":\"inline\"},\"text\":{\"verbosity\":\"low\"}}"
       },
       "output": {
         "chunks": [

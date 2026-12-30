@@ -55,10 +55,9 @@ fn ask(path: &str, body: &Value, stream: bool, end: &str) -> Vec<Value> {
     let seen = mock.seen();
     assert_eq!(seen.len(), 1, "{path}");
     let sent = upstream_body(&seen[0]);
-    let tools = sent["tools"].as_array().expect("tools");
     assert!(
-        tools.iter().any(|tool| tool["type"] == "image_generation"),
-        "{path}: {sent}"
+        !sent["tools"].to_string().contains("image_generation"),
+        "an API key is charged for each tool: {path}: {sent}"
     );
     if !stream {
         return vec![reply.json()];

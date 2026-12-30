@@ -41,7 +41,6 @@ async fn a_responses_body_takes_the_codex_rules() {
             "tools": [
                 {"type":"function","name":"lookup","description":"Look up","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},
                 {"type":"web_search"},
-                {"type":"image_generation","output_format":"png"},
             ],
             "tool_choice": "auto",
             "parallel_tool_calls": true,
@@ -57,6 +56,22 @@ async fn a_responses_body_takes_the_codex_rules() {
     }
 }
 
+#[tokio::test]
+async fn api_key_forwards_an_image_call_in_full_history_without_adding_a_tool() {
+    let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+    let (streams, exchange) = (Streams::new(), exchange(&upstream));
+    let image = serde_json::json!({"type":"image_generation_call","id":"ig_1","status":"completed","result":"AAEC"});
+    let body = serde_json::json!({"model":"client-model","input":[
+        {"role":"user","content":"draw a cat"}, image, {"role":"user","content":"describe it"}
+    ]});
+    let body = serde_json::to_vec(&body).unwrap();
+    let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Generate, &body, 9).await;
+    finish(&streams, started.unwrap(), id).await.0.unwrap();
+    let sent = json_body(&upstream.captured()[0]);
+    assert_eq!(sent["input"][1], image);
+    assert!(sent.get("tools").is_none(), "{sent}");
+}
+
 /// A payload filter removes what the executor itself adds: the image tool and the empty
 /// instructions, for the model it names only.
 #[tokio::test]
@@ -65,6 +80,11 @@ async fn payload_filters_remove_what_the_executor_adds() {
     for (model, filtered) in [("gpt-5.6-sol", true), ("gpt-5.6-luna", false)] {
         let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
+        exchange.credential.attributes.remove("api_key");
+        exchange
+            .credential
+            .metadata
+            .insert("access_token".into(), "fixture".into());
         exchange.model = model.into();
         exchange.cfg = ck_config::Config::parse(filter).unwrap();
         let body = br#"{"model":"client-model","stream":true,"input":"hi","prompt_cache_key":"pk"}"#;

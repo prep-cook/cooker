@@ -23,7 +23,7 @@ pub(super) fn cases() -> impl Iterator<Item = Case> {
         .chain(xai_routes())
 }
 
-fn codex_routes() -> [Case; 3] {
+fn codex_routes() -> [Case; 4] {
     [
         (
             "Codex gpt-image model to the backend's Images endpoint",
@@ -35,6 +35,17 @@ fn codex_routes() -> [Case; 3] {
             "/images/generations",
             json!({"model":"gpt-image-2","prompt":"a cat","size":"1024x1024"}),
             &[("content-type", Some("application/json")), ("user-agent", None)],
+        ),
+        (
+            "Codex gpt-image edit to the backend's Images endpoint",
+            Provider::Codex,
+            "gpt-image-2",
+            ask(Media::ImageEdit, EDIT),
+            Reply::json(IMAGES_JSON),
+            "POST",
+            "/images/edits",
+            json!({"model":"gpt-image-2","prompt":"add a hat","images":[{"image_url":"data:image/png;base64,AAEC"}]}),
+            &[("content-type", Some("application/json"))],
         ),
         (
             "Codex gpt-image model with the payload rules run last",
