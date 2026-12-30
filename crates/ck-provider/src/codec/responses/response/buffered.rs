@@ -46,7 +46,8 @@ impl Buffered {
     pub(super) fn finish(mut self, owner: &mut Writer, state: &mut State) -> Result<()> {
         // The payload string can only close in an advance, which collects it.
         self.input.finish()?;
-        let doc = &self.input.document;
+        let doc = &mut self.input.document;
+        timestamp::normalize(doc, doc.root())?;
         state.complete(owner, doc, doc.root())?;
         if let Some(observer) = &mut state.completed {
             observer(doc, doc.root());
@@ -67,8 +68,9 @@ impl Buffered {
         let scanned = self.input.scanner.pending_node(doc.input(), wire)?;
         // The payload streams from the input; the finished document keeps no second copy, so
         // the closing snapshot sees null and publishes nothing again.
-        self.input.document.replace(data, Value::Null)?;
-        let doc = &self.input.document;
+        let doc = &mut self.input.document;
+        doc.replace(data, Value::Null)?;
+        timestamp::normalize(doc, doc.root())?;
         let image = match (audio, image) {
             (Some(audio), _) => {
                 start_audio(owner, state, doc, audio)?;
