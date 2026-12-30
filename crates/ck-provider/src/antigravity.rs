@@ -13,7 +13,7 @@
 //!
 //! Gemini-family requests restore their thought signatures and native calls from the
 //! reasoning replay ledger (`antigravity_replay`), and each finished answer updates it.
-//! Registered credentials are probed for web-search models (`antigravity_models`).
+//! Registered credentials are probed for model availability and web search support.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -200,7 +200,7 @@ impl AntigravityExecutor {
         }
     }
 
-    /// `asyncProbeAntigravityCapabilities`: starts the web-search capability probe of each
+    /// Starts the model capability probe of each
     /// Antigravity credential that is new, or has a new revision or proxy.
     pub fn models_registered(&self, credentials: &[Arc<Credential>], cfg: &Config) {
         self.probes.registered(&self.plain, credentials, cfg);

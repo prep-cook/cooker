@@ -1,53 +1,59 @@
-//! The models of one credential and its web search hints.
+//! The models of one credential and its capabilities.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use super::*;
+use crate::credential::AccountId;
 
-/// Go `asyncProbeAntigravityCapabilities`: the upstream model IDs (lowercased) that each
-/// Antigravity credential's capability probe reported in `webSearchModelIds`, written by
-/// the Antigravity executor ([`set_web_search_hints`]). [`models_for`] marks those
-/// models, and so their aliases and prefixed copies, `supports_web_search`.
-static WEB_SEARCH_HINTS: std::sync::LazyLock<std::sync::RwLock<HashMap<String, std::collections::HashSet<String>>>> =
-    std::sync::LazyLock::new(Default::default);
+#[derive(Debug, PartialEq, Eq)]
+pub struct AntigravityModels {
+    pub available: HashSet<String>,
+    pub web_search: HashSet<String>,
+}
 
-static HINTS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+type AccountModels = (AccountId, Arc<AntigravityModels>);
 
-/// Replaces the web-search hints of one credential (empty clears them) and reports
-/// whether they changed; a change bumps [`capabilities_generation`].
-pub fn set_web_search_hints(credential: &str, ids: std::collections::HashSet<String>) -> bool {
-    let mut hints = WEB_SEARCH_HINTS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let changed = if ids.is_empty() {
-        hints.remove(credential).is_some()
-    } else if hints.get(credential) == Some(&ids) {
-        false
-    } else {
-        hints.insert(credential.to_owned(), ids);
-        true
+static ANTIGRAVITY_MODELS: LazyLock<RwLock<HashMap<String, AccountModels>>> = LazyLock::new(Default::default);
+static CAPABILITIES_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Publish availability and search support together so a registry never mixes two probe answers.
+pub fn set_antigravity_models(credential: &str, answer: Option<AccountModels>) -> bool {
+    let mut models = ANTIGRAVITY_MODELS.write().unwrap_or_else(PoisonError::into_inner);
+    let changed = match answer {
+        Some((account, answer)) => {
+            let changed = !models
+                .get(credential)
+                .is_some_and(|(current, models)| current.same(&account) && *models == answer);
+            models.insert(credential.to_owned(), (account, answer));
+            changed
+        }
+        None => models.remove(credential).is_some(),
     };
     if changed {
-        HINTS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        CAPABILITIES_GENERATION.fetch_add(1, Ordering::AcqRel);
     }
     changed
 }
 
-/// Bumped whenever [`set_web_search_hints`] changes a credential's hints; registries
-/// derived from credentials key on it.
+/// Registry snapshots key on this generation as well as the credential set.
 pub fn capabilities_generation() -> u64 {
-    HINTS_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+    CAPABILITIES_GENERATION.load(Ordering::Acquire)
 }
 
-/// `applyAntigravityFetchedModelCapabilities` with the credential's probe result.
-fn with_web_search_hints(credential: &str, mut models: Vec<Spec>) -> Vec<Spec> {
-    let hints = WEB_SEARCH_HINTS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(ids) = hints.get(credential) {
-        for model in &mut models {
-            if ids.contains(&model.id.trim().go_lower()) {
-                model.supports_web_search = true;
-            }
-        }
+fn antigravity_models(credential: &Credential) -> Vec<Spec> {
+    let mut models = channel("antigravity");
+    let answers = ANTIGRAVITY_MODELS.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((account, answer)) = answers.get(&credential.id)
+        && account.same(&AccountId::of(credential))
+        // An answer that names none of our models says nothing about the account.
+        && models.iter().any(|model| answer.available.contains(&model.id))
+    {
+        models.retain_mut(|model| {
+            model.supports_web_search |= answer.web_search.contains(&model.id.go_lower());
+            answer.available.contains(&model.id)
+        });
     }
     models
 }
@@ -125,7 +131,7 @@ fn register(
         }
         "vertex" => vertex_service_account_models(aliases, c, channel("vertex"), now),
         "aistudio" => channel("aistudio"),
-        "antigravity" => with_web_search_hints(&c.id, channel("antigravity")),
+        "antigravity" => antigravity_models(c),
         "claude" => with_config(channel("claude"), "anthropic", "claude", "claude"),
         "codex" if api_key => {
             if configured.is_empty() {

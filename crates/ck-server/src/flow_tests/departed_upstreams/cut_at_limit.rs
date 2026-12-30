@@ -199,8 +199,18 @@ async fn usage_behind_a_grounding_lookup_that_hangs_is_charged() {
     let (gateway, mut upstream) = start_with(kind, true).await;
     // Only a model known to search the web gets the search tool, whose answers are looked up.
     crate::install_registry(&gateway.rt);
-    let login = gateway.rt.store().snapshot()[0].id.clone();
-    ck_provider::registry::dynamic::set_web_search_hints(&login, HashSet::from([kind.model().to_owned()]));
+    let login = gateway.rt.store().snapshot()[0].clone();
+    let models = HashSet::from([kind.model().to_owned()]);
+    ck_provider::registry::dynamic::set_antigravity_models(
+        &login.id,
+        Some((
+            ck_provider::credential::AccountId::of(&login),
+            std::sync::Arc::new(ck_provider::registry::dynamic::AntigravityModels {
+                available: models.clone(),
+                web_search: models,
+            }),
+        )),
+    );
     let (path, mut body) = Client::Claude.request(kind.model());
     body["tools"] = json!([{"type": "web_search_20250305", "name": "web_search"}]);
     let client = gateway.send(METERED, &path, &body).await;
