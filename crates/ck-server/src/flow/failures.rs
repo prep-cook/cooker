@@ -29,6 +29,19 @@ pub(super) fn refused(error: codec::Error) -> Failure {
 /// A destination refusal: neutral for the credential, which selection already excluded.
 pub(super) fn skip(error: &codec::Error) -> ExecError {
     let reason = match error {
+        codec::Error::UnsupportedClientFormat => {
+            return ExecError::local(400, FailureScope::Request, format!("Invalid request: {error}"));
+        }
+        codec::Error::UnsupportedParameter(param) => {
+            return ExecError::local(
+                400,
+                FailureScope::Request,
+                serde_json::json!({
+                    "error": {"message": error.to_string(), "param": param}
+                })
+                .to_string(),
+            );
+        }
         codec::Error::Schema => "the destination's schema refused the request",
         codec::Error::MaxTokensRequired => "max_tokens is required",
         _ => "the destination does not support the request",

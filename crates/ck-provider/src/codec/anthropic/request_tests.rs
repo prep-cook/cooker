@@ -43,6 +43,7 @@ fn encode(input: Value, policy: Budget) -> Result<Value> {
             default_max_tokens: Some(8192),
             budget: policy,
             count_fragments: false,
+            sampling: None,
         };
         let request = crate::codec::OwnedRequest {
             document: doc,
@@ -68,7 +69,10 @@ fn encode(input: Value, policy: Budget) -> Result<Value> {
 
 fn model(id: &str) -> Budget {
     let support = crate::registry::pinned().lookup(id).unwrap().thinking.clone().unwrap();
-    Budget::Supported(support.into())
+    Budget::Supported {
+        support: support.into(),
+        convert_native_effort: false,
+    }
 }
 
 #[test]

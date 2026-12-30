@@ -116,6 +116,7 @@ impl ClientRequest {
             default_max_tokens: None,
             budget: Budget::Unknown,
             count_fragments: false,
+            sampling: None,
         };
         let fenced = request.fence(|view| RequestFence::default().end(view, &capability));
         fenced.unwrap_or_else(|refused| panic!("the stand-in was refused: {:?}", refused.0))

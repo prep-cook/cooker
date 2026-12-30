@@ -10,21 +10,26 @@ mod output_config;
 #[path = "request_replay.rs"]
 mod replay;
 mod turns;
-use super::request::thinking::Thinking;
+use super::request::{Sampling, thinking::Thinking};
+use super::request_parameters;
 use output_config::output_config;
 
 pub(super) fn write(
     view: RequestView<'_>,
     egress: &super::request::Egress,
     policy: &super::request::Budget,
+    sampling: Option<Sampling>,
     client: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
     let root = doc.root();
     let x = doc.required(root, "x_ck")?;
+    let thinking = Thinking::read(doc, x, egress.default_max_tokens, policy, sampling.is_some())?;
+    let active = sampling.is_some() && thinking.active(doc)?;
+    let fields_to_keep = request_parameters::sampling_fields(doc, sampling, active)?;
     e.bytes(b"{")?;
-    if fields(doc, root, e)? {
+    if fields(doc, x, sampling.is_some(), fields_to_keep, e)? {
         e.bytes(b",")?;
     }
     messages(view, client, e)?;
@@ -34,21 +39,9 @@ pub(super) fn write(
         e.bytes(b",\"stream\":")?;
         e.bytes(if egress.upstream_stream { b"true" } else { b"false" })?;
     }
-    let thinking = Thinking::read(doc, x, egress.default_max_tokens, policy)?;
     thinking.write(doc, e)?;
-    if let Some(provider) = doc.member(x, "provider_parameters")?
-        && let Some(native) = doc.member(provider, "anthropic")?
-    {
-        for field in doc.children(native)? {
-            if doc.name_is(doc.node(field)?.name.ok_or(Error::Schema)?, "output_config")? {
-                continue;
-            }
-            e.bytes(b",")?;
-            doc.write_name(doc.node(field)?.name.ok_or(Error::Schema)?, e)?;
-            e.bytes(b":")?;
-            doc.write(field, e)?;
-        }
-    }
+    let top_k = sampling.map(|sampling| !active && sampling != Sampling::Unsupported);
+    provider_parameters(doc, x, top_k, e)?;
     output_config(doc, x, &thinking, e)?;
     let declared = if client.is_empty() {
         tools(doc, root, x, e)?;
@@ -62,13 +55,40 @@ pub(super) fn write(
     originals(doc, root, e)?;
     e.bytes(b"}")
 }
+fn provider_parameters(doc: &Document, x: usize, top_k: Option<bool>, e: &mut Encoder<'_, '_>) -> Result<()> {
+    let Some(provider) = doc.member(x, "provider_parameters")? else {
+        return Ok(());
+    };
+    if let Some(native) = doc.member(provider, "anthropic")? {
+        for field in doc.children(native)? {
+            let name = doc.node(field)?.name.ok_or(Error::Schema)?;
+            if doc.name_is(name, "output_config")? || (top_k == Some(false) && doc.name_is(name, "top_k")?) {
+                continue;
+            }
+            e.bytes(b",")?;
+            doc.write_name(name, e)?;
+            e.bytes(b":")?;
+            doc.write(field, e)?;
+        }
+    }
+    if top_k == Some(true)
+        && let Some(top_k) = request_parameters::gemini_top_k(doc, provider)?
+    {
+        e.bytes(b",\"top_k\":")?;
+        doc.write(top_k, e)?;
+    }
+    Ok(())
+}
 /// Writes the top-level fields that map one to one, renaming `stop`; returns whether any
 /// field was written.
-fn fields(doc: &Document, root: usize, e: &mut Encoder<'_, '_>) -> Result<bool> {
-    let native = super::is(doc, doc.required(root, "x_ck")?, "original_protocol", "anthropic")?;
+fn fields(doc: &Document, x: usize, enabled: bool, sampling: (bool, bool), e: &mut Encoder<'_, '_>) -> Result<bool> {
+    let native = super::is(doc, x, "original_protocol", "anthropic")?;
     let mut first = true;
-    for field in doc.children(root)? {
+    for field in doc.children(doc.root())? {
         let name = doc.node(field)?.name.ok_or(Error::Schema)?;
+        if request_parameters::omit(doc, name, enabled, sampling)? {
+            continue;
+        }
         if [
             "x_ck",
             "messages",

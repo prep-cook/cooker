@@ -79,17 +79,11 @@ impl Ingress {
             &mut self.reader,
             &mut self.published_media,
         )?;
-        // Anthropic clients send `max_tokens` themselves.
-        super::request_schema::validate(
-            RequestView {
-                document: &doc,
-                media: &self.media,
-                operation: self.operation,
-            },
-            None,
-            // Which destination takes a fragment is its capability's decision.
-            true,
-        )?;
+        super::request_schema::validate_client(RequestView {
+            document: &doc,
+            media: &self.media,
+            operation: self.operation,
+        })?;
         for media in self.media.entries().filter(|media| media.data.is_some()) {
             media::bytes(&doc, media, |_| Ok(()))?;
         }

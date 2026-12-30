@@ -150,6 +150,7 @@ impl Execute for CopilotExecutor {
                 default_max_tokens: limit("outputTokenLimit"),
                 budget,
                 count_fragments: false,
+                sampling: None,
             },
         }
     }

@@ -1,4 +1,5 @@
 use super::request::{AnthropicCapability, thinking::Thinking};
+use super::request_parameters;
 use crate::codec::chat::request::{gemini, json_schema};
 use crate::codec::client_tools::{ClientTools, from_responses, kind_is};
 use crate::codec::{
@@ -12,23 +13,30 @@ use std::collections::hash_map::RandomState;
 mod structured;
 use structured::structured;
 
-/// `count_fragments`: a token count takes a tool result whose call is not in the request.
-pub fn validate(view: RequestView<'_>, default_max_tokens: Option<u64>, count_fragments: bool) -> Result<()> {
-    validate_for(
+/// Validates a native client's request before the destination is known.
+pub fn validate_client(view: RequestView<'_>) -> Result<()> {
+    validate(
         view,
         &AnthropicCapability {
-            default_max_tokens,
-            count_fragments,
+            count_fragments: true,
             ..Default::default()
         },
+        true,
     )
 }
 
 pub(super) fn validate_for(view: RequestView<'_>, policy: &AnthropicCapability) -> Result<()> {
+    validate(view, policy, false)
+}
+
+fn validate(view: RequestView<'_>, policy: &AnthropicCapability, client: bool) -> Result<()> {
     super::compaction::validate(view)?;
     let doc = view.document;
     let root = doc.root();
+    let enabled = policy.sampling.is_some();
     let messages = parameters(doc, root, view.operation, policy.default_max_tokens)?;
+    request_parameters::validate(doc, root, enabled)?;
+    output(doc, root, enabled, client)?;
     doc.with_table(|index| {
         let hasher = RandomState::new();
         index_calls(doc, messages, index, &hasher)?;
@@ -36,11 +44,11 @@ pub(super) fn validate_for(view: RequestView<'_>, policy: &AnthropicCapability) 
         roles(view, messages, (index, &hasher, fragment))
     })?;
     let x = doc.required(root, "x_ck")?;
-    extensions(doc, x)?;
+    extensions(doc, x, enabled)?;
     tools(doc, root, x)?;
     let client = super::request_tools::client_tools(doc)?;
     let forced = tool_choice(doc, root, x, &client)?;
-    let thinking = Thinking::read(doc, x, policy.default_max_tokens, &policy.budget)?;
+    let thinking = Thinking::read(doc, x, policy.default_max_tokens, &policy.budget, enabled)?;
     if forced && thinking.manual_enabled(doc)? {
         return Err(Error::Unsupported);
     }
@@ -99,7 +107,11 @@ fn parameters(doc: &Document, root: usize, operation: Operation, default_max_tok
     }
     for key in ["temperature", "top_p"] {
         if let Some(n) = doc.member(root, key)?
-            && !matches!(doc.node(n)?.value, Value::Number(_) | Value::Unsigned(_))
+            && match doc.node(n)?.value {
+                Value::Number(_) | Value::Unsigned(_) => false,
+                Value::Null => !crate::boundary::from_protocol(doc, "chat")?,
+                _ => true,
+            }
         {
             return Err(Error::Schema);
         }
@@ -121,26 +133,9 @@ fn parameters(doc: &Document, root: usize, operation: Operation, default_max_tok
             return Err(Error::Unsupported);
         }
     }
-    for key in [
-        "n",
-        "seed",
-        "logprobs",
-        "top_logprobs",
-        "modalities",
-        "audio",
-        "frequency_penalty",
-        "presence_penalty",
-        "logit_bias",
-        "prediction",
-    ] {
-        if doc.member(root, key)?.is_some() {
-            return Err(Error::Unsupported);
-        }
-    }
-    output(doc, root)?;
     Ok(messages)
 }
-fn output(doc: &Document, root: usize) -> Result<()> {
+fn output(doc: &Document, root: usize, enabled: bool, client: bool) -> Result<()> {
     if let Some(store) = doc.member(root, "store")?
         && !matches!(doc.node(store)?.value, Value::Bool(_) | Value::Null)
     {
@@ -156,10 +151,21 @@ fn output(doc: &Document, root: usize) -> Result<()> {
             return Ok(());
         }
         if !super::is(doc, format, "type", "json_schema")? {
-            return Err(Error::Unsupported);
+            if !super::is(doc, format, "type", "json_object")? {
+                return Err(Error::Unsupported);
+            }
+            // The source decides whether to name this unsupported format in the refusal.
+            return if client {
+                Ok(())
+            } else {
+                Err(request_parameters::unsupported_format(doc, enabled)?)
+            };
         }
         if json_schema::from_gemini(doc)? {
-            let schema = gemini::json_mode(doc, format)?.ok_or(Error::Unsupported)?;
+            let schema = match gemini::json_mode(doc, format)? {
+                Some(schema) => schema,
+                None => return Err(request_parameters::unsupported_format(doc, enabled)?),
+            };
             let converted = doc.name_is(doc.node(schema)?.name.ok_or(Error::Schema)?, "responseSchema")?;
             structured(doc, schema, converted)?;
         } else {
@@ -170,6 +176,12 @@ fn output(doc: &Document, root: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+pub(crate) fn has_native_json_object(doc: &Document) -> Result<bool> {
+    let Some(format) = doc.member(doc.root(), "response_format")? else {
+        return Ok(false);
+    };
+    Ok(super::is(doc, format, "type", "json_object")? && crate::boundary::from_protocol(doc, "anthropic")?)
 }
 /// Checks one message's content parts, tool result link and tool calls.
 fn message(view: RequestView<'_>, calls: Calls<'_>, message: usize, role: usize) -> Result<()> {
@@ -227,7 +239,7 @@ fn tool_call(doc: &Document, call: usize) -> Result<()> {
     Ok(())
 }
 /// Checks the canonical `x_ck` extensions this destination accepts.
-fn extensions(doc: &Document, x: usize) -> Result<()> {
+fn extensions(doc: &Document, x: usize, enabled: bool) -> Result<()> {
     if doc.member(x, "session")?.is_some() {
         return Err(Error::Unsupported);
     }
@@ -257,14 +269,23 @@ fn extensions(doc: &Document, x: usize) -> Result<()> {
             if doc.name_is(name, "anthropic")? {
                 continue;
             }
+            let gemini = enabled && doc.name_is(name, "gemini")?;
+            let responses = enabled && doc.name_is(name, "responses")?;
             for field in doc.children(protocol)? {
                 let key = doc.node(field)?.name.ok_or(Error::Schema)?;
+                if gemini && doc.name_is(key, "generationConfig")? {
+                    request_parameters::gemini(doc, field)?;
+                    continue;
+                }
                 if doc.name_is(key, "include")? {
                     if !matches!(doc.node(field)?.value, Value::Array | Value::Null) {
                         return Err(Error::Schema);
                     }
                     for entry in doc.children(field)? {
                         super::string(doc, entry)?;
+                        if responses && doc.string_is(entry, "message.output_text.logprobs")? {
+                            return Err(Error::UnsupportedParameter("include"));
+                        }
                     }
                     continue;
                 }

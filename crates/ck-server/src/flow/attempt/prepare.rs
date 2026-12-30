@@ -107,14 +107,16 @@ impl Run<'_> {
             identity,
         };
         owned
-            .fence(|view| rt.executors.refence(&attempt, view))
+            .fence(|view| rt.executors.refence_client(&attempt, view, &self.call.body))
             .map_err(|refusal| {
                 let (error, owned) = *refusal;
                 self.owned = Some(owned);
                 match error {
-                    codec::Error::Unsupported | codec::Error::Schema | codec::Error::MaxTokensRequired => {
-                        Unsent::Skip(skip(&error))
-                    }
+                    codec::Error::Unsupported
+                    | codec::Error::UnsupportedParameter(_)
+                    | codec::Error::UnsupportedClientFormat
+                    | codec::Error::Schema
+                    | codec::Error::MaxTokensRequired => Unsent::Skip(skip(&error)),
                     error => Unsent::Stop(codec_stop(error)),
                 }
             })

@@ -95,6 +95,9 @@ pub enum Error {
     Closed,
     Schema,
     Unsupported,
+    UnsupportedParameter(&'static str),
+    /// A format the client protocol does not support, refused after source selection.
+    UnsupportedClientFormat,
     /// A generation request carries no output limit and the destination has no default to
     /// send for it (Anthropic `max_tokens`). Refused like `Schema`, but the dispatch loop
     /// names the missing setting and the client gets the destination's own wording.
@@ -109,6 +112,9 @@ impl From<ck_stream::Error> for Error {
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::UnsupportedParameter(name) = self {
+            return write!(f, "{name} is not supported by this model's API");
+        }
         f.write_str(match self {
             Self::Storage(_) => "codec storage failure",
             Self::Position => "invalid codec position",
@@ -120,7 +126,9 @@ impl std::fmt::Display for Error {
             Self::Truncated => "incomplete boundary input",
             Self::Closed => "codec is closed",
             Self::Schema => "invalid protocol schema",
-            Self::Unsupported => "unsupported request semantics",
+            Self::Unsupported | Self::UnsupportedParameter(_) | Self::UnsupportedClientFormat => {
+                "unsupported request semantics"
+            }
             Self::MaxTokensRequired => "max_tokens is required",
             Self::Destination => "request validated for another destination",
         })
@@ -213,6 +221,9 @@ pub trait Capability {
     }
     fn validate(&self, request: RequestView<'_>) -> Result<()>;
     /// Keep the attempt's Messages policy with the fence, including across ownership transfer.
+    fn anthropic_sampling(&self) -> Option<anthropic::request::Sampling> {
+        None
+    }
     fn anthropic_budget(&self) -> anthropic::request::Budget {
         anthropic::request::Budget::Unknown
     }
@@ -224,6 +235,7 @@ pub trait Capability {
 pub struct ValidatedRequest<'a> {
     view: RequestView<'a>,
     destination: &'static str,
+    pub(crate) anthropic_sampling: Option<anthropic::request::Sampling>,
     pub(crate) anthropic_budget: anthropic::request::Budget,
 }
 impl<'a> ValidatedRequest<'a> {
@@ -265,11 +277,12 @@ impl OwnedRequest {
         self,
         fence: impl for<'v> FnOnce(RequestView<'v>) -> Result<ValidatedRequest<'v>>,
     ) -> std::result::Result<Fenced, Box<(Error, Self)>> {
-        match fence(self.view()).map(|v| (v.destination, v.anthropic_budget)) {
-            Ok((destination, anthropic_budget)) => Ok(Fenced {
+        match fence(self.view()).map(|v| (v.destination, v.anthropic_budget, v.anthropic_sampling)) {
+            Ok((destination, anthropic_budget, anthropic_sampling)) => Ok(Fenced {
                 request: self,
                 destination,
                 anthropic_budget,
+                anthropic_sampling,
             }),
             Err(error) => Err(Box::new((error, self))),
         }
@@ -281,6 +294,7 @@ pub struct Fenced {
     request: OwnedRequest,
     destination: &'static str,
     anthropic_budget: anthropic::request::Budget,
+    anthropic_sampling: Option<anthropic::request::Sampling>,
 }
 impl Fenced {
     pub fn validated(&self) -> ValidatedRequest<'_> {
@@ -288,6 +302,7 @@ impl Fenced {
             view: self.request.view(),
             destination: self.destination,
             anthropic_budget: self.anthropic_budget.clone(),
+            anthropic_sampling: self.anthropic_sampling,
         }
     }
     pub fn into_request(self) -> OwnedRequest {
@@ -382,6 +397,7 @@ impl RequestFence {
         Ok(ValidatedRequest {
             view: request,
             destination: destination.destination(),
+            anthropic_sampling: destination.anthropic_sampling(),
             anthropic_budget: destination.anthropic_budget(),
         })
     }

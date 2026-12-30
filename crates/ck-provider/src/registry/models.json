@@ -20,7 +20,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-sonnet-4-5-20250929",
@@ -42,7 +45,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-sonnet-4-6",
@@ -510,7 +516,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-opus-4-20250514",
@@ -531,7 +540,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-sonnet-4-20250514",
@@ -552,7 +564,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-3-7-sonnet-20250219",
@@ -573,7 +588,10 @@
       ],
       "supportedOutputModalities": [
         "text"
-      ]
+      ],
+      "native_capabilities": {
+        "output_effort": false
+      }
     },
     {
       "id": "claude-3-5-haiku-20241022",
