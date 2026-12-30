@@ -11,6 +11,8 @@ mod apply_patch;
 mod common;
 #[path = "exec_meta/failures.rs"]
 mod failures;
+#[path = "exec_meta/gemini_history.rs"]
+mod gemini_history;
 #[path = "exec_meta/policy.rs"]
 mod policy;
 #[path = "exec_meta/recorded.rs"]
