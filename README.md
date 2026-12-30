@@ -15,7 +15,7 @@ English / [繁體中文](README.zh-TW.md) / [简体中文](README.zh-CN.md)
 
 </div>
 
-> **Ready to use, still alpha.** cooker runs with real Codex accounts. The other providers are tested against simulated servers, not yet with real accounts. A later alpha may not read the data of an earlier one.
+> **Ready to use, still alpha.** cooker is tested with real Codex and Antigravity accounts and with API keys of OpenAI, Claude, Gemini, Meta and DeepSeek. The other providers are tested only against simulated servers. A later alpha may not read the data of an earlier one.
 
 cooker receives requests from coding tools and SDKs, picks an account or API key that can serve the model, and sends the request to that provider. Its dashboard, [gnocchi](https://github.com/prep-cook/gnocchi), shows what cooker does and changes its settings. cooker runs as a Linux Docker image that includes gnocchi, and keeps its configuration in SQLite.
 
@@ -38,7 +38,7 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 You need Linux 5.14 or newer and Docker. Get the image:
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.6
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.7
 ```
 
 Start it with a strong dashboard password and a named volume for its data:
@@ -48,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.6
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.7
 curl http://127.0.0.1:8317/healthz
 ```
 
