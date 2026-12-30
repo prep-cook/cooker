@@ -14,7 +14,13 @@ pub struct LivePrices {
     records: Records,
     tiers: Vec<Tiers>,
     names: HashMap<String, usize>,
-    listings: HashMap<String, usize>,
+    listings: HashMap<String, Listing>,
+}
+
+#[derive(Debug, Default)]
+struct Listing {
+    maker: Option<usize>,
+    agreed: Option<usize>,
 }
 
 impl LivePrices {
@@ -35,6 +41,7 @@ impl LivePrices {
             listings: HashMap::new(),
         };
         let mut names = HashMap::new();
+        let mut maker_listings = HashMap::new();
         let mut listings = HashMap::new();
         for (provider, entry) in providers {
             let Some(models) = entry.get("models").and_then(Value::as_object) else {
@@ -59,6 +66,9 @@ impl LivePrices {
                     records.entry(alias.to_owned()).or_insert(record);
                 }
                 if let Some(canonical) = canonical {
+                    if provider == canonical.0 {
+                        unique(&mut maker_listings, id, record);
+                    }
                     for id in [Some(id.as_str()), alias].into_iter().flatten() {
                         listing(&mut listings, query_segment(id), canonical, (provider, record));
                     }
@@ -70,16 +80,21 @@ impl LivePrices {
         }
         index.names = index.resolve(names, |(maker, id)| index.record(maker, id));
         index.listings = index.resolve(listings, |((maker, id), variant)| {
-            variant.or_else(|| index.record(maker, id))
+            variant.or_else(|| index.record(maker, id)).map(|agreed| Listing {
+                maker: None,
+                agreed: Some(agreed),
+            })
         });
+        // Two makers listing the same id also disagree on its canonical model.
+        for (id, maker) in maker_listings {
+            if maker.is_some() {
+                index.listings.entry(id.to_owned()).or_default().maker = maker;
+            }
+        }
         Some(index)
     }
 
-    fn resolve<T>(
-        &self,
-        entries: HashMap<&str, Option<T>>,
-        find: impl Fn(T) -> Option<usize>,
-    ) -> HashMap<String, usize> {
+    fn resolve<T, U>(&self, entries: HashMap<&str, Option<T>>, find: impl Fn(T) -> Option<U>) -> HashMap<String, U> {
         entries
             .into_iter()
             .filter_map(|(name, entry)| Some((name.to_owned(), find(entry?)?)))
@@ -90,12 +105,24 @@ impl LivePrices {
         self.records.get(provider)?.get(model).copied()
     }
 
+    fn listed(&self, model: &str, segment: &str) -> Option<usize> {
+        let exact = self.listings.get(model);
+        if model == segment {
+            let entry = exact?;
+            entry.maker.or(entry.agreed)
+        } else {
+            exact
+                .and_then(|entry| entry.maker)
+                .or_else(|| self.listings.get(segment)?.agreed)
+        }
+    }
+
     pub fn rates(&self, provider: &str, model: &str, input_tokens: u64) -> Option<Rates> {
         at_model(provider, model, |model| {
             let segment = query_segment(model);
             let record = direct(provider, model, |maker, id| self.record(maker, id))
                 .or_else(|| self.names.get(segment).copied())
-                .or_else(|| self.listings.get(segment).copied())?;
+                .or_else(|| self.listed(model, segment))?;
             let tiers = &self.tiers[record];
             tiers
                 .iter()
