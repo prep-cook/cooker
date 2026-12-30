@@ -273,7 +273,7 @@ async fn media_only_account_refuses_named_and_default_tests_without_sending() {
     let up = StreamUpstream::start([]).await;
     let (server, _, path) = proxied_models(
         &up,
-        "{name: gpt-image-2}, {name: grok-tts}, {name: picture, output-modalities: [image]}, {name: gpt-image-1.5, alias: art}",
+        "{name: gpt-image-2}, {name: grok-tts}, {name: picture, output-modalities: [image]}, {name: gpt-image-2.6-flare, alias: art}",
     );
     let listing = path.replace("/test", "/models");
     let (status, _, page) = send(&server, ("GET", &listing), &[], "").await;

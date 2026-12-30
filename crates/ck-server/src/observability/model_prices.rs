@@ -95,7 +95,7 @@ impl PriceList {
         {
             return (rates, Some(Origin::List));
         }
-        prices::find(provider, model).map_or(([None; 4], None), |p| (p.rates(input), Some(Origin::BuiltIn)))
+        prices::find(provider, model, input).map_or(([None; 4], None), |rates| (rates, Some(Origin::BuiltIn)))
     }
 
     pub(crate) fn resolve(
@@ -165,6 +165,42 @@ pub(crate) fn cost(price: Price, tokens: Tokens) -> u64 {
 mod tests {
     use super::*;
     use ck_config::Config;
+
+    #[test]
+    fn official_image_rates_use_the_bundled_openai_model_scope() {
+        let list = PriceList::default();
+        let default = |provider: &str, model: &str| list.resolve(provider, model, 0, &Rules::default(), None).default;
+        let official = Some([Some(5_000_000_000), Some(30_000_000_000), Some(1_250_000_000), None]);
+        for model in [
+            "gpt-image-2.5-flare",
+            "gpt-image-2.5-sunburst",
+            "gpt-image-2.6-flare",
+            "gpt-image-2.6-sunburst",
+        ] {
+            assert_eq!(default("codex", model), official, "{model}");
+            assert_eq!(default("codex", &format!("openai/{model}")), official, "{model}");
+            for (provider, name) in [
+                ("openai-compatible-fixture", model.to_owned()),
+                ("openai-compatible-fixture", format!("openai/{model}")),
+                ("xai", model.to_owned()),
+                ("openai-compatible-fixture", format!("{model}@fixture")),
+            ] {
+                assert_eq!(
+                    default(provider, &name),
+                    default(provider, &name.replace(model, "gpt-image-2")),
+                    "{provider}: {name}"
+                );
+            }
+        }
+        for model in [
+            "gpt-image-2.5",
+            "gpt-image-2.6",
+            "gpt-6-chat-thinking",
+            "codex-auto-review",
+        ] {
+            assert_eq!(default("codex", model), None, "{model}");
+        }
+    }
 
     #[test]
     fn model_prices_apply_each_member_in_order_and_keep_unreplaced_tiers() {

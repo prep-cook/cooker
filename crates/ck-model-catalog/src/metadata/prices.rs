@@ -1,8 +1,9 @@
-//! Find a model's token rates in the bundled or refreshed price list.
+//! Find a model's token rates in the bundled, refreshed or official price lists.
 
 use ck_config::model_prices::{Decimal, Rates};
 
 mod live;
+mod official;
 pub use live::LivePrices;
 
 use super::index::{Index, SEG_CANONICAL, SEG_MODELS_DEV};
@@ -22,7 +23,7 @@ pub struct Tokens {
 /// first row from the first token on and each further one for an input of more than `above`
 /// tokens. A missing cache rate is marked with `u32::MAX`.
 #[derive(Clone, Copy, Debug)]
-pub struct Prices<'a>(&'a [[u32; 6]]);
+struct Prices<'a>(&'a [[u32; 6]]);
 
 /// The date of the bundled prices, `YYYY-MM-DD`.
 pub fn as_of() -> &'static str {
@@ -30,9 +31,11 @@ pub fn as_of() -> &'static str {
     at.split_once('T').map_or(at, |(date, _)| date)
 }
 
-/// The prices of `model`, as `provider` calls it upstream; `None` when they are not known.
-pub fn find(provider: &str, model: &str) -> Option<Prices<'static>> {
+/// The bundled rates, or published maker rates when the bundled list has none.
+pub fn find(provider: &str, model: &str, input_tokens: u64) -> Option<Rates> {
     lookup(bundled::index(), provider, model)
+        .map(|prices| prices.rates(input_tokens))
+        .or_else(|| at_model(provider, model, official::rates))
 }
 
 /// The models.dev provider that is the own API of the maker whose models `provider` serves.
@@ -109,7 +112,7 @@ fn at(index: Index<'_>, record: u32) -> Option<Prices<'_>> {
 
 impl Prices<'_> {
     /// Select the list's rates for this input size.
-    pub fn rates(self, input_tokens: u64) -> Rates {
+    fn rates(self, input_tokens: u64) -> Rates {
         let row = self.0.iter().rfind(|row| u64::from(row[1]) < input_tokens);
         let [_, _, input, cache_read, cache_write, output] = *row.unwrap_or(&self.0[0]);
         [input, output, cache_read, cache_write].map(|value| (value != u32::MAX).then(|| Decimal::thousandths(value)))

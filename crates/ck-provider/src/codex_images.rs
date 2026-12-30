@@ -79,8 +79,7 @@ const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
 /// The image models the backend serves on its own Images endpoints
 /// (`codexIsDirectOpenAIImageModel`), each with its display name, in the order catalogs and
 /// messages name them.
-pub const MODELS: [(&str, &str); 8] = [
-    ("gpt-image-1.5", "GPT Image 1.5"),
+pub const MODELS: [(&str, &str); 7] = [
     ("gpt-image-2", "GPT Image 2"),
     ("gpt-image-2.5-flare", "GPT Image 2.5 Flare"),
     ("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst"),
@@ -245,7 +244,12 @@ mod tests {
                 "OpenAI/GPT-Image-2",
                 "OpenAI/GPT-Image-2",
             ),
-            ("gpt-image-2", "gpt-image-1.5", "gpt-image-1.5", "gpt-image-1.5"),
+            (
+                "gpt-image-2",
+                "gpt-image-2.6-flare",
+                "gpt-image-2.6-flare",
+                "gpt-image-2.6-flare",
+            ),
             (
                 "gpt-image-2",
                 "codex/gpt-image-2",
@@ -265,10 +269,10 @@ mod tests {
                 "OpenAI/GPT-Image-2",
             ),
             (
-                "codex/gpt-image-1.5(high)",
-                "codex/gpt-image-1.5(high)",
+                "codex/gpt-image-2.6-flare(high)",
+                "codex/gpt-image-2.6-flare(high)",
                 "",
-                "gpt-image-1.5",
+                "gpt-image-2.6-flare",
             ),
             ("CODEX/GPT-Image-2(high)", "CODEX/GPT-Image-2(high)", "", "gpt-image-2"),
         ] {
@@ -286,6 +290,12 @@ mod tests {
                 "{requested} -> {resolved}"
             );
         }
+    }
+
+    #[test]
+    fn retired_image_model_is_not_a_builtin_or_a_direct_model() {
+        assert!(!is_model("gpt-image-1.5"));
+        assert!(direct_model("openai/GPT-IMAGE-1.5").is_none());
     }
 
     #[test]

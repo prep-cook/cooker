@@ -74,6 +74,16 @@ async fn an_unnamed_tool_costs_the_sent_rate() {
 
 #[tokio::test]
 async fn responses_charges_the_image_tool_named_in_the_request() {
+    let rates = "{match: main, input: 1, output: 1}, {match: gpt-image-2, input: 1, output: 4}";
+    named_tool_cost("gpt-image-2", rates, 12_000).await;
+}
+
+#[tokio::test]
+async fn official_image_rate_charges_tokens_from_the_responses_tool() {
+    named_tool_cost("gpt-image-2.6-flare", "{match: main, input: 1, output: 1}", 90_000).await;
+}
+
+async fn named_tool_cost(tool: &str, rates: &str, cost: u64) {
     let reply = concat!(
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"main\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"model\":\"main\",\"status\":\"completed\",\"output\":[],",
@@ -86,15 +96,14 @@ async fn responses_charges_the_image_tool_named_in_the_request() {
         upstream.url()
     );
     let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
-    let rates = "{match: main, input: 1, output: 1}, {match: gpt-image-2, input: 1, output: 4}";
     super::chat_rejection::usd_limit(&rt, "1", rates);
-    let request = r#"{"model":"main","input":"hi","tools":[{"type":"image_generation","model":"gpt-image-2"}]}"#;
-    let response = ask(&rt, ("/v1/responses", request)).await;
+    let request = serde_json::json!({"model":"main","input":"hi","tools":[{"type":"image_generation","model":tool}]});
+    let response = ask(&rt, ("/v1/responses", &request.to_string())).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
     let sent: serde_json::Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
-    assert_eq!(sent["tools"][0]["model"], "gpt-image-2");
+    assert_eq!(sent["tools"][0]["model"], tool);
     writer.shutdown().await.unwrap();
-    assert_eq!(counts.used("key-2"), 12_000);
+    assert_eq!(counts.used("key-2"), cost);
 }
 
 #[tokio::test]
