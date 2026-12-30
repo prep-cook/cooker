@@ -201,7 +201,7 @@ fn upload(
         upstream_stream: stream,
     };
     let (encoded, tools) = egress
-        .encode_with_tools(&request.validated(), owner)
+        .encode_with_tools(&request.validated(), owner, true)
         .map_err(encoding)?;
     let encoded = copy(&encoded)?;
     let encoded = summarized(encoded, request.client.original, call.source, &call.base_model);
