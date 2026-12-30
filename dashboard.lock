@@ -2,9 +2,9 @@
 # sha256 and unpacks it. Take sha256 from the published release asset, and change it together
 # with version, tag, asset and api_version.
 repository = "prep-cook/gnocchi"
-version = "0.1.0-alpha.16"
-tag = "v0.1.0-alpha.16"
-asset = "gnocchi-0.1.0-alpha.16.tar.gz"
-sha256 = "f7d45859c56b7ad82cfaecc1ec468a2fc1dcf3e87dec146d11f63e59e9a4474c"
+version = "0.1.0-alpha.17"
+tag = "v0.1.0-alpha.17"
+asset = "gnocchi-0.1.0-alpha.17.tar.gz"
+sha256 = "339431771322b1cc3c4564db5f13511052ece1b5092d004783bc8812e54e38e7"
 # The management API version the package was built for: info.version of api/openapi.json.
 api_version = "0.18"
