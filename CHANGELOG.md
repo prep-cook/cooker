@@ -6,6 +6,28 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.7] - 2026-12-30
+
+### Changed
+
+- The dashboard is gnocchi 0.1.0-alpha.16. An empty address field of an upstream key shows the address that the provider uses, and a Codex or xAI key without one is stored with it.
+
+### Fixed
+
+- Antigravity accounts list and route only built-in models that their upstream account can use once model discovery succeeds. (#149)
+- Provider API keys accept pasted endpoint URLs as base URLs without appending the endpoint twice. (#148)
+- Claude Messages requests omit unavailable tuning controls and adapt thinking to the upstream model. They preserve supported effort settings and treat null Chat sampling controls as unset. (#150)
+- Refusals name unsupported output parameters in the client API's error format. (#150)
+- A Gemini client can continue a conversation with a GPT or other Responses model. Its answers no longer hold an empty thought part, which the next request was refused for. (#152)
+- Codex API-key sources no longer add the image generation tool to requests that omit it. (#144)
+- Chat and Claude clients can send tool results back to Gemini through the Interactions API. (#145)
+- Configured model aliases use their upstream model's supported reasoning efforts. (#147)
+- Translated non-streaming Chat completions include `message.content: null` when no text arrives and omit empty reasoning text. (#147)
+- Use the price a model maker lists under the requested model ID, even when resellers use that ID for different models. (#143)
+- Meta answers whose encrypted reasoning differs between two events of one stream are no longer refused. (#151)
+- Answers of Meta's API, and of any Responses provider that writes its timestamps as decimals, are no longer refused. Clients receive whole seconds. (#146)
+- Meta requests omit replayed reasoning items that have no reference or content. (#146)
+
 ## [0.1.0-alpha.6] - 2026-12-30
 
 ### Changed
@@ -82,7 +104,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...HEAD
+[0.1.0-alpha.7]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...v0.1.0-alpha.7
 [0.1.0-alpha.6]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...v0.1.0-alpha.6
 [0.1.0-alpha.4]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...v0.1.0-alpha.3

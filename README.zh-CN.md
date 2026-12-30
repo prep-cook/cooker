@@ -15,7 +15,7 @@
 
 </div>
 
-> **已可使用，仍是 alpha 版。** cooker 已搭配真实的 Codex 账号使用。其他供应商只用模拟服务器测试过，尚未用真实账号测试。之后的 alpha 版可能无法读取先前版本的数据。
+> **已可使用，仍是 alpha 版。** cooker 已用真实的 Codex 和 Antigravity 账号，以及 OpenAI、Claude、Gemini、Meta 和 DeepSeek 的 API 密钥测试过。其他供应商只用模拟服务器测试过。之后的 alpha 版可能无法读取先前版本的数据。
 
 cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型提供服务的账号或 API 密钥，并将请求发送给该供应商。它的管理页 [gnocchi](https://github.com/prep-cook/gnocchi) 展示 cooker 的运行情况，并用于更改其设置。cooker 以包含 gnocchi 的 Linux Docker 镜像形式运行，并将配置保存在 SQLite 中。
 
@@ -38,7 +38,7 @@ cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型�
 需要 Linux 5.14 或更高版本，以及 Docker。下载镜像：
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.6
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.7
 ```
 
 设置一个强管理页密码，并用命名卷保存数据，然后启动：
@@ -48,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.6
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.7
 curl http://127.0.0.1:8317/healthz
 ```
 
