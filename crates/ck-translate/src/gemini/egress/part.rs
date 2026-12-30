@@ -290,8 +290,7 @@ impl Egress {
                 }
                 continue;
             }
-            let doc = &self.blocks[other].document;
-            if doc.node(doc.root())?.first.is_some() {
+            if !blank(&self.blocks[other].document)? {
                 self.blocks[other].complete(owner)?;
                 let document = std::mem::replace(&mut self.blocks[other].document, empty_part(owner, false)?);
                 self.blocks[other].split = true;
@@ -358,7 +357,7 @@ impl Egress {
         }
         let doc = &self.blocks[block].document;
         if self.body.is_none() {
-            if doc.node(doc.root())?.first.is_some() {
+            if !blank(doc)? {
                 self.write_part(owner, block, output)?;
             }
             self.blocks.swap_remove(block);
@@ -371,7 +370,8 @@ impl Egress {
             split,
             ..
         } = self.blocks.swap_remove(block);
-        if split && document.node(document.root())?.first.is_none() {
+        let empty = document.node(document.root())?.first.is_none();
+        if if empty { split } else { blank(&document)? } {
             return Ok(());
         }
         self.append_part(choice, document)
@@ -502,6 +502,13 @@ pub(super) fn container(doc: &mut Document, name: &'static str) -> Result<usize>
 fn ends_part(event: &Document) -> Result<bool> {
     let x = event.required(event.root(), "x_ck")?;
     Ok(event.member(x, "part_end")?.is_some())
+}
+/// Whether a part has no content: at most the `thought` mark of reasoning that Gemini cannot
+/// carry, which no provider accepts back.
+fn blank(part: &Document) -> Result<bool> {
+    let first = part.node(part.root())?.first;
+    let Some(first) = first else { return Ok(true) };
+    Ok(part.member(part.root(), "thought")? == Some(first) && part.node(first)?.next.is_none())
 }
 fn empty_part(owner: &mut Writer, thought: bool) -> Result<Document> {
     mapped(owner, |e| e.bytes(if thought { b"{\"thought\":true}" } else { b"{}" }))
