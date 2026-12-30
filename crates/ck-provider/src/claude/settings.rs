@@ -7,6 +7,8 @@ use ck_config::gostr::GoStr;
 use ck_config::{ClaudeHeaderDefaults, Config};
 use serde_yaml_ng::Value;
 
+use crate::credentials::normalize_base_url;
+
 /// One `claude-api-key` entry after group inheritance (Go `config.ClaudeKey`).
 #[derive(Clone, Default)]
 pub(crate) struct ClaudeKey {
@@ -87,9 +89,8 @@ fn keys(groups: &[Value]) -> Vec<ClaudeKey> {
         if flag(group.get("disabled")) {
             continue;
         }
-        let group_base = text(group.get("base-url"));
+        let group_base = normalize_base_url("claude", &text(group.get("base-url")));
         for key in group.get("keys").and_then(Value::as_sequence).into_iter().flatten() {
-            let base = text(key.get("base-url"));
             let cloak = key.get("cloak").filter(|c| c.is_mapping()).map(|c| Cloak {
                 mode: text(c.get("mode")),
                 strict_mode: flag(c.get("strict-mode")),
@@ -105,7 +106,7 @@ fn keys(groups: &[Value]) -> Vec<ClaudeKey> {
             });
             out.push(ClaudeKey {
                 api_key: text(key.get("api-key")),
-                base_url: if base.is_empty() { group_base.clone() } else { base },
+                base_url: group_base.clone(),
                 cloak,
                 fingerprint_profile: text(key.get("fingerprint-profile")),
                 rebuild_mid_system_message: flag(key.get("rebuild-mid-system-message")),
