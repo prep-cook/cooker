@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "ck-config"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "bcrypt",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "ck-data-control"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "chrono",
  "ck-config",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "ck-model-catalog"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "ck-config",
  "ck-provider",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "ck-provider"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "async-compression",
  "base64 0.22.1",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ck-quota"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "chrono",
  "fastrand",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "ck-server"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "ck-stream"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "libc",
  "parking_lot",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "ck-translate"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "base64 0.22.1",
  "ck-provider",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "ck-utils"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "ck-config",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "cooker"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

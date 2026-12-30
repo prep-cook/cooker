@@ -6,6 +6,12 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.8] - 2026-12-31
+
+### Fixed
+
+- The dashboard is gnocchi 0.1.0-alpha.17. In a window too narrow for its side rail, the Overview shows "Needs attention" and "Back soon" in the page instead of a sheet over it that could not be closed. A source that is switched off no longer marks every model "Partly excluded".
+
 ## [0.1.0-alpha.7] - 2026-12-30
 
 ### Changed
@@ -104,7 +110,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...HEAD
+[0.1.0-alpha.8]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...v0.1.0-alpha.8
 [0.1.0-alpha.7]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...v0.1.0-alpha.7
 [0.1.0-alpha.6]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...v0.1.0-alpha.6
 [0.1.0-alpha.4]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
