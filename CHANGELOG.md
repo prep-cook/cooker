@@ -6,6 +6,13 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.5] - 2026-12-30
+
+### Fixed
+
+- The dashboard is gnocchi 0.1.0-alpha.14. Bitwarden no longer turns off its menu with "This page is interfering with the Bitwarden experience" while a key or password is typed in a dialog.
+- To add or delete a passkey, a password manager now fills in the saved management key instead of offering a generated password.
+
 ## [0.1.0-alpha.4] - 2026-12-30
 
 ### Fixed
