@@ -502,29 +502,11 @@ fn thought_signature(
     first: &mut bool,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
-    let mut bound = false;
-    for entry in doc.origins(part)? {
-        if doc
-            .origin(entry)?
-            .is_some_and(|(_, carrier)| carrier == Some("signature"))
-        {
-            bound = true;
-            comma(first, e)?;
-            e.bytes(b"\"thoughtSignature\":")?;
-            doc.write(doc.required(entry, "signature")?, e)?;
-        }
-    }
-    if bound {
-        return Ok(());
-    }
-    if let Some(signature) = replayed {
+    let fill_missing = first_call && !foreign::gemini_source(doc)?;
+    if let Some(signature) = super::replay_signature(doc, part, replayed, fill_missing)? {
         comma(first, e)?;
         e.bytes(b"\"thoughtSignature\":")?;
-        doc.write(signature, e)?;
-    } else if first_call && !foreign::gemini_source(doc)? {
-        comma(first, e)?;
-        e.bytes(b"\"thoughtSignature\":")?;
-        e.string(crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR)?;
+        signature.write(doc, e)?;
     }
     Ok(())
 }

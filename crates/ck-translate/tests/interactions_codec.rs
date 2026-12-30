@@ -214,7 +214,7 @@ fn current_controls(go: &mut Value) {
     }
 }
 
-fn request_diff(client: &str, ours: &Value, go: Option<&Value>, injected_max: bool) -> Vec<String> {
+fn request_diff(client: &str, id: &str, ours: &Value, go: Option<&Value>, injected_max: bool) -> Vec<String> {
     let mut ours = ours.clone();
     if injected_max && let Some(g) = ours.get_mut("generation_config").and_then(Value::as_object_mut) {
         g.remove("max_output_tokens");
@@ -227,6 +227,7 @@ fn request_diff(client: &str, ours: &Value, go: Option<&Value>, injected_max: bo
         Some(go) => {
             let mut go = go.clone();
             current_controls(&mut go);
+            add_expected_call_signature(id, &mut go);
             if client == "gemini" {
                 sort_tools(&mut ours);
                 sort_tools(&mut go);
@@ -275,11 +276,12 @@ fn request_goldens_through_the_interactions_egress() {
                 (Outcome::ClientRefuses(_), None) => "client_refuses".to_owned(),
                 (Outcome::FenceRefuses(_), None) => "fence_refuses".to_owned(),
                 (Outcome::Body(ours), None) => {
-                    let paths = request_diff(client, ours, go.as_ref(), injected_max);
+                    let paths = request_diff(client, &id, ours, go.as_ref(), injected_max);
                     if paths.is_empty() {
                         "equal".to_owned()
                     } else {
-                        if let Some(expected) = system_turn_body(&id) {
+                        if let Some(mut expected) = system_turn_body(&id) {
+                            add_expected_call_signature(&id, &mut expected);
                             assert_eq!(ours, &expected, "{id}");
                         } else {
                             differing.push(id.clone());
@@ -334,6 +336,30 @@ request_compat claude both_refuse: 7\n\
 request_compat claude client_refuses: 90\n\
 request_compat claude differs: 1\n\
 request_compat claude equal: 147";
+
+/// The recorded requests lack the placeholder now required on the first call of their turn.
+fn add_expected_call_signature(id: &str, body: &mut Value) {
+    let first_call = match id {
+        "openai:TestConvertOpenAIRequestToInteractionsRenamesConflictingAntigravityToolCallsAndResultsInHistory:240:7"
+        | "claude:TestConvertClaudeRequestToInteractions_PreservesToolAdjacencyWithInterveningSystemMessage:144:6" => 1,
+        "openai:TestConvertOpenAIRequestToInteractionsMapsToolCallsAndResults:65:1"
+        | "openai:TestConvertOpenAIRequestToInteractionsInfersToolNamesForOutOfOrderResults:110:2"
+        | "claude:TestConvertClaudeRequestToInteractionsMapsToolUseAndResult:40:3"
+        | "claude:TestConvertClaudeRequestToInteractionsInfersToolNamesForOutOfOrderResults:87:4"
+        | "claude:TestConvertClaudeRequestToInteractionsPreservesImagesInToolResult:584:7"
+        | "claude:messages/14:269"
+        | "claude:claude-interactions/reminder-string:338"
+        | "claude:claude-interactions/reminder-tail:339"
+        | "claude:compat/messages/14:579" => 0,
+        _ => return,
+    };
+    let steps = body["input"].as_array_mut().unwrap();
+    assert_eq!(steps[first_call]["type"], "function_call", "{id}");
+    steps.insert(
+        first_call,
+        json!({"type":"thought","signature":"skip_thought_signature_validator"}),
+    );
+}
 
 /// Interactions keeps instructions outside `input`, so no reminder splits a call from its result.
 fn system_turn_body(id: &str) -> Option<Value> {
@@ -530,7 +556,9 @@ fn a_long_sandbox_tool_name_is_renamed_in_the_declaration_and_the_history() {
     };
     let renamed = json!(format!("external_{long}"));
     assert_eq!(out["tools"][0]["name"], renamed, "{out}");
-    assert_eq!(out["input"][1]["name"], renamed, "{out}");
+    let mut steps = out["input"].as_array().unwrap().iter();
+    let call = steps.find(|step| step["type"] == "function_call").unwrap();
+    assert_eq!(call["name"], renamed, "{out}");
 }
 
 const KEPT_NONE: &str = "a Claude client's `none` choice: Go dropped it, leaving the model free to call";

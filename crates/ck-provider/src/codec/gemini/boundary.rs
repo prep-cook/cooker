@@ -65,6 +65,36 @@ pub fn origin(doc: &Document, parent: usize, carrier: &'static str) -> Result<Op
     }
     Ok(None)
 }
+/// A supplied signature stays on its part. Only the first call of a turn can use the placeholder.
+pub(in crate::codec) enum ReplaySignature {
+    Supplied(usize),
+    Placeholder,
+}
+
+impl ReplaySignature {
+    pub(in crate::codec) fn write(self, doc: &Document, e: &mut Encoder<'_, '_>) -> Result<()> {
+        match self {
+            Self::Supplied(signature) => doc.write(signature, e),
+            Self::Placeholder => e.string(crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR),
+        }
+    }
+}
+
+pub(in crate::codec) fn replay_signature(
+    doc: &Document,
+    part: usize,
+    replayed: Option<usize>,
+    fill_missing: bool,
+) -> Result<Option<ReplaySignature>> {
+    let bound = origin(doc, part, "signature")?
+        .map(|entry| doc.required(entry, "signature"))
+        .transpose()?;
+    Ok(bound
+        .or(replayed)
+        .map(ReplaySignature::Supplied)
+        .or(fill_missing.then_some(ReplaySignature::Placeholder)))
+}
+
 /// Whether two string nodes, possibly of different documents, hold the same characters.
 pub fn same(a: &Document, x: usize, b: &Document, y: usize) -> Result<bool> {
     let (mut left, mut right) = (a.chars(x)?, b.chars(y)?);

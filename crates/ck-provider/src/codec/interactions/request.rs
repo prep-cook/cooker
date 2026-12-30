@@ -6,7 +6,8 @@
 //! session fields. Where a member is written differently for each client protocol, the
 //! egress follows the request's `x_ck.original_protocol`. A Gemini signature goes back in a
 //! `thought` step: with the thought it signs, or ahead of the call it signs. A signed text has
-//! no such place, and other providers' signatures are not sent.
+//! no such place, and other providers' signatures are not sent. The first unsigned call of a
+//! Chat or Messages turn takes the same placeholder as in Gemini generation.
 
 use super::tools::{self as declarations, Identities};
 use crate::boundary::is;
@@ -52,7 +53,7 @@ pub struct Egress<'a> {
 
 impl codec::RequestEgress for Egress<'_> {
     fn encode(&self, request: &ValidatedRequest<'_>, owner: &mut Writer) -> Result<ScratchLease> {
-        self.encode_with_tools(request, owner).map(|(lease, _)| lease)
+        self.encode_with_tools(request, owner, true).map(|(lease, _)| lease)
     }
 }
 
@@ -65,6 +66,7 @@ impl Egress<'_> {
         &self,
         request: &ValidatedRequest<'_>,
         owner: &mut Writer,
+        fill_missing_call_signatures: bool,
     ) -> Result<(ScratchLease, Identities)> {
         let view = request.for_destination(DESTINATION)?;
         view.document.check_owner(owner)?;
@@ -79,7 +81,9 @@ impl Egress<'_> {
             Some(tools) => declarations::identities(tools, self.antigravity())?,
             None => Identities::new(),
         };
-        let lease = encode::scratch(owner, |e| write(view, self, tools.as_deref(), e))?;
+        let lease = encode::scratch(owner, |e| {
+            write(view, self, tools.as_deref(), fill_missing_call_signatures, e)
+        })?;
         Ok((lease, identities))
     }
 }
@@ -250,12 +254,14 @@ struct Ctx<'v> {
     /// get one more `external_`, and the token limit moves to `agent_config`.
     antigravity: bool,
     history: History<'v>,
+    fill_missing_call_signatures: bool,
 }
 
 fn write(
     view: RequestView<'_>,
     egress: &Egress<'_>,
     native_tools: Option<&[crate::xlate::responses_tools::Descriptor<'_>]>,
+    fill_missing_call_signatures: bool,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
@@ -268,6 +274,7 @@ fn write(
             responses: native_tools.is_some(),
             antigravity: egress.antigravity(),
             history: History::read(doc, table)?,
+            fill_missing_call_signatures,
         };
         body(&ctx, egress, native_tools, e)
     })?;

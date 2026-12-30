@@ -8,7 +8,7 @@ use crate::codec::{
     Error, Result,
     document::{Document, Value},
     encode::Encoder,
-    gemini::reasoning_signature,
+    gemini::{ReplaySignature, reasoning_signature, replay_signature},
 };
 use crate::gostr::GoStr;
 use std::collections::{HashMap, VecDeque};
@@ -152,6 +152,7 @@ struct Steps {
     first: bool,
     open: bool,
     first_part: bool,
+    needs_call_signature: bool,
 }
 
 impl Steps {
@@ -197,10 +198,12 @@ impl Steps {
 pub(super) fn input(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     let messages = doc.required(doc.root(), "messages")?;
+    let fill_missing = ctx.fill_missing_call_signatures && matches!(ctx.src, Source::Chat | Source::Anthropic);
     let mut steps = Steps {
         first: true,
         open: false,
         first_part: false,
+        needs_call_signature: fill_missing,
     };
     for message in doc.children(messages)? {
         let role = doc.required(message, "role")?;
@@ -212,8 +215,10 @@ pub(super) fn input(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Result<()> {
         } else if str_is(doc, role, "tool")? || str_is(doc, role, "function")? {
             steps.begin(e)?;
             tool_message(ctx, message, e)?;
+            steps.needs_call_signature = fill_missing;
         } else {
             user(ctx, message, &mut steps, e)?;
+            steps.needs_call_signature = fill_missing;
         }
         steps.close(e)?;
     }
@@ -281,7 +286,7 @@ fn reasoning_item(
         }
     }
     steps.begin(e)?;
-    thought(doc, Some(signature), &texts, e)
+    thought(doc, Some(ReplaySignature::Supplied(signature)), &texts, e)
 }
 
 fn user(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'_, '_>) -> Result<()> {
@@ -333,7 +338,8 @@ fn call_step(ctx: &Ctx<'_>, call: usize, steps: &mut Steps, e: &mut Encoder<'_, 
     let Some(function) = doc.member(call, "function")? else {
         return Ok(());
     };
-    if let Some(signature) = signature(doc, call)? {
+    let fill_missing = std::mem::take(&mut steps.needs_call_signature);
+    if let Some(signature) = signature(doc, call, fill_missing)? {
         steps.begin(e)?;
         thought(doc, Some(signature), &[], e)?;
     }
@@ -381,7 +387,7 @@ fn content_part(
             // The Claude and Gemini pairs leave out an empty text part (its signature stays as
             // a thought); Chat keeps it.
             if ctx.src != Source::Chat && empty(doc, text)? {
-                if let Some(signature) = signature(doc, part)? {
+                if let Some(signature) = signature(doc, part, false)? {
                     steps.begin(e)?;
                     thought(doc, Some(signature), &[], e)?;
                 }
@@ -399,7 +405,7 @@ fn content_part(
             {
                 text = None;
             }
-            let signature = signature(doc, part)?;
+            let signature = signature(doc, part, false)?;
             if text.is_none() && signature.is_none() {
                 return Ok(());
             }
@@ -467,28 +473,22 @@ fn aligned(ctx: &Ctx<'_>, message: usize, content: usize) -> Result<Vec<usize>> 
 }
 
 /// The thought signature bound to a part or call.
-fn signature(doc: &Document, node: usize) -> Result<Option<usize>> {
-    for entry in doc.origins(node)? {
-        if doc
-            .origin(entry)?
-            .is_some_and(|(_, carrier)| carrier == Some("signature"))
-        {
-            let signature = doc.required(entry, "signature")?;
-            if string_like(doc, signature)? && !blank(doc, signature)? {
-                return Ok(Some(signature));
-            }
+fn signature(doc: &Document, node: usize, fill_missing: bool) -> Result<Option<ReplaySignature>> {
+    match replay_signature(doc, node, None, fill_missing)? {
+        Some(ReplaySignature::Supplied(signature)) if !string_like(doc, signature)? || blank(doc, signature)? => {
+            Ok(None)
         }
+        signature => Ok(signature),
     }
-    Ok(None)
 }
 
 /// `{"type":"thought","signature":...,"content":[{"type":"text","text":...}]}`, without the
 /// member it has no value for.
-fn thought(doc: &Document, signature: Option<usize>, texts: &[usize], e: &mut Encoder<'_, '_>) -> Result<()> {
+fn thought(doc: &Document, signature: Option<ReplaySignature>, texts: &[usize], e: &mut Encoder<'_, '_>) -> Result<()> {
     e.bytes(b"{\"type\":\"thought\"")?;
     if let Some(signature) = signature {
         e.bytes(b",\"signature\":")?;
-        doc.write(signature, e)?;
+        signature.write(doc, e)?;
     }
     for (i, &text) in texts.iter().enumerate() {
         e.bytes(if i == 0 { b",\"content\":[" } else { b"," })?;

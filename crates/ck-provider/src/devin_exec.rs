@@ -97,7 +97,7 @@ impl Execute for DevinExecutor {
             upstream_stream: stream,
         };
         let (encoded, tools) = egress
-            .encode_with_tools(&request.validated(), streams.request)
+            .encode_with_tools(&request.validated(), streams.request, false)
             .map_err(encoding)?;
         let encoded = copy(&encoded)?;
         let body = Bytes::from(summarized(encoded, client.original, protocol.as_str(), attempt.model));

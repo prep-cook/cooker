@@ -318,3 +318,283 @@ async fn only_a_signed_thought_keeps_its_texts_in_one_item() {
         assert!(output.iter().all(|item| item["type"] == "reasoning"), "{output:?}");
     }
 }
+
+const WEATHER: &str = "get_weather";
+const PLACEHOLDER: &str = "skip_thought_signature_validator";
+
+/// Refuse an unsigned first call in every tool turn, not unsigned siblings of that call.
+async fn weather_upstream(
+    axum::extract::State(parallel): axum::extract::State<bool>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut first = true;
+    let mut marked = false;
+    let mut results = 0;
+    let mut ids = std::collections::HashSet::new();
+    for step in body["input"].as_array().unwrap() {
+        match step["type"].as_str().unwrap() {
+            "user_input" => first = true,
+            "function_result" => {
+                first = true;
+                assert!(ids.remove(step["call_id"].as_str().unwrap()));
+                results += 1;
+            }
+            "function_call" => {
+                if first != marked {
+                    return (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error":{"message":"Missing or misplaced thought signature"}})),
+                    )
+                        .into_response();
+                }
+                first = false;
+                assert!(ids.insert(step["id"].as_str().unwrap()));
+            }
+            _ => {}
+        }
+        marked = step["type"] == "thought" && step["signature"] == PLACEHOLDER;
+    }
+    assert!(ids.is_empty());
+    let calls = (0..=usize::from(parallel)).map(|index| {
+        json!({"type":"function_call","id":format!("call_{results}_{index}"),"name":WEATHER,
+            "arguments":{"city":if index == 0 {"Paris"} else {"Rome"}},"signature":A})
+    });
+    let usage = json!({"total_input_tokens":3,"total_output_tokens":2,"total_tokens":5});
+    let interaction = json!({"id":"int_weather","model":"gemini-3.5-flash-lite","status":"completed","usage":usage});
+    if body["stream"] == true {
+        let mut sse = String::new();
+        for (index, mut call) in calls.enumerate() {
+            let arguments = call.as_object_mut().unwrap().remove("arguments").unwrap().to_string();
+            for event in [
+                json!({"event_type":"step.start","index":index,"step":call}),
+                json!({"event_type":"step.delta","index":index,"delta":{"type":"arguments_delta","arguments":arguments}}),
+                json!({"event_type":"step.stop","index":index}),
+            ] {
+                sse.push_str(&format!("data: {event}\n\n"));
+            }
+        }
+        let done = json!({"event_type":"interaction.completed","interaction":interaction});
+        sse.push_str(&format!("data: {done}\n\n"));
+        ([("content-type", "text/event-stream")], sse).into_response()
+    } else {
+        let mut interaction = interaction;
+        interaction["steps"] = calls.collect();
+        axum::Json(interaction).into_response()
+    }
+}
+
+fn chat_calls(output: &[Value], stream: bool) -> Vec<Value> {
+    if !stream {
+        return output[0]["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .clone();
+    }
+    let mut calls = std::collections::BTreeMap::new();
+    for delta in output
+        .iter()
+        .flat_map(|v| v["choices"][0]["delta"]["tool_calls"].as_array().into_iter().flatten())
+    {
+        let index = delta["index"].as_u64().unwrap();
+        let (call, args) = calls.entry(index).or_insert_with(|| (Value::Null, String::new()));
+        if delta["id"].is_string() {
+            *call = delta.clone();
+        }
+        args.push_str(delta["function"]["arguments"].as_str().unwrap_or_default());
+    }
+    calls
+        .into_values()
+        .map(|(mut call, args)| {
+            call["function"]["arguments"] = args.into();
+            call
+        })
+        .collect()
+}
+
+fn claude_calls(output: &[Value], stream: bool) -> Vec<Value> {
+    if !stream {
+        return output[0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .cloned()
+            .collect();
+    }
+    let mut calls = std::collections::BTreeMap::new();
+    for event in output {
+        if event["content_block"]["type"] == "tool_use" {
+            calls.insert(
+                event["index"].as_u64().unwrap(),
+                (event["content_block"].clone(), String::new()),
+            );
+        } else if event["delta"]["type"] == "input_json_delta" {
+            let (_, args) = calls.get_mut(&event["index"].as_u64().unwrap()).unwrap();
+            args.push_str(event["delta"]["partial_json"].as_str().unwrap());
+        }
+    }
+    calls
+        .into_values()
+        .map(|(mut call, args)| {
+            call["input"] = serde_json::from_str(&args).unwrap();
+            call
+        })
+        .collect()
+}
+
+fn answer_weather(messages: &mut Vec<Value>, protocol: &str, calls: &[Value]) {
+    if protocol == "chat" {
+        messages.push(json!({"role":"assistant","tool_calls":calls}));
+        messages.extend(
+            calls
+                .iter()
+                .map(|call| json!({"role":"tool","tool_call_id":call["id"],"content":"sunny"})),
+        );
+    } else {
+        messages.push(json!({"role":"assistant","content":calls}));
+        let results: Vec<_> = calls
+            .iter()
+            .map(|call| json!({"type":"tool_result","tool_use_id":call["id"],"content":"sunny"}))
+            .collect();
+        messages.push(json!({"role":"user","content":results}));
+    }
+}
+
+async fn weather_round_trip(protocol: &str, stream: bool, parallel: bool, foreign: bool) {
+    let app = axum::Router::new()
+        .route("/v1beta/interactions", axum::routing::post(weather_upstream))
+        .with_state(parallel);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let credential = credential("gemini-interactions", &url, "fake-interactions-key");
+    let route = if protocol == "chat" {
+        "/v1/chat/completions"
+    } else {
+        "/v1/messages"
+    };
+    let exchange = Exchange::new(credential, "gemini-3.5-flash-lite", route);
+    let mut messages = vec![json!({"role":"user","content":"How's the weather?"})];
+    if foreign {
+        let call = if protocol == "chat" {
+            json!({"id":"call_other","type":"function","function":{"name":WEATHER,"arguments":"{\"city\":\"Paris\"}"}})
+        } else {
+            json!({"id":"call_other","type":"tool_use","name":WEATHER,"input":{"city":"Paris"}})
+        };
+        answer_weather(&mut messages, protocol, &[call]);
+        messages.push(json!({"role":"user","content":"How about now?"}));
+    }
+    let tools = if protocol == "chat" {
+        json!([{"type":"function","function":{"name":WEATHER,"parameters":{"type":"object"}}}])
+    } else {
+        json!([{"name":WEATHER,"input_schema":{"type":"object"}}])
+    };
+    for turn in 1..=if parallel { 3 } else { 2 } {
+        let mut request = json!({"model":exchange.model,"stream":stream,"messages":messages,"tools":tools});
+        if protocol == "anthropic" {
+            request["max_tokens"] = 64.into();
+        }
+        let body = serde_json::to_vec(&request).unwrap();
+        let output = exchange_run(&exchange, protocol, Operation::Generate, stream, &body).await;
+        let output = values(&output.unwrap_or_else(|e| panic!("{protocol} stream={stream}, turn {turn}: {e}")));
+        let calls = if protocol == "chat" {
+            chat_calls(&output, stream)
+        } else {
+            claude_calls(&output, stream)
+        };
+        assert_eq!(calls.len(), 1 + usize::from(parallel));
+        let first = &calls[0];
+        let prior_results = (turn - 1) * (1 + usize::from(parallel)) + usize::from(foreign);
+        assert_eq!(first["id"], format!("call_{prior_results}_0"));
+        if protocol == "chat" {
+            assert_eq!(first["function"]["name"], WEATHER);
+            assert_eq!(
+                serde_json::from_str::<Value>(first["function"]["arguments"].as_str().unwrap()).unwrap(),
+                json!({"city":"Paris"})
+            );
+        } else {
+            assert_eq!(first["name"], WEATHER);
+            assert_eq!(first["input"], json!({"city":"Paris"}));
+        }
+        answer_weather(&mut messages, protocol, &calls);
+    }
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn weather_chat_whole() {
+    weather_round_trip("chat", false, false, false).await;
+}
+
+#[tokio::test]
+async fn weather_chat_streamed() {
+    weather_round_trip("chat", true, false, false).await;
+}
+
+#[tokio::test]
+async fn weather_claude_whole() {
+    weather_round_trip("anthropic", false, false, false).await;
+}
+
+#[tokio::test]
+async fn weather_claude_streamed() {
+    weather_round_trip("anthropic", true, false, false).await;
+}
+
+#[tokio::test]
+async fn weather_parallel_calls_across_turns_with_foreign_history() {
+    weather_round_trip("chat", true, true, true).await;
+    weather_round_trip("anthropic", false, true, true).await;
+}
+
+#[test]
+fn a_stored_signature_keeps_its_call() {
+    use ck_provider::codec::{
+        ClientCapability, RequestEgress, RequestFence,
+        document::Value as Node,
+        interactions::request::{Egress, InteractionsCapability},
+    };
+    use ck_translate::chat::request::Ingress;
+
+    let streams = Streams::new();
+    let mut owner = streams.request();
+    let body = br#"{"model":"m","messages":[{"role":"assistant","tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"lookup","arguments":"{}"}},
+        {"id":"c2","type":"function","function":{"name":"lookup","arguments":"{}"}}
+    ]}]}"#;
+    let id = identity(Direction::Request);
+    let mut ingress = Ingress::new(&mut owner, &streams.store, id, Operation::Generate, LIMIT).unwrap();
+    fence(&mut ingress, &mut owner, body, body.len(), &ClientCapability).unwrap();
+    let mut request = ingress.into_request().unwrap();
+    let doc = &mut request.document;
+    let messages = doc.required(doc.root(), "messages").unwrap();
+    let message = doc.children(messages).unwrap().next().unwrap();
+    let calls = doc.required(message, "tool_calls").unwrap();
+    let mut calls = doc.children(calls).unwrap();
+    let (first, second) = (calls.next().unwrap(), calls.next().unwrap());
+    for (call, signature) in [(first, A), (second, B)] {
+        let entry = doc.add(None, Node::Object).unwrap();
+        doc.set(entry, "signature", Node::Text(signature)).unwrap();
+        doc.bind_origin(entry, call, Some("signature")).unwrap();
+    }
+    let checked = RequestFence::default()
+        .end(request.view(), &InteractionsCapability)
+        .unwrap();
+    let egress = Egress {
+        model: "m",
+        upstream_stream: false,
+    };
+    let lease = egress.encode(&checked, &mut owner).unwrap();
+    let sent: Value = serde_json::from_slice(&lease_bytes(&lease)).unwrap();
+    assert_eq!(
+        steps(&sent),
+        json!([
+            {"type":"thought","signature":A},
+            {"type":"function_call","name":"lookup","arguments":{},"id":"c1"},
+            {"type":"thought","signature":B},
+            {"type":"function_call","name":"lookup","arguments":{},"id":"c2"}
+        ])
+    );
+}
