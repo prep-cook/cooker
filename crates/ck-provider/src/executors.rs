@@ -149,9 +149,24 @@ impl Executors {
         attempt: &types::Attempt<'_>,
         view: crate::codec::RequestView<'a>,
     ) -> crate::codec::Result<crate::codec::ValidatedRequest<'a>> {
+        self.refence_client(attempt, view, &[])
+    }
+
+    /// Re-fences a request with its original body available for native passthrough detection.
+    pub fn refence_client<'a>(
+        &self,
+        attempt: &types::Attempt<'_>,
+        view: crate::codec::RequestView<'a>,
+        original: &[u8],
+    ) -> crate::codec::Result<crate::codec::ValidatedRequest<'a>> {
+        if attempt.credential.provider != "claude"
+            && crate::codec::anthropic::request_schema::has_native_json_object(view.document)?
+        {
+            return Err(crate::codec::Error::UnsupportedClientFormat);
+        }
         match attempt.credential.provider.as_str() {
             "codex" => pipeline::refence(&self.codex, attempt, view),
-            "claude" => pipeline::refence(&self.claude, attempt, view),
+            "claude" => self.claude.refence(attempt, view, original),
             p if openai_compat::handles(p) => pipeline::refence(&self.openai.compat, attempt, view),
             gemini_exec::PROVIDER => pipeline::refence(&self.google.gemini, attempt, view),
             gemini_interactions_exec::PROVIDER => pipeline::refence(

@@ -79,3 +79,28 @@ async fn a_claude_code_body_reaches_the_upstream_unchanged_except_its_cch() {
     // the `model` string emptied and `max_tokens` dropped; computed outside this crate.
     assert_eq!(cch, "7db70");
 }
+
+#[tokio::test]
+async fn claude_parameters_keep_the_sign_in_format_refusal() {
+    let upstream = crate::flow::StreamUpstream::start([]).await;
+    let file = claude_file("sk-ant-oat-old-fake", "claude-ref-A", TimeDelta::hours(8));
+    let disk = Disk::new(&[("claude.json", &file)]).await;
+    let proxy = serve(crate::router(runtime_over(disk.backend.clone(), &upstream.url()))).await;
+    let response = wreq::Client::new()
+        .post(format!("{proxy}/v1/messages"))
+        .bearer_auth("client-key")
+        .json(&json!({"model":"claude-sonnet-4-5-20250929","max_tokens":64,
+            "messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_object"}}}))
+        .timeout(WAIT)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let answer: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(
+        answer["error"]["message"], "Invalid request: unsupported request semantics",
+        "{answer}"
+    );
+    assert_eq!(upstream.requests(), 0);
+}

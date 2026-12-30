@@ -2,6 +2,14 @@
 
 The examples use `http://127.0.0.1:8317` and `your-client-key`. Replace them with your installation's address and client key. The dashboard at `/management.html` provides both: on the Client keys page, choose Set up a tool beside a key to copy the settings for a tool. SQLite is the proxy's durable config authority; do not take current settings from an old import YAML. Choose a model ID from the dashboard's Models page or from `GET /v1/models`.
 
+## Request parameters on Claude models
+
+On ordinary requests to a Claude Messages source, cooker omits `seed`, penalties, `logit_bias`, a single-candidate count (`n: 1` or `candidateCount: 1`), and unused log-probability settings. Requests for multiple candidates, log probabilities, audio, predictions, or JSON without a schema return a 400 that names the unsupported parameter. OpenAI error bodies also set `param`.
+
+For Claude 4.6 and earlier, cooker keeps `temperature` or `top_p` if the client sends only one. If the client sends both, cooker keeps `temperature`. Gemini `topK` maps to `top_k`. Claude 4.7 and later omit all three sampling controls. Cooker leaves sampling controls unchanged for unrecognized model names.
+
+Cooker converts manual thinking budgets to the nearest supported effort on adaptive-only models. On budget-only models it converts adaptive thinking or effort to a budget. Claude account sign-in and cloaked requests keep their existing behavior.
+
 ## Claude Code
 
 [Claude Code's gateway guide](https://code.claude.com/docs/en/llm-gateway-connect) uses the Anthropic Messages format. Set the base URL without `/v1`; Claude Code appends `/v1/messages`. Claude Code sends the token as bearer authorization. Optionally, set `ANTHROPIC_MODEL` to an ID from the proxy.

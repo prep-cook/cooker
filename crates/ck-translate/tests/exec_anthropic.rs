@@ -314,8 +314,12 @@ async fn a_count_away_from_anthropic_is_refused_and_sends_nothing() {
 
 /// The client fence's verdict for an Anthropic request to `model`; nothing is ever sent.
 async fn verdict(model: &str, body: Value) -> codec::Result<()> {
+    native_verdict(model, body, "sk-ant-api03-test").await
+}
+
+async fn native_verdict(model: &str, body: Value, key: &str) -> codec::Result<()> {
     let upstream = StreamUpstream::start([]).await;
-    let fixture = Fixture::new(&upstream, model);
+    let fixture = Fixture::with(credential("claude", &upstream.url(), key), "http://127.0.0.1:1", model);
     let mut request = fixture.streams.request();
     let store = &fixture.streams.store;
     let operation = Operation::Generate;
@@ -345,7 +349,7 @@ async fn chat_verdict(yaml: &str, model: &str, body: Value) -> codec::Result<()>
 }
 
 #[tokio::test]
-async fn thinking_budgets_and_forced_tools_are_refused_never_adjusted() {
+async fn thinking_budget_fence_preserves_account_and_forced_tool_rules() {
     let request = |thinking: Value, max_tokens: u64, tool_choice: Value| {
         json!({
             "model": "m", "max_tokens": max_tokens, "thinking": thinking, "tool_choice": tool_choice,
@@ -362,8 +366,10 @@ async fn thinking_budgets_and_forced_tools_are_refused_never_adjusted() {
     assert!(schema(verdict(SONNET, request(manual(1023), 2048, auto.clone())).await));
     // Interleaved thinking allows a budget of at least `max_tokens`; the official API judges.
     assert!(verdict(SONNET, request(manual(2048), 2048, auto.clone())).await.is_ok());
+    let adaptive_only = request(manual(2048), 4096, auto);
+    assert!(verdict("claude-opus-4-7", adaptive_only.clone()).await.is_ok());
     assert!(unsupported(
-        verdict("claude-opus-4-7", request(manual(2048), 4096, auto)).await
+        native_verdict("claude-opus-4-7", adaptive_only, "sk-ant-oat-test").await
     ));
     let any = json!({"type": "any"});
     assert!(unsupported(verdict(SONNET, request(manual(1024), 4096, any)).await));
@@ -391,7 +397,7 @@ async fn a_request_without_max_tokens_needs_a_configured_default() {
         Ok(()) => "accepted",
         Err(codec::Error::MaxTokensRequired) => "max_tokens required",
         Err(codec::Error::Schema) => "schema",
-        Err(codec::Error::Unsupported) => "unsupported",
+        Err(codec::Error::UnsupportedParameter("n")) => "n not supported",
         Err(other) => panic!("{other:?}"),
     };
     // (config, upstream model, extra client members, refusal kind)
@@ -409,8 +415,13 @@ async fn a_request_without_max_tokens_needs_a_configured_default() {
         ("", SONNET, json!({"max_completion_tokens": 64}), "accepted"),
         // An explicit zero pre-warms Anthropic's prompt cache.
         ("", SONNET, json!({"max_tokens": 0}), "accepted"),
-        ("", SONNET, json!({"max_tokens": 64, "n": 2}), "unsupported"),
-        ("", SONNET, json!({"max_completion_tokens": 64, "n": 2}), "unsupported"),
+        ("", SONNET, json!({"max_tokens": 64, "n": 2}), "n not supported"),
+        (
+            "",
+            SONNET,
+            json!({"max_completion_tokens": 64, "n": 2}),
+            "n not supported",
+        ),
     ];
     for (yaml, model, extra, expected) in rows {
         let verdict = chat_verdict(yaml, model, chat(extra.clone())).await;
@@ -441,7 +452,7 @@ async fn the_configured_default_reaches_the_wire_as_max_tokens() {
 }
 
 #[tokio::test]
-async fn api_key_requests_keep_the_clients_values_and_betas() {
+async fn api_key_requests_drop_unsupported_sampling_and_keep_other_values() {
     let upstream = StreamUpstream::start([Reply::sse(SSE)]).await;
     let mut fixture = Fixture::new(&upstream, "claude-opus-4-7");
     let betas = "effort-2025-11-24,some-future-beta-2027-01-01";
@@ -461,10 +472,8 @@ async fn api_key_requests_keep_the_clients_values_and_betas() {
         .await;
     started.unwrap().producer.await.unwrap().unwrap();
     let (sent, captured) = sent(&upstream);
-    assert_eq!(
-        (sent["temperature"].clone(), sent["top_p"].clone()),
-        (json!(0.5), json!(0.9))
-    );
+    assert!(sent.get("temperature").is_none());
+    assert!(sent.get("top_p").is_none());
     assert_eq!(sent["thinking"], json!({"type": "adaptive"}));
     assert_eq!(sent["tool_choice"], json!({"type": "tool", "name": "read"}));
     assert_eq!(captured.header("anthropic-beta"), Some(betas));

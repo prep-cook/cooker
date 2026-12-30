@@ -220,6 +220,8 @@ pub(super) fn observe_result(reported: bool, outcome: &Selected) {
 
 #[path = "flow_tests/chat_rejection.rs"]
 mod chat_rejection;
+#[path = "flow_tests/claude_parameters.rs"]
+mod claude_parameters;
 #[path = "flow_tests/client_delivery.rs"]
 mod client_delivery;
 #[path = "flow_tests/client_leaves.rs"]

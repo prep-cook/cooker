@@ -19,6 +19,15 @@ pub struct AnthropicCapability {
     pub budget: Budget,
     /// Whether the destination counts a tool result sent without its call.
     pub count_fragments: bool,
+    /// Set only for requests that use the ordinary Claude Messages contract.
+    pub sampling: Option<Sampling>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sampling {
+    Unchanged,
+    Exclusive,
+    Unsupported,
 }
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub enum Budget {
@@ -27,7 +36,10 @@ pub enum Budget {
     Unknown,
     /// The model is known not to support thinking.
     Unsupported,
-    Supported(std::sync::Arc<crate::registry::ThinkingSupport>),
+    Supported {
+        support: std::sync::Arc<crate::registry::ThinkingSupport>,
+        convert_native_effort: bool,
+    },
     /// The executor adjusts budgets after encoding and uses model defaults for unknown levels.
     BestEffort(Option<std::sync::Arc<crate::registry::ThinkingSupport>>),
 }
@@ -38,6 +50,9 @@ impl Capability for AnthropicCapability {
     fn anthropic_budget(&self) -> Budget {
         self.budget.clone()
     }
+    fn anthropic_sampling(&self) -> Option<Sampling> {
+        self.sampling
+    }
     fn validate(&self, view: RequestView<'_>) -> Result<()> {
         super::request_schema::validate_for(view, self)?;
         if matches!(self.budget, Budget::BestEffort(_)) {
@@ -47,9 +62,8 @@ impl Capability for AnthropicCapability {
     }
 }
 impl AnthropicCapability {
-    /// Refuses a thinking budget below the minimum or sent to an adaptive-only model; nothing
-    /// is adjusted. A budget of at least `max_tokens` passes: interleaved thinking, a header
-    /// the fence does not see, allows it, so the official API judges.
+    /// A native budget must meet the minimum unless the request converts it to effort.
+    /// Interleaved thinking may allow budgets at or above `max_tokens`.
     fn budget(&self, view: RequestView<'_>) -> Result<()> {
         let (doc, root) = (view.document, view.document.root());
         let x = doc.required(root, "x_ck")?;
@@ -66,8 +80,14 @@ impl AnthropicCapability {
         };
         let budget = doc.unsigned(budget)?;
         let min = match &self.budget {
-            Budget::Supported(t) if t.min > 0 || t.max > 0 => t.min.max(1024) as u64,
-            Budget::Supported(t) if t.dynamic_allowed || !t.levels.is_empty() => return Err(Error::Unsupported),
+            Budget::Supported { support, .. } if support.min > 0 || support.max > 0 => support.min.max(1024) as u64,
+            Budget::Supported { support, .. } if support.dynamic_allowed || !support.levels.is_empty() => {
+                return if self.sampling.is_some() {
+                    Ok(())
+                } else {
+                    Err(Error::Unsupported)
+                };
+            }
             _ => 1024,
         };
         if budget < min {
@@ -114,7 +134,14 @@ impl codec::RequestEgress for Egress {
         }
         let tools = super::request_tools::client_tools(view.document)?;
         encode::scratch(owner, |e| {
-            super::request_encode::write(view, self, &request.anthropic_budget, &tools, e)
+            super::request_encode::write(
+                view,
+                self,
+                &request.anthropic_budget,
+                request.anthropic_sampling,
+                &tools,
+                e,
+            )
         })
     }
 }

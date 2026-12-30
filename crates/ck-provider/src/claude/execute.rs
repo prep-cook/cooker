@@ -21,7 +21,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use crate::codec::anthropic::request::{AnthropicCapability, Budget, Egress};
+use crate::codec::anthropic::request::{AnthropicCapability, Budget, Egress, Sampling};
 use crate::codec::anthropic::response::Ingress;
 use crate::codec::document::Document;
 use crate::codec::{self, BodyMode, Operation, RequestEgress, ResponseIngress, ValidatedRequest};
@@ -45,6 +45,7 @@ use facts::{Facts, encode};
 
 mod count;
 mod generate;
+mod parameters;
 use generate::{replaying_of, response_ingress, upload};
 
 /// The capability key of the Anthropic Messages API.
@@ -158,11 +159,15 @@ pub(crate) fn capability(attempt: &Attempt<'_>) -> AnthropicCapability {
     AnthropicCapability {
         default_max_tokens,
         budget: match budget {
-            Some(Some(support)) => Budget::Supported(Arc::new(support)),
+            Some(Some(support)) => Budget::Supported {
+                support: Arc::new(support),
+                convert_native_effort: false,
+            },
             Some(None) => Budget::Unsupported,
             None => Budget::Unknown,
         },
         count_fragments: false,
+        sampling: None,
     }
 }
 
@@ -174,7 +179,7 @@ fn snap_effort(policy: &Budget, mut body: Vec<u8>) -> Vec<u8> {
     if effort.kind != crate::json::Kind::String {
         return body;
     }
-    let Budget::Supported(support) = policy else {
+    let Budget::Supported { support, .. } = policy else {
         return body;
     };
     let effort = effort.str().into_owned();
@@ -369,16 +374,18 @@ fn shaped<'r>(
 ) -> Option<&'r [u8]> {
     let (headers, original) = (request.client.headers, request.client.original);
     let anthropic = client == Format::Claude;
-    // Confirmation needs the `x-app` header, so a request without a Claude Code header
-    // signal skips the body scan.
-    let confirmed = anthropic
-        && detect::claude_code_signals(headers)
-        && detect::detect(headers, &super::utf8(original), count_tokens, &ctx.settings).confirmed;
+    let confirmed = anthropic && confirmed_client(headers, original, count_tokens, ctx);
     if !confirmed && !ctx.may_cloak() && !replay {
         return None;
     }
     ctx.contract = false;
     anthropic.then_some(original)
+}
+
+fn confirmed_client(headers: &http::HeaderMap, original: &[u8], count: bool, ctx: &Ctx<'_>) -> bool {
+    // Without a client header signal there is no need to scan the body.
+    detect::claude_code_signals(headers)
+        && detect::detect(headers, &super::utf8(original), count, &ctx.settings).confirmed
 }
 
 fn gate<'a>(ctx: &'a Ctx<'_>) -> replay::Gate<'a> {

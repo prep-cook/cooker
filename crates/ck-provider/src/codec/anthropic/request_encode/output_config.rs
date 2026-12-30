@@ -16,7 +16,7 @@ pub(super) fn output_config(doc: &Document, x: usize, thinking: &Thinking, e: &m
     };
     let effort = matches!(
         thinking,
-        Thinking::Native { effort: Some(_), .. } | Thinking::Adaptive(Some(_))
+        Thinking::Native { effort: Some(_), .. } | Thinking::Adaptive(Some(_), _)
     );
     if native.is_none() && !effort && format.is_none() {
         return Ok(());
@@ -44,7 +44,7 @@ pub(super) fn output_config(doc: &Document, x: usize, thinking: &Thinking, e: &m
             Thinking::Native {
                 effort: Some(value), ..
             } => doc.write(*value, e)?,
-            Thinking::Adaptive(Some(level)) => e.string(level)?,
+            Thinking::Adaptive(Some(level), _) => e.string(level)?,
             _ => unreachable!(),
         }
     }

@@ -61,21 +61,30 @@ pub fn client(doc: &Document) -> Result<()> {
 /// Checks `min <= value <= max` exactly over the mapped number, in fixed memory whatever the
 /// length of its spelling.
 fn within(doc: &Document, node: usize, min: i64, max: i64) -> Result<()> {
-    // Client JSON numbers are always `Number`; `Unsigned` is set only by codecs.
-    let Value::Number(text) = doc.node(node)?.value else {
-        return Err(Error::Schema);
-    };
-    let mut cursor = doc.source(text)?.cursor(text.span)?;
-    let value = Decimal::read(|| cursor.next_byte())?;
-    if value.compare(min).is_ge() && value.compare(max).is_le() {
+    if number_in_range(doc, node, (min, max), 0)? {
         Ok(())
     } else {
         Err(Error::Schema)
     }
 }
 
-/// What one pass over a JSON number keeps to compare it exactly with an integer of at most
-/// three digits: its sign, the decimal exponent of its first significant digit, that digit and
+/// Compares a mapped number with inclusive bounds scaled by `10^(-decimal_places)`.
+pub(in crate::codec) fn number_in_range(
+    doc: &Document,
+    node: usize,
+    (min, max): (i64, i64),
+    decimal_places: i64,
+) -> Result<bool> {
+    let Value::Number(text) = doc.node(node)?.value else {
+        return Err(Error::Schema);
+    };
+    let mut cursor = doc.source(text)?.cursor(text.span)?;
+    let value = Decimal::read(|| cursor.next_byte())?;
+    Ok(value.compare(min, decimal_places).is_ge() && value.compare(max, decimal_places).is_le())
+}
+
+/// What one pass over a JSON number keeps to compare it exactly with a bound of at most
+/// three significant digits: its sign, the decimal exponent of its first significant digit, that digit and
 /// the next two, and whether any later significant digit is nonzero.
 #[derive(Default)]
 struct Decimal {
@@ -122,7 +131,7 @@ impl Decimal {
         Ok(value)
     }
 
-    fn compare(&self, bound: i64) -> std::cmp::Ordering {
+    fn compare(&self, bound: i64, decimal_places: i64) -> std::cmp::Ordering {
         use std::cmp::Ordering::{Equal, Greater, Less};
         if self.significant == 0 {
             return 0.cmp(&bound);
@@ -138,7 +147,7 @@ impl Decimal {
         } else {
             let lead = magnitude.ilog10() as usize;
             let bound_digits = [100, 10, 1].map(|unit| (magnitude * 10u64.pow(2 - lead as u32) / unit % 10) as u8);
-            (self.lead.cmp(&(lead as i64)))
+            (self.lead.cmp(&(lead as i64 - decimal_places)))
                 .then_with(|| self.digits.cmp(&bound_digits))
                 .then(if self.rest { Greater } else { Equal })
         };

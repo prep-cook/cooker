@@ -58,6 +58,7 @@ const ANTHROPIC: AnthropicCapability = AnthropicCapability {
     default_max_tokens: None,
     budget: Budget::Unknown,
     count_fragments: true,
+    sampling: None,
 };
 
 /// The client's protocol, which the Antigravity steps read and write.
