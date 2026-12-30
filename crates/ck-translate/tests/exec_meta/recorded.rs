@@ -2,6 +2,18 @@ use super::*;
 
 const RECORDED: &str = include_str!("recorded.sse");
 
+/// The same answer to an unstored request: the reasoning comes encrypted, differently in the
+/// closing event of the item and in the final response.
+fn encrypted_twice() -> String {
+    let mut parts = RECORDED.split(r#""status":"completed","summary":[]"#);
+    let mut answer = parts.next().unwrap().to_owned();
+    for (index, part) in parts.enumerate() {
+        answer += &format!(r#""encrypted_content":"seal-{index}","status":"completed","summary":[]{part}"#);
+    }
+    assert!(answer.contains("seal-1"));
+    answer
+}
+
 #[tokio::test]
 async fn recorded_meta_stream_reaches_every_client() {
     for (protocol, body) in [
@@ -10,9 +22,18 @@ async fn recorded_meta_stream_reaches_every_client() {
         ("anthropic", ANTHROPIC),
         ("gemini", GEMINI),
     ] {
-        let upstream = StreamUpstream::start([Reply::sse(RECORDED), Reply::sse(RECORDED)]).await;
+        let upstream = StreamUpstream::start([
+            Reply::sse(RECORDED),
+            Reply::sse(encrypted_twice()),
+            Reply::sse(encrypted_twice()),
+        ])
+        .await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
-        for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+        for (mode, encrypted) in [
+            (BodyMode::Streaming, false),
+            (BodyMode::Streaming, true),
+            (BodyMode::Buffered, true),
+        ] {
             let streaming = mode == BodyMode::Streaming;
             let mut body: Value = serde_json::from_slice(body).unwrap();
             if protocol != "gemini" {
@@ -34,6 +55,13 @@ async fn recorded_meta_stream_reaches_every_client() {
             );
             let out = egress(&streams, protocol, &mut stream, id, mode).await;
             assert_reply(protocol, streaming, &out);
+            // A stream shows the item twice, at its end and in the final response.
+            let shown = match (protocol, encrypted) {
+                ("responses", true) => 1 + usize::from(streaming),
+                _ => 0,
+            };
+            assert_eq!(out.matches("seal-0").count(), shown, "{protocol}: {out}");
+            assert!(!out.contains("seal-1"), "{protocol}: {out}");
         }
     }
 }
@@ -46,11 +74,19 @@ fn data(raw: &str) -> impl Iterator<Item = Value> {
 }
 
 fn assert_reply(protocol: &str, streaming: bool, out: &str) {
-    let docs: Vec<Value> = if streaming {
+    let mut docs: Vec<Value> = if streaming {
         data(out).collect()
     } else {
         vec![serde_json::from_str(out).unwrap()]
     };
+    // Encrypted reasoning may leave an empty block ahead of the text.
+    let blocks = match protocol {
+        "anthropic" => "/content",
+        _ => "/candidates/0/content/parts",
+    };
+    if let (false, Some(blocks)) = (streaming, docs[0].pointer_mut(blocks)) {
+        blocks.as_array_mut().unwrap().retain(|block| block["text"].is_string());
+    }
     let (text, stop, terminal) = match (protocol, streaming) {
         ("responses", true) => ("/delta", "/type", "response.completed"),
         ("responses", false) => ("/output/1/content/0/text", "/status", "completed"),
