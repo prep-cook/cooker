@@ -24,6 +24,7 @@ use crate::credential::{Credential, Source};
 use crate::gostr::GoStr;
 
 mod decode;
+pub(crate) use decode::normalize_base_url;
 use decode::*;
 mod synthesize;
 use synthesize::*;

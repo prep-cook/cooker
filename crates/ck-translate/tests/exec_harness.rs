@@ -64,3 +64,74 @@ async fn streams_read_published_records_under_the_manual_clock() {
     drop(writer);
     drop(streams);
 }
+
+#[tokio::test]
+async fn configured_base_urls_send_one_request_to_the_provider_path() {
+    use ck_config::Config;
+    use ck_provider::{Executors, codec::ClientCapability, credentials::from_config};
+    use support::Exchange;
+    use support::upstream::{Reply, StreamUpstream};
+
+    const BODY: &[u8] =
+        br#"{"model":"client-model","stream":true,"max_tokens":32,"messages":[{"role":"user","content":"hi"}]}"#;
+    let executors = Executors {
+        claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+        codex: Default::default(),
+        devices: Default::default(),
+        openai: Default::default(),
+        google: Default::default(),
+    };
+    let streams = Streams::new();
+    let cases = [
+        ("claude", "/v1/messages/", "/v1/messages?beta=true"),
+        ("codex", "/v1/responses", "/v1/responses"),
+        ("xai", "/v1/responses", "/v1/responses"),
+        ("meta", "/v1/responses", "/v1/responses"),
+        ("openai-compatibility", "/v2/chat/completions", "/v2/chat/completions"),
+        (
+            "gemini",
+            "/v1beta/models/fixture-model:streamGenerateContent",
+            "/v1beta/models/fixture-model:streamGenerateContent?alt=sse",
+        ),
+        ("interactions", "/v1beta/interactions", "/v1beta/interactions"),
+        (
+            "vertex",
+            "/v1",
+            "/v1/publishers/google/models/fixture-model:streamGenerateContent?alt=sse",
+        ),
+    ];
+    for (family, pasted, expected) in cases {
+        let mock = StreamUpstream::start([Reply::status(400, "application/json", "{}")]).await;
+        let base = format!("{}/relay{pasted}", mock.url());
+        let cfg = Config::parse(&format!(
+            "api-keys: {{{family}: [{{base-url: '{base}', keys: [{{api-key: test-key}}]}}]}}"
+        ))
+        .unwrap();
+        let credential = from_config(&cfg).pop().unwrap();
+        let mut exchange = Exchange::new(credential, "fixture-model", "/v1/chat/completions");
+        exchange.cfg = cfg;
+        let attempt = exchange.attempt();
+        let mut writer = streams.request();
+        let response = streams.response(&writer);
+        let readers = streams.readers(response.id());
+        let mut ingress = ck_translate::chat::request::Ingress::new(
+            &mut writer,
+            &streams.store,
+            identity(Direction::Request),
+            Operation::Generate,
+            1 << 20,
+        )
+        .unwrap();
+        let client = fence(&mut ingress, &mut writer, BODY, 7, &ClientCapability).unwrap();
+        let validated = executors
+            .refence(&attempt, client.view())
+            .unwrap_or_else(|error| panic!("{family}: {error:?}"));
+        let mut request = exchange.request_with(validated, BODY);
+        let result = executors
+            .start(&attempt, &mut request, &mut writer, response, readers)
+            .await;
+        let recorded = mock.captured();
+        assert_eq!(recorded.len(), 1, "{family}: {:?}", result.err());
+        assert_eq!(recorded[0].path, format!("/relay{expected}"), "{family}");
+    }
+}

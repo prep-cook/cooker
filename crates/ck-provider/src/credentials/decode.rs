@@ -18,6 +18,37 @@ pub(super) fn groups<'a>(cfg: &'a Config, family: &str) -> &'a [Value] {
     cfg.api_key_groups(family)
 }
 
+/// The base address of `family` as cooker needs it: a pasted endpoint loses the path that
+/// cooker adds to each request itself. Any other path belongs to a proxy and stays.
+pub(crate) fn normalize_base_url(family: &str, base: &str) -> String {
+    let base = base.trim();
+    let path = base.trim_end_matches('/');
+    let endings: &[&str] = match family {
+        "claude" => &["/v1/messages", "/v1"],
+        "codex" | "xai" | "meta" | "openai-compatibility" => &[
+            "/chat/completions",
+            "/responses",
+            "/images/generations",
+            "/embeddings",
+            "/models",
+        ],
+        "gemini" | "interactions" => &["/v1beta/interactions", "/v1beta/models", "/v1beta"],
+        _ => &[],
+    };
+    let gemini_model = || {
+        let (prefix, _) = path.rsplit_once("/v1beta/models/")?;
+        endings.contains(&"/v1beta").then_some(prefix)
+    };
+    endings
+        .iter()
+        .find_map(|ending| path.strip_suffix(ending))
+        .or_else(gemini_model)
+        // A host of that name is no path.
+        .filter(|prefix| !prefix.ends_with(":/"))
+        .map_or(base, |prefix| prefix.trim_end_matches('/'))
+        .to_owned()
+}
+
 /// `expandV8Groups`: a key inherits the group's base-url and shared fields; a key's
 /// own non-null value wins.
 fn expand(cfg: &Config, family: &str) -> Vec<((usize, usize), serde_yaml_ng::Mapping)> {
@@ -53,13 +84,13 @@ fn expand(cfg: &Config, family: &str) -> Vec<((usize, usize), serde_yaml_ng::Map
     out
 }
 
-pub(super) fn decode(item: &serde_yaml_ng::Mapping) -> Key {
+pub(super) fn decode(family: &str, item: &serde_yaml_ng::Mapping) -> Key {
     let get = |k: &str| item.get(k);
     Key {
         index: 0,
         origin: (0, 0),
         api_key: text(get("api-key")),
-        base_url: text(get("base-url")),
+        base_url: normalize_base_url(family, &text(get("base-url"))),
         priority: int(get("priority")).unwrap_or(0),
         weight: int(get("weight")),
         prefix: text(get("prefix")),
@@ -94,7 +125,7 @@ pub(super) fn sanitized(cfg: &Config, family: &str) -> Vec<Key> {
         .iter()
         .map(|(origin, item)| Key {
             origin: *origin,
-            ..decode(item)
+            ..decode(family, item)
         })
         .collect();
     let mut seen = HashSet::new();
@@ -175,4 +206,67 @@ pub(super) fn sanitized(cfg: &Config, family: &str) -> Vec<Key> {
         k.index = i;
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_named_like_an_endpoint_stays() {
+        assert_eq!(normalize_base_url("codex", "http://models"), "http://models");
+    }
+
+    #[test]
+    fn configured_base_urls_lose_only_the_path_cooker_adds() {
+        const OPENAI: &[(&str, &str)] = &[
+            ("/relay/v1/chat/completions", "/relay/v1"),
+            ("/relay/v2/responses/", "/relay/v2"),
+            ("/v1/images/generations", "/v1"),
+            ("/v1/embeddings", "/v1"),
+            ("/v1/models", "/v1"),
+            ("/v1/", "/v1/"),
+            ("/relay/v1/messages", "/relay/v1/messages"),
+            ("/v1/responses/archive", "/v1/responses/archive"),
+            ("/v1?key=a/b", "/v1?key=a/b"),
+        ];
+        const GEMINI: &[(&str, &str)] = &[
+            ("/relay/v1beta", "/relay"),
+            ("/v1beta/models", ""),
+            ("/v1beta/interactions", ""),
+            ("/relay/v1beta/models/gemini:generateContent", "/relay"),
+            ("/relay/v1beta/models-proxy", "/relay/v1beta/models-proxy"),
+        ];
+        const CLAUDE: &[(&str, &str)] = &[
+            ("/v1/messages", ""),
+            ("/anthropic/v1/messages/", "/anthropic"),
+            ("/anthropic/v1", "/anthropic"),
+            ("/anthropic", "/anthropic"),
+            ("/v2/messages", "/v2/messages"),
+        ];
+        for (family, paths) in [
+            ("claude", CLAUDE),
+            ("codex", OPENAI),
+            ("xai", OPENAI),
+            ("meta", OPENAI),
+            ("openai-compatibility", OPENAI),
+            ("gemini", GEMINI),
+            ("interactions", GEMINI),
+            ("vertex", &[("/v1/endpoints/openapi", "/v1/endpoints/openapi")]),
+        ] {
+            for (path, clean) in paths {
+                let origin = "https://user:pass@fixture.invalid:443";
+                let cfg = Config::parse(&format!(
+                    "api-keys: {{{family}: [{{base-url: '{origin}{path}', keys: [{{api-key: test-key}}]}}]}}"
+                ))
+                .unwrap();
+                let credential = from_config(&cfg).pop().unwrap();
+                assert_eq!(
+                    credential.attributes["base_url"],
+                    format!("{origin}{clean}"),
+                    "{family} {path}"
+                );
+            }
+        }
+    }
 }

@@ -19,7 +19,7 @@ pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids, out: &mut Vec<(Credenti
     let mut index = 0;
     for (group_index, group) in groups(cfg, FAMILY).iter().enumerate() {
         let Some(g) = group.as_mapping() else { continue };
-        let base = text(g.get("base-url")).trim().to_owned();
+        let base = normalize_base_url(FAMILY, &text(g.get("base-url")));
         if base.is_empty() {
             continue; // SanitizeOpenAICompatibility
         }

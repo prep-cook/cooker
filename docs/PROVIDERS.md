@@ -32,6 +32,8 @@ api-keys:
 
 `base-url`, `models` and the other settings that the keys share belong in the entry, beside `keys`.
 
+For `base-url`, use the address before `/v1/messages` for `claude` and before `/v1beta` for `gemini` and `interactions`; keep the version path for `codex`, `xai`, `meta` and `openai-compatibility`; see [Vertex routing](#vertex-partner-models) for `vertex`.
+
 `disabled: true` on an entry of any provider switches it off: its keys serve no new request, and a model that only they served leaves the model list. Requests already running finish.
 
 The Interactions client route (`/v1beta/interactions`) returns 501.
