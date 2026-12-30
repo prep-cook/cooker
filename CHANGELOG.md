@@ -6,6 +6,14 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.6] - 2026-12-30
+
+### Changed
+
+- The dashboard is gnocchi 0.1.0-alpha.15. When a passkey is not made, it says the reason that the browser or the password manager gave. Testing an account suggests models that arrive after a name is typed.
+- Use OpenAI's published rates for GPT Image 2.5 and 2.6 Flare and Sunburst when the price lists have no rates for them. (#141)
+- Remove GPT Image 1.5 from the built-in Codex models and direct image routes. (#141)
+
 ## [0.1.0-alpha.5] - 2026-12-30
 
 ### Fixed
@@ -74,7 +82,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...HEAD
+[0.1.0-alpha.6]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...v0.1.0-alpha.6
 [0.1.0-alpha.4]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
