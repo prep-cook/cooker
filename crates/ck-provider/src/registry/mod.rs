@@ -204,7 +204,7 @@ pub fn lookup_model(id: &str, provider: Option<&str>) -> Option<ModelInfo> {
         return None;
     }
     registered_model(id, provider)
-        .map(with_catalog_facts)
+        .map(|registered| catalog_facts(&registered).unwrap_or(registered))
         .or_else(|| pinned().lookup(id).cloned())
 }
 
@@ -221,20 +221,24 @@ pub fn registered_model(id: &str, provider: Option<&str>) -> Option<ModelInfo> {
     overlay.lookup(id, provider)
 }
 
-/// A configured `models` entry carries no limits, and its thinking is unchecked unless it
-/// declares its own; the catalog's definition of the same model supplies both.
-fn with_catalog_facts(registered: ModelInfo) -> ModelInfo {
+/// Catalog facts for a configured entry that does not declare its own thinking.
+pub fn catalog_facts(registered: &ModelInfo) -> Option<ModelInfo> {
     let is = |key: &str| registered.raw.get(key) == Some(&Value::Bool(true));
-    if !is("user_defined") || is("explicit_thinking") {
-        return registered;
+    let compat = matches!(registered.kind.as_str(), "openai-compatibility" | "openai-image");
+    if is("explicit_thinking") || !(is("user_defined") || compat) {
+        return None;
     }
-    let Some(mut info) = pinned().lookup(&registered.id).cloned() else {
-        return registered;
-    };
-    // The account decides this one: a Codex API key does not take configuration updates.
-    let updates = is("support_configuration_update");
-    info.raw.insert("support_configuration_update".into(), updates.into());
-    info
+    let upstream = registered.raw.get("metadata_model_id").and_then(Value::as_str)?;
+    let mut info = pinned().lookup(dynamic::canonical_model(upstream))?.clone();
+    // The credential decides whether it accepts configuration updates.
+    info.raw.insert(
+        "support_configuration_update".into(),
+        is("support_configuration_update").into(),
+    );
+    if is("is_compat") {
+        info.raw.insert("is_compat".into(), true.into());
+    }
+    Some(info)
 }
 
 /// Go `GetGlobalRegistry().GetAvailableModelsByProvider(provider)`; empty without an
@@ -255,6 +259,32 @@ mod tests {
 
     fn catalog(json: &str) -> Catalog {
         Catalog::parse(json).unwrap()
+    }
+
+    #[test]
+    fn configured_alias_catalog_facts_follow_upstream() {
+        let config = ck_config::Config::parse(
+            "api-keys:\n  codex:\n    - {name: test, base-url: 'http://127.0.0.1', keys: [{api-key: fixture}], models: \
+            [{name: gpt-6-luna, alias: gemini-3.5-flash-lite}, {name: unlisted-model, alias: gpt-6-luna}]}\n",
+        )
+        .unwrap();
+        let credentials: Vec<_> = crate::credentials::from_config(&config)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
+        let registry = dynamic::Registry::build(&config, &credentials);
+        let credential = &credentials[0];
+        let alias = "gemini-3.5-flash-lite";
+        let wire = "gpt-6-luna";
+        let spec = registry.execution_model(credential, alias, wire).unwrap();
+        assert_eq!(spec.id, alias);
+        let info = catalog_facts(&spec.to_info()).unwrap();
+        assert_eq!(info.id, wire);
+        assert_eq!(info.thinking, pinned().lookup(wire).unwrap().thinking);
+        assert_eq!(info.raw["support_configuration_update"], false);
+
+        let unknown = registry.info(wire, Some("codex")).unwrap().to_info();
+        assert!(catalog_facts(&unknown).is_none());
     }
 
     /// Go TestLookupStaticModelInfoClaudeVariantsUseCatalogEntry (claude_family_lookup_test.go).

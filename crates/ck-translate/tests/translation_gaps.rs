@@ -582,3 +582,6 @@ fn a_tool_call_brings_no_empty_message_item() {
     }
     assert!(empty.is_empty(), "{}", empty.join("\n"));
 }
+
+#[path = "semantic/whole_chat.rs"]
+mod whole_chat;

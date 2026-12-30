@@ -60,17 +60,12 @@ impl Run<'_> {
         self.selected = None;
     }
 
-    /// A direct request needs the account's own endpoints or an explicit thinking policy.
-    pub(super) fn target_capability(&self, candidate: &ProviderCandidate, alias: &str) -> Option<ResolvedModel> {
+    /// Bind the account's thinking policy instead of using the wire model's global defaults.
+    pub(super) fn target_capability(&self, candidate: &ProviderCandidate, wire: &str) -> Option<ResolvedModel> {
         let credential = &candidate.credential;
         let spec = self
             .registry
-            .execution_model(credential, &candidate.route_model, alias)
-            .filter(|spec| {
-                self.router_tokens.is_some()
-                    || spec.explicit_thinking
-                    || credential.provider == ck_provider::copilot::PROVIDER
-            })?;
+            .execution_model(credential, &candidate.route_model, wire)?;
         let source = if registry::is_api_key(credential) || ck_provider::openai_compat::handles(&credential.provider) {
             ResolvedSource::ApiKey
         } else if credential.provider == "codex" {
@@ -78,8 +73,19 @@ impl Run<'_> {
         } else {
             ResolvedSource::Registered
         };
-        let mut info = spec.to_info();
-        info.id = canonical_model(alias).to_owned();
+        let bound = self.router_tokens.is_some()
+            || spec.explicit_thinking
+            || credential.provider == ck_provider::copilot::PROVIDER;
+        let configured = source == ResolvedSource::ApiKey && !spec.metadata_model_id.is_empty();
+        if !bound && !configured {
+            return None;
+        }
+        let registered = spec.to_info();
+        let catalog = configured
+            .then(|| ck_provider::registry::catalog_facts(&registered))
+            .flatten();
+        let mut info = catalog.or_else(|| (bound || configured && spec.user_defined).then_some(registered))?;
+        info.id = canonical_model(wire).to_owned();
         info.raw.insert("id".into(), info.id.clone().into());
         Some(ResolvedModel { info, source })
     }

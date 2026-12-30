@@ -126,6 +126,7 @@ impl Spec {
         put("is_compat", self.is_compat.into());
         // Config `models[]` entries: thinking passes through unvalidated (thinking.IsUserDefinedModel).
         put("user_defined", self.user_defined.into());
+        put("metadata_model_id", self.metadata_model_id.clone().into());
         // Such an entry that declares levels still has a suffix level snapped to them.
         put("explicit_thinking", self.explicit_thinking.into());
         if let Some(t) = &self.thinking {

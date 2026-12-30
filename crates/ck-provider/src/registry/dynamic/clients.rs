@@ -174,8 +174,15 @@ impl Registry {
             );
             return client.execution.get(&key).cloned();
         }
-        self.client_model(&credential.id, canonical_model(wire))
-            .or_else(|| self.client_model(&credential.id, canonical_model(requested)))
+        let wire = canonical_model(wire);
+        let requested = self.client_model(&credential.id, canonical_model(requested));
+        if requested
+            .as_ref()
+            .is_some_and(|spec| spec.user_defined && canonical_model(&spec.metadata_model_id) == wire)
+        {
+            return requested;
+        }
+        self.client_model(&credential.id, wire).or(requested)
     }
 
     /// A judge may only send the wire of the public registration selected for this credential.
