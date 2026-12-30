@@ -36,6 +36,7 @@ pub struct Egress {
     /// Streamed choice indexes whose first delta, the only one with a `role`, was delivered.
     roles: Table<u64>,
     include_usage: bool,
+    translated: bool,
     /// The force-mapped alias the client sees in place of the upstream model ([`Self::show_model`]).
     alias: Option<String>,
     diagnostic: fn(Diagnostic),
@@ -71,6 +72,7 @@ impl Egress {
             open_tools: Table::new(owner)?,
             roles: Table::new(owner)?,
             include_usage,
+            translated: false,
             alias: None,
             diagnostic,
         })
@@ -93,6 +95,9 @@ impl Egress {
         let x = doc.required(root, "x_ck")?;
         if self.reduction.document.is_none() && !matches!(kind, Kind::ResponseStart | Kind::Error | Kind::Cancelled) {
             return Err(Error::Schema);
+        }
+        if self.mode == BodyMode::Buffered && kind == Kind::ResponseStart {
+            self.translated = doc.member(x, "source")?.is_some() && chat_source(&doc, x)?.is_none();
         }
         if matches!(kind, Kind::ToolStart | Kind::ToolEnd) {
             track_tool(&mut self.open_tools, kind, &doc, x)?;
@@ -321,6 +326,9 @@ impl Egress {
                 if aggregate.member(message, "role")?.is_none() {
                     aggregate.set(message, "role", Value::Text("assistant"))?;
                 }
+                if self.translated {
+                    complete_translated_message(aggregate, message)?;
+                }
                 if let Some(calls) = aggregate.member(message, "tool_calls")? {
                     let mut call = aggregate.node(calls)?.first;
                     while let Some(t) = call {
@@ -434,6 +442,26 @@ fn raw_string(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()
     }
     Ok(())
 }
+/// A translated message has null content if no text arrived.
+fn complete_translated_message(doc: &mut Document, message: usize) -> Result<()> {
+    for field in ["content", "reasoning_content"] {
+        let empty = match doc.member(message, field)? {
+            None => true,
+            Some(node) => match doc.node(node)?.value {
+                Value::Null => true,
+                Value::String(_) | Value::Text(_) | Value::Fragments => doc.string_is(node, "")?,
+                _ => false,
+            },
+        };
+        if empty && field == "content" {
+            doc.set(message, field, Value::Null)?;
+        } else if empty {
+            doc.remove(message, field)?;
+        }
+    }
+    Ok(())
+}
+
 /// The source of a record that came from a Chat upstream. Native events and SSE fields of
 /// another protocol have no place in a Chat stream.
 fn chat_source(doc: &Document, x: usize) -> Result<Option<usize>> {

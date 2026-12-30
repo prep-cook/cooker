@@ -131,3 +131,95 @@ async fn a_rejection_after_content_is_not_replayed() {
     assert_eq!((a.requests(), b.requests()), (1, 0), "{response}");
     assert_seven_tokens_are_saved(&counts, writer).await;
 }
+
+#[tokio::test]
+async fn configured_alias_effort_reaches_codex() {
+    use serde_json::{Value, json};
+
+    let cases = [
+        ("luna", "gpt-6-luna", "", "minimal", "low"),
+        ("gemini-3.5-flash-lite", "gpt-6-luna", "", "minimal", "low"),
+        (
+            "declared(high)",
+            "gpt-6-luna",
+            ", thinking: {levels: [minimal]}",
+            "minimal",
+            "minimal",
+        ),
+        ("unknown", "unlisted-model", "", "minimal", "minimal"),
+    ];
+    let upstream = StreamUpstream::start(cases.iter().flat_map(|_| [Reply::sse(WHOLE), Reply::sse(WHOLE)])).await;
+    let models: Vec<_> = cases
+        .iter()
+        .map(|(alias, name, thinking, _, _)| {
+            let alias = ck_provider::registry::dynamic::canonical_model(alias);
+            format!("{{name: {name}, alias: {alias}{thinking}}}")
+        })
+        .collect();
+    let config = format!(
+        "access: {{api-keys: [demo-key]}}\napi-keys:\n  codex:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{}]}}\n",
+        upstream.url(),
+        models.join(", "),
+    );
+    let rt = crate::testing::runtime(&config).await;
+    let mut expected = Vec::new();
+    for (alias, name, _, effort, snapped) in cases {
+        for (path, body) in [
+            (
+                "/v1/chat/completions",
+                json!({"model":alias,"messages":[{"role":"user","content":"hi"}],"reasoning_effort":effort}),
+            ),
+            (
+                "/v1/responses",
+                json!({"model":alias,"input":"hi","reasoning":{"effort":effort}}),
+            ),
+        ] {
+            let response = ask(&rt, (path, &body.to_string())).await;
+            assert!(response.starts_with("HTTP/1.1 200 "), "{alias} {path}: {response}");
+            expected.push((json!(name), json!(snapped)));
+        }
+    }
+    let actual: Vec<_> = upstream
+        .captured()
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            (body["model"].clone(), body["reasoning"]["effort"].clone())
+        })
+        .collect();
+    assert_eq!(actual, expected, "Chat then Responses for each configured alias");
+}
+
+#[tokio::test]
+async fn configured_alias_effort_reaches_responses_compat() {
+    use serde_json::{Value, json};
+
+    let reply = || {
+        Reply::status(
+            400,
+            "application/json",
+            r#"{"error":{"message":"test refusal","type":"invalid_request_error"}}"#,
+        )
+    };
+    let upstream = StreamUpstream::start([reply(), reply()]).await;
+    let config = format!(
+        "access: {{api-keys: [demo-key]}}\napi-keys:\n  openai-compatibility:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: gpt-6-luna, alias: luna}}, {{name: unlisted-model, alias: unknown}}]}}\n",
+        upstream.url(),
+    );
+    let rt = crate::testing::runtime(&config).await;
+    for model in ["luna", "unknown"] {
+        let body = json!({"model":model,"input":"hi","stream":true,"reasoning":{"effort":"minimal"}});
+        let response = ask(&rt, ("/v1/responses", &body.to_string())).await;
+        assert!(response.starts_with("HTTP/1.1 400 "), "{model}: {response}");
+    }
+    let captured = upstream.captured();
+    assert_eq!(captured.len(), 2);
+    for (request, (model, effort)) in captured
+        .iter()
+        .zip([("gpt-6-luna", "low"), ("unlisted-model", "minimal")])
+    {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body["reasoning"]["effort"], effort, "{body}");
+    }
+}
