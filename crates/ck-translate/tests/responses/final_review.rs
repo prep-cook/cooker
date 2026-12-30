@@ -395,12 +395,16 @@ pub(super) fn try_streamed(records: &[Value], downstream: BodyMode) -> codec::Re
 
 /// Raw Responses SSE `input` replayed to a client in `downstream` mode, or the ingress error.
 pub(super) fn try_raw(input: &[u8], downstream: BodyMode) -> codec::Result<(Vec<u8>, Vec<Value>)> {
+    try_ingress(input, BodyMode::Streaming, downstream)
+}
+
+fn try_ingress(input: &[u8], upstream: BodyMode, downstream: BodyMode) -> codec::Result<(Vec<u8>, Vec<Value>)> {
     let mut m = Mapped::new();
     let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,
-        BodyMode::Streaming,
+        upstream,
         1024 * 1024,
     )?;
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
@@ -418,6 +422,32 @@ pub(super) fn try_raw(input: &[u8], downstream: BodyMode) -> codec::Result<(Vec<
     ingested?;
     egress.finish()?;
     Ok((out, events(&m)))
+}
+
+#[test]
+fn responses_timestamps_are_whole_seconds() {
+    for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+        let read = |value: &str| {
+            let body =
+                format!(r#"{{"id":"r","status":"completed","output":[],"created_at":{value},"completed_at":{value}}}"#);
+            let input = match mode {
+                BodyMode::Streaming => format!("data: {{\"type\":\"response.completed\",\"response\":{body}}}\n\n"),
+                BodyMode::Buffered => body,
+            };
+            let (out, events) = try_ingress(input.as_bytes(), mode, BodyMode::Buffered).unwrap();
+            (serde_json::from_slice::<Value>(&out).unwrap(), events)
+        };
+        for value in ["1798621902", "1798621902.0", "1798621902.75", "1.798621902E+9"] {
+            let (out, events) = read(value);
+            assert_eq!(out["created_at"].as_u64(), Some(1_798_621_902), "{value}");
+            assert_eq!(out["completed_at"].as_u64(), Some(1_798_621_902), "{value}");
+            assert_eq!(events[0]["created"].as_u64(), Some(1_798_621_902), "{value}");
+        }
+        for kept in ["null", r#""soon""#, "9007199254740993", "-1.5"] {
+            let sent: Value = serde_json::from_str(kept).unwrap();
+            assert_eq!(read(kept).0.get("completed_at"), Some(&sent), "{kept}");
+        }
+    }
 }
 
 #[test]

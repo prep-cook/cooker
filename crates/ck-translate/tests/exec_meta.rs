@@ -13,6 +13,8 @@ mod common;
 mod failures;
 #[path = "exec_meta/policy.rs"]
 mod policy;
+#[path = "exec_meta/recorded.rs"]
+mod recorded;
 
 use ck_provider::codec::event::Direction;
 use ck_provider::codec::{BodyMode, Operation, RequestIngress};

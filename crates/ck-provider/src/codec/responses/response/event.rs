@@ -241,7 +241,7 @@ impl State {
             }
             return Ok(());
         }
-        let Some(doc) = self.parse(owner, source, event)? else {
+        let Some(mut doc) = self.parse(owner, source, event)? else {
             return Ok(());
         };
         let root = doc.root();
@@ -276,6 +276,9 @@ impl State {
             )?;
             return Ok(());
         };
+        if let Some(response) = doc.member(root, "response")? {
+            timestamp::normalize(&mut doc, response)?;
+        }
         self.dispatch(owner, &doc, source, event, class)
     }
 

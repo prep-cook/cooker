@@ -210,6 +210,7 @@ fn shape(
             .map_err(|e| ExecError::local(500, FailureScope::Request, e))?;
     crate::wire_codex_client::normalize_codex_instructions(&mut body);
     body = crate::openai_compat_payload::sanitize_reasoning_encrypted_content(body);
+    omit_empty_reasoning(&mut body);
     meta::sanitize_web_search_tools(&mut body);
     // The payload rules are the last change to the body (868e137); for a Codex client they also
     // set its known tools' integer parameter types.
@@ -233,6 +234,23 @@ fn shape(
         body,
     )?;
     Ok((body, bridge))
+}
+
+/// A stateless turn cannot use a reasoning item with no remaining reference or content.
+fn omit_empty_reasoning(body: &mut Vec<u8>) {
+    let mut input = gj::get(body, "input").array();
+    let count = input.len();
+    input.retain(|item| {
+        item.get("type").str() != "reasoning"
+            || item.get("id").exists()
+            || item.get("encrypted_content").exists()
+            || !item.get("summary").array().is_empty()
+            || !item.get("content").array().is_empty()
+    });
+    if input.len() != count {
+        let raw: Vec<_> = input.iter().map(|item| item.raw()).collect();
+        gj::set_raw(body, "input", gj::join(&raw));
+    }
 }
 
 /// A Chat tool without `strict` is not strict; a Responses tool without it is.

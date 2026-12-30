@@ -137,7 +137,7 @@ fn failing(input: &[u8], mode: BodyMode, downstream: BodyMode) -> (Vec<u8>, Vec<
     (out, events(&m))
 }
 
-const FAILED: &str = r#"{"id":"r","model":"m","created_at":123,"status":"failed","output":[],
+const FAILED: &str = r#"{"id":"r","model":"m","created_at":123.0,"status":"failed","output":[],
     "error":{"code":"server_error","message":"SENSITIVE"},"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}"#;
 
 /// The failed response a client receives, after checking the stream's lifecycle events.
@@ -157,8 +157,7 @@ fn failed_response(out: &[u8], downstream: BodyMode) -> Value {
 fn failed_responses_keep_their_identity_and_usage() {
     let failed: Value = serde_json::from_str(FAILED).unwrap();
     let first = format!("data: {}\n\n", json!({"type":"response.failed","response":failed}));
-    let created =
-        json!({"type":"response.created","response":{"id":"r","model":"m","status":"in_progress","output":[]}});
+    let created = json!({"type":"response.created","response":{"id":"r","model":"m","created_at":123.0,"status":"in_progress","output":[]}});
     let later = format!("data: {created}\n\n{first}");
     for downstream in [BodyMode::Buffered, BodyMode::Streaming] {
         for (input, mode) in [
@@ -170,9 +169,8 @@ fn failed_responses_keep_their_identity_and_usage() {
             assert!(!format!("{canonical:?}").contains("SENSITIVE"));
             let response = failed_response(&out, downstream);
             assert_eq!(response["id"], "resp_test", "{input}");
-            for name in ["model", "created_at"] {
-                assert_eq!(response[name], failed[name], "{name} {input}");
-            }
+            assert_eq!(response["model"], failed["model"], "{input}");
+            assert_eq!(response["created_at"], 123, "{input}");
             assert_eq!(response["usage"], super::sdk::official_usage(&failed["usage"]));
             assert_eq!(response["status"], "failed");
         }

@@ -203,7 +203,7 @@ pub(crate) fn data_bytes(canonical: &[Value]) -> u64 {
 fn buffered_audio_publishes_chunks_before_the_body_ends() {
     // 98,304 base64 bytes decode to 73,728 bytes: two full 36,864-byte chunks.
     let payload = "AAEC".repeat(24_576);
-    let head = br#"{"id":"r","model":"m","created_at":1,"status":"completed","output":[],"audio":{"id":"a","data":""#;
+    let head = br#"{"id":"r","model":"m","created_at":1.0,"status":"completed","output":[],"audio":{"id":"a","data":""#;
     let tail = br#"","transcript":"hi","expires_at":12}}"#;
     let mut m = Mapped::new();
     let mut ingress = buffered_ingress(&mut m, head);
@@ -211,6 +211,7 @@ fn buffered_audio_publishes_chunks_before_the_body_ends() {
         ingress.advance(&mut m.writer, chunk).unwrap();
     }
     let early = events(&m);
+    assert_eq!(early[0]["created"].as_u64(), Some(1));
     assert!(data_bytes(&early) > 0, "no media data before the body ends: {early:?}");
     assert!(!early.iter().any(|e| e["choices"][0]["finish_reason"].is_string()));
     ingress.advance(&mut m.writer, tail).unwrap();
@@ -225,6 +226,7 @@ fn buffered_audio_publishes_chunks_before_the_body_ends() {
     let out = buffered_egress(&mut m);
     let expected = json!({"id":"a","data":payload,"transcript":"hi","expires_at":12});
     assert_eq!(out["audio"], expected);
+    assert_eq!(out["created_at"].as_u64(), Some(1));
     // A payload that ends inside a base64 quartet is refused when its string closes.
     let mut m = Mapped::new();
     let mut ingress = buffered_ingress(&mut m, head);
