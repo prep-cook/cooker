@@ -265,10 +265,11 @@ impl Selector {
         Ok(picked)
     }
 
-    /// Whether a pick for `selection` finds one of `candidates` ready now. It takes nothing.
-    pub fn can_pick(&self, selection: Selection<'_>, candidates: &[&dyn Candidate], now: Instant) -> bool {
-        let strategy = strategy(selection.route.load_balancer.is_some(), selection.routing.strategy);
-        self.ready_indices(selection, strategy, candidates, now).is_ok()
+    /// Whether a pick for `selection` finds one of `candidates` ready now, else why not. It
+    /// takes nothing.
+    pub fn can_pick(&self, s: Selection<'_>, candidates: &[&dyn Candidate], now: Instant) -> Result<(), AcquireError> {
+        let strategy = strategy(s.route.load_balancer.is_some(), s.routing.strategy);
+        self.ready_indices(s, strategy, candidates, now).map(drop)
     }
 
     /// The indices of the candidates that may serve now, or why none can.

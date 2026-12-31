@@ -66,7 +66,8 @@ pub(crate) fn can_select_live(
         lcp: None,
         exclude: &[],
     };
-    rt.control.selector().can_pick(selection, &[&candidate], Instant::now())
+    let selector = rt.control.selector();
+    selector.can_pick(selection, &[&candidate], Instant::now()).is_ok()
 }
 
 /// Whether `req` opens a session, which holds a place of its key until it ends: a call's offer,

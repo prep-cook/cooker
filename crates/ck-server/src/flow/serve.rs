@@ -360,7 +360,7 @@ impl Run<'_> {
             }
             None => {
                 let outcome = self.attempts(routed, explicit).await;
-                self.render(outcome)
+                self.render(routed, outcome)
             }
         };
         // The entry that served is named only when `routing.providers` or a load balancer chose it.

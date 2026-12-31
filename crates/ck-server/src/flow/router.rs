@@ -254,7 +254,7 @@ impl Run<'_> {
             {
                 self.rt.model_router.commit(key, decision.binding, Instant::now());
             }
-            let mut response = self.render(outcome);
+            let mut response = self.render(&routed, outcome);
             let model = canonical_model(&decision.model);
             if let Ok(value) = HeaderValue::from_bytes(model.as_bytes()) {
                 response.headers_mut().insert("x-ck-routed-model", value);

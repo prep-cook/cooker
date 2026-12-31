@@ -256,6 +256,8 @@ mod request_ingress;
 mod request_snapshot;
 #[path = "flow_tests/resume_asked.rs"]
 mod resume_asked;
+#[path = "flow_tests/retry_wait.rs"]
+mod retry_wait;
 #[path = "flow_tests/session_callers.rs"]
 mod session_callers;
 #[path = "flow_tests/undispatched.rs"]
