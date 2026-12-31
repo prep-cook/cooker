@@ -17,7 +17,9 @@
 #   threads       threads at the end of the window
 #   exited        threads that ended inside the window (their wakeups are lost, so the
 #                 script then exits non-zero)
-#   rss_kb        VmRSS at the end of the window
+#   memory_kb     the server's own memory at the end of the window: RssAnon + RssShmem
+#   rss_kb        VmRSS at the end of the window: that plus the pages of the binary and its
+#                 libraries, whose number depends on the file system they are read from
 #
 # Per-thread context switches go to stderr, so a regression names its thread.
 #
@@ -44,13 +46,17 @@ WARMUP=${WARMUP:-30}
 PORT=${PORT:-8341}
 KEY=sk-bench-client-key
 DIR=$(mktemp -d /tmp/cooker-idle.XXXXXX)
-# Samples live outside DIR: a write next to config.yaml is a file event the server sees.
-TMP=$(mktemp -d /tmp/cooker-idle-samples.XXXXXX)
+# Samples and the runtime directory live outside DIR: a write next to config.yaml is a file
+# event the server sees.
+# In memory, as the runtime directory is on a real system.
+TMP=$(mktemp -d /dev/shm/cooker-idle-samples.XXXXXX)
 # Empty, so that the trap never kills an inherited variable.
 PID=''
-trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -rf "$DIR" "$TMP"' EXIT
+trap '[[ -z $PID ]] || { kill "$PID"; wait "$PID"; } 2>/dev/null || true; rm -rf "$DIR" "$TMP"' EXIT
 
 mkdir -p "$DIR"
+# The stream pool opens below XDG_RUNTIME_DIR, which a runner may not set.
+mkdir -m 0700 "$TMP/run"
 cat > "$DIR/config.yaml" <<EOF
 config-version: 8
 server:
@@ -84,7 +90,7 @@ MGMT=bench-management-key
   printf ']}'
 } > "$TMP/credentials.json"
 
-CK_MANAGEMENT_PASSWORD="$MGMT" CK_DB="$DIR/cooker.db" "$BIN" --config "$DIR/config.yaml" > "$DIR/server.log" 2>&1 &
+XDG_RUNTIME_DIR="$TMP/run" CK_MANAGEMENT_PASSWORD="$MGMT" CK_DB="$DIR/cooker.db" "$BIN" --config "$DIR/config.yaml" > "$DIR/server.log" 2>&1 &
 PID=$!
 ready=false
 for _ in $(seq 1 400); do
@@ -114,6 +120,7 @@ sleep "$SECONDS_"
 switches > "$TMP/after"; c1=$(ticks)
 tasks=(/proc/"$PID"/task/*) threads=${#tasks[@]}
 rss=$(awk '$1 == "VmRSS:" {print $2}' "/proc/$PID/status")
+memory=$(awk '$1 == "RssAnon:" || $1 == "RssShmem:" {s += $2} END {print s}' "/proc/$PID/status")
 
 # Per-thread wakeups in the window, busiest first. A thread that started inside the
 # window counts from zero; one that exited inside it is not seen.
@@ -127,6 +134,6 @@ if (( exited > 0 )); then
   join -v 1 "$TMP/before" "$TMP/after" | sed 's/^/  /' >&2
 fi
 
-printf '{"binary":"%s","auth_files":%d,"seconds":%d,"wakeups":%d,"cpu_ticks":%d,"threads_start":%d,"threads":%d,"exited":%d,"rss_kb":%d,"isolation":"%s"}\n' \
-  "$(basename "$BIN")" "$FILES" "$SECONDS_" "$wakeups" $((c1 - c0)) "$threads_start" "$threads" "$exited" "$rss" "$BENCH_ISOLATION"
+printf '{"binary":"%s","auth_files":%d,"seconds":%d,"wakeups":%d,"cpu_ticks":%d,"threads_start":%d,"threads":%d,"exited":%d,"memory_kb":%d,"rss_kb":%d,"isolation":"%s"}\n' \
+  "$(basename "$BIN")" "$FILES" "$SECONDS_" "$wakeups" $((c1 - c0)) "$threads_start" "$threads" "$exited" "$memory" "$rss" "$BENCH_ISOLATION"
 (( exited == 0 ))

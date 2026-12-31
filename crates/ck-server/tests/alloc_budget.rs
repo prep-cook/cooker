@@ -6,10 +6,8 @@
 //! request of about 306 KB, then one of about 1.9 MB, goes from a client through the
 //! router to a local fake upstream and back: `/v1/messages` with a Claude login whose
 //! `base_url` is a fake Anthropic upstream, then `/v1/responses` through the Codex
-//! executor (an API key whose base-url is the fake upstream). The `alloc.count.*` lines
-//! are not measured: they are of a local token count, and there is no local tokenizer
-//! here. The same Claude bodies then go to a
-//! Claude OAuth login through the server's request ids and error log, from a client that
+//! executor (an API key whose base-url is the fake upstream). The same Claude bodies then
+//! go to a Claude OAuth login through the server's request ids and error log, from a client that
 //! is not Claude Code, so they are cloaked, their tools renamed, the CLI identity applied
 //! and the body signed: one at a time, then eight at once with the fake upstream holding
 //! back its answers, for the heap the eight keep while they wait and the peak their
@@ -19,21 +17,17 @@
 //! allocator does not count: hyper sizes its read buffers from how much the previous read
 //! returned, so the upstream's allocations depend on scheduling, not on the proxy. Each
 //! size is sent three times and gated on the smallest peak and call count. The ceilings
-//! are the `alloc.*` lines of `bench/budgets.txt` (a value without a line is reported,
-//! not gated); the measured values are printed so a change can update them with a dated
-//! note. A line in [`OVER`] is printed and not asserted. Every route runs in one test,
-//! one after the other, because the counters are process-wide.
+//! are the `alloc.*` lines of `bench/budgets.txt`: a measurement above its line fails, and
+//! so does a measurement without a line or a line without a measurement. Every route runs
+//! in one test, one after the other, because the counters are process-wide.
 //!
-//!   CARGO_PROFILE_TEST_OPT_LEVEL=1 tools/netless.sh cargo test -p ck-server \
-//!     --test alloc_budget -- --ignored --nocapture
-//!
-//! Level 1 is for time alone (about 20 s, two minutes unoptimized): the gated counts and
-//! peaks are the same within their run-to-run spread.
+//!   tools/netless.sh cargo test -p ck-server --test alloc_budget -- --nocapture
 
 #[path = "support/boot.rs"]
 mod boot;
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -249,52 +243,35 @@ fn responses_conversation(target: usize) -> Bytes {
     Bytes::from(serde_json::to_vec(&body).unwrap())
 }
 
-/// The ceiling for `key` in bench/budgets.txt: `<key> <value> <tolerance %>`, read the way
-/// bench/gate.sh reads it. None when the file has no line for it: the value is reported,
-/// not gated.
-fn budget(key: &str) -> Option<usize> {
+/// The `alloc.*` ceilings of bench/budgets.txt by key: `<key> <value> <tolerance %>`, read
+/// the way bench/gate.sh reads it. No key of the file may stand twice: a reader would take
+/// one of its lines and ignore the other.
+fn budgets() -> BTreeMap<&'static str, usize> {
+    let mut seen = BTreeSet::new();
     include_str!("../../../bench/budgets.txt")
         .lines()
-        .filter_map(|l| l.split('#').next())
-        .find_map(|l| {
-            let parts: Vec<&str> = l.split_whitespace().collect();
-            (parts.first() == Some(&key)).then(|| {
-                let value: f64 = parts[1].replace('_', "").parse().unwrap();
-                let tolerance: f64 = parts.get(2).map_or(0.0, |t| t.parse().unwrap());
-                (value * (1.0 + tolerance / 100.0)) as usize
-            })
+        .filter_map(|line| {
+            let mut parts = line.split('#').next()?.split_whitespace();
+            let key = parts.next()?;
+            assert!(seen.insert(key), "bench/budgets.txt has {key} twice");
+            if !key.starts_with("alloc.") {
+                return None;
+            }
+            let value: f64 = parts.next().unwrap().replace('_', "").parse().unwrap();
+            let tolerance: f64 = parts.next().map_or(0.0, |t| t.parse().unwrap());
+            Some((key, (value * (1.0 + tolerance / 100.0)) as usize))
         })
+        .collect()
 }
 
-/// Budget lines this tree exceeds: printed, not asserted. Remove a line once it is met.
-const OVER: &[&str] = &[
-    "alloc.306k.allocations",
-    "alloc.1900k.allocations",
-    "alloc.codex.306k.peak_bytes",
-    "alloc.codex.306k.allocations",
-    "alloc.codex.1900k.peak_bytes",
-    "alloc.codex.1900k.allocations",
-    "alloc.cloak.306k.allocations",
-    "alloc.cloak.1900k.allocations",
-    "alloc.cloak.1900k.c8.held_bytes",
-];
-
-/// Prints one measurement beside its ceiling and notes it in `over` when it is above an
-/// asserted one.
-fn judge(key: &str, value: usize, over: &mut Vec<String>) {
-    let Some(max) = budget(key) else {
-        // Only the concurrent peak has no line: it depends on scheduling.
-        assert!(key.ends_with(".c8.peak_bytes"), "bench/budgets.txt has no {key}");
-        println!("{key} {value} (no line: reported, not gated)");
-        return;
-    };
-    let verdict = match (value > max, OVER.contains(&key)) {
-        (false, _) => "within",
-        (true, true) => "above, not asserted",
-        (true, false) => "above",
-    };
-    println!("{key} {value} ceiling {max}: {verdict}");
-    if value > max && !OVER.contains(&key) {
+/// Prints one measurement beside its ceiling, takes its line out of `unmeasured` and notes
+/// it in `over` when it is above the ceiling.
+fn judge(key: &str, value: usize, unmeasured: &mut BTreeMap<&str, usize>, over: &mut Vec<String>) {
+    let max = unmeasured
+        .remove(key)
+        .unwrap_or_else(|| panic!("bench/budgets.txt has no {key}"));
+    println!("{key} {value} ceiling {max}");
+    if value > max {
         over.push(format!("{key} {value} > {max}"));
     }
 }
@@ -469,10 +446,10 @@ async fn concurrent(proxy: &Proxy, body: &Bytes) -> (usize, usize) {
 const CONCURRENT: usize = 8;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "heap budgets are not a gate yet (REQUIREMENTS.md, \"Numbers: Request heap budgets\"); run with --ignored"]
 async fn large_requests_stay_within_their_heap_budget() {
     let dir = tempfile::tempdir().unwrap();
     let proxy = proxy(dir.path()).await;
+    let mut unmeasured = budgets();
     let mut over = Vec::new();
     for (route, name, target) in [
         ("claude", "306k", 306_000),
@@ -489,14 +466,22 @@ async fn large_requests_stay_within_their_heap_budget() {
             body.len(),
             peak as f64 / body.len() as f64,
         );
-        judge(&format!("alloc.{name}.peak_bytes"), peak, &mut over);
-        judge(&format!("alloc.{name}.allocations"), calls, &mut over);
+        judge(&format!("alloc.{name}.peak_bytes"), peak, &mut unmeasured, &mut over);
+        judge(&format!("alloc.{name}.allocations"), calls, &mut unmeasured, &mut over);
     }
 
     let body = cloak_conversation(1_900_000);
     let (held, peak) = concurrent(&proxy, &body).await;
-    println!("cloak.1900k x{CONCURRENT} waiting: body {} B each", body.len());
-    judge(&format!("alloc.cloak.1900k.c{CONCURRENT}.held_bytes"), held, &mut over);
-    judge(&format!("alloc.cloak.1900k.c{CONCURRENT}.peak_bytes"), peak, &mut over);
+    // The peak depends on scheduling, so it is printed and has no budget.
+    println!(
+        "cloak.1900k x{CONCURRENT} waiting: body {} B each, peak live {peak} B",
+        body.len()
+    );
+    let key = format!("alloc.cloak.1900k.c{CONCURRENT}.held_bytes");
+    judge(&key, held, &mut unmeasured, &mut over);
     assert!(over.is_empty(), "over budget (bench/budgets.txt): {over:?}");
+    assert!(
+        unmeasured.is_empty(),
+        "nothing measures these lines of bench/budgets.txt: {unmeasured:?}"
+    );
 }
