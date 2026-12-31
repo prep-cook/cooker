@@ -1,6 +1,6 @@
 //! Document mutations: node edits, adopted sources and provenance bindings.
 
-use super::{Document, Input, Name, Node, Text, Value};
+use super::{Document, Input, Link, Name, Node, Slot, Text, Value, slot::Element};
 use crate::codec::{
     Error, Result,
     event::FieldSpans,
@@ -55,15 +55,16 @@ impl Document {
             (Some(_), Value::Object | Value::Array) => return Err(Error::Schema),
         };
         let record = self.adopt_lease(owner, lease)?;
-        if self.nodes[node].name.is_some() {
+        if self.nodes[node].name().is_some() {
             let text = |span| record.text(Text { source: 0, span });
-            self.nodes[node].name = Some(match field.name {
+            let name = match field.name {
                 Some((span, digest)) => Name::Pointer(text(span)?, digest),
                 None => self.pointer_name(text(field.pointer)?)?,
-            });
+            };
+            self.nodes[node].set_name(name)?;
         }
         if let Some((span, value)) = scalar {
-            self.nodes[node].value = value(record.text(Text { source: 0, span })?);
+            self.nodes[node].set_value(value(record.text(Text { source: 0, span })?))?;
         }
         Ok(())
     }
@@ -167,55 +168,57 @@ impl Document {
     /// Bind trusted provenance to a stable node, independently of its array position.
     /// JSON imports never create these associations; absorb remaps their node indexes.
     pub fn bind_origin(&mut self, entry: usize, parent: usize, carrier: Option<&'static str>) -> Result<()> {
-        self.node(parent)?;
-        let old = self.node(entry)?.origin;
+        self.slot(parent)?;
+        let old = self.origin(entry)?;
         if old == Some((parent, carrier)) {
             return Ok(());
         }
         self.unlink_origin(entry);
-        self.nodes[entry].origin = Some((parent, carrier));
-        self.nodes[entry].origin_next = None;
-        if let Some(last) = self.nodes[parent].last_origin {
-            self.nodes[last].origin_next = Some(entry);
+        self.nodes[entry].origin = Link::new(parent)?;
+        self.nodes[entry].carrier = carrier;
+        let link = Link::new(entry)?;
+        self.nodes[entry].origin_next = Link::default();
+        if let Some(last) = self.nodes[parent].last_origin.get() {
+            self.nodes[last].origin_next = link;
         } else {
-            self.nodes[parent].origins = Some(entry);
+            self.nodes[parent].origins = link;
         }
-        self.nodes[parent].last_origin = Some(entry);
+        self.nodes[parent].last_origin = link;
         Ok(())
     }
 
     /// Ends `entry`'s binding, so its former node no longer lists it among its origins. An
     /// entry removed from its list must be unbound: egress reads a node's origins, not the list.
     pub fn unbind_origin(&mut self, entry: usize) -> Result<()> {
-        self.check_live()?;
-        self.node(entry)?;
+        self.slot(entry)?;
         self.unlink_origin(entry);
-        self.nodes[entry].origin = None;
-        self.nodes[entry].origin_next = None;
+        self.nodes[entry].origin = Link::default();
+        self.nodes[entry].carrier = None;
+        self.nodes[entry].origin_next = Link::default();
         Ok(())
     }
 
     /// Removes `entry` from the origins list of the node it is bound to, if any.
     fn unlink_origin(&mut self, entry: usize) {
-        let Some((parent, _)) = self.nodes[entry].origin else {
+        let Some(parent) = self.nodes[entry].origin.get() else {
             return;
         };
         let mut at = self.nodes[parent].origins;
-        let mut previous: Option<usize> = None;
-        while let Some(index) = at {
+        let mut previous = Link::default();
+        while let Some(index) = at.get() {
             let next = self.nodes[index].origin_next;
             if index == entry {
-                if let Some(previous) = previous {
+                if let Some(previous) = previous.get() {
                     self.nodes[previous].origin_next = next;
                 } else {
                     self.nodes[parent].origins = next;
                 }
-                if self.nodes[parent].last_origin == Some(entry) {
+                if self.nodes[parent].last_origin.get() == Some(entry) {
                     self.nodes[parent].last_origin = previous;
                 }
                 return;
             }
-            previous = Some(index);
+            previous = at;
             at = next;
         }
     }
@@ -235,44 +238,19 @@ impl Document {
     pub fn add(&mut self, name: Option<Name>, value: Value) -> Result<usize> {
         self.reserve(1, 0, 0)?;
         let index = self.nodes.len();
-        self.nodes.push(Node {
-            name,
-            value,
-            first: None,
-            next: None,
-            last: None,
-            parent: None,
-            revision: 0,
-            origin: None,
-            origin_next: None,
-            origins: None,
-            last_origin: None,
-            published: false,
-            published_through: 0,
-            input: match name {
-                Some(Name::Mapped(Text { source: 0, span }, _)) => Some(Input::Key(span)),
-                _ => None,
-            },
-        });
+        self.nodes.push(Slot::new(name, value)?);
         Ok(index)
     }
     pub fn append(&mut self, parent: usize, child: usize) -> Result<()> {
         if !matches!(
-            self.node(parent)?.value,
+            self.slot(parent)?.value(),
             Value::Object | Value::Array | Value::Fragments | Value::Base64Fragments | Value::Utf8Media
-        ) || self.node(child)?.next.is_some()
-            || self.node(child)?.parent.is_some()
+        ) || self.slot(child)?.next.get().is_some()
+            || self.nodes[child].parent.get().is_some()
         {
             return Err(Error::Schema);
         }
-        Node::number_element(&mut self.nodes, parent, child);
-        if let Some(last) = self.nodes[parent].last {
-            self.nodes[last].next = Some(child);
-        } else {
-            self.nodes[parent].first = Some(child);
-        }
-        self.nodes[parent].last = Some(child);
-        self.nodes[child].parent = Some(parent);
+        Slot::attach(&mut self.nodes, parent, child)?;
         self.nodes[child].revision = self.nodes[child].revision.checked_add(1).ok_or(Error::Limit)?;
         Ok(())
     }
@@ -289,11 +267,14 @@ impl Document {
     /// Native arrays and provenance lists grow by appending during Chat ingress. An
     /// edited array no longer has native positions and must use its current order.
     pub(crate) fn element_index(&self, parent: usize, child: usize) -> Result<usize> {
-        if let Some(Input::Element { first, index }) = self.node(child)?.input
-            && self.node(parent)?.first == Some(first)
-            && matches!(self.node(first)?.input, Some(Input::Element { index: 0, .. }))
+        if let Input::Element(Element { first, index }) = self.slot(child)?.input
+            && self.slot(parent)?.first.get() == Some(first as usize)
+            && matches!(
+                self.slot(first as usize)?.input,
+                Input::Element(Element { index: 0, .. })
+            )
         {
-            return Ok(index);
+            return Ok(index as usize);
         }
         self.children(parent)?.position(|n| n == child).ok_or(Error::Schema)
     }
@@ -310,7 +291,7 @@ impl Document {
                 return Ok(());
             }
             previous = Some(i);
-            at = self.nodes[i].next;
+            at = self.nodes[i].next.get();
         }
         Err(Error::Position)
     }
@@ -337,10 +318,10 @@ impl Document {
         let next = self.nodes[i].next;
         // A gap invalidates the positions for the whole list. Removing its head changes
         // the first child, so the remaining positions already fail the identity check.
-        if previous.is_some() && next.is_some() && matches!(self.nodes[parent].value, Value::Array) {
-            let first = self.nodes[parent].first.ok_or(Error::Schema)?;
-            if matches!(self.nodes[first].input, Some(Input::Element { .. })) {
-                self.nodes[first].input = None;
+        if previous.is_some() && next.get().is_some() && matches!(self.nodes[parent].value(), Value::Array) {
+            let first = self.nodes[parent].first.get().ok_or(Error::Schema)?;
+            if matches!(self.nodes[first].input, Input::Element(_)) {
+                self.nodes[first].input = Input::None;
             }
         }
         if let Some(p) = previous {
@@ -348,14 +329,15 @@ impl Document {
         } else {
             self.nodes[parent].first = next;
         }
-        self.nodes[i].next = None;
-        if self.nodes[parent].last == Some(i) {
+        self.nodes[i].next = Link::default();
+        let previous = previous.map(Link::new).transpose()?.unwrap_or_default();
+        if self.nodes[parent].last.get() == Some(i) {
             self.nodes[parent].last = previous;
         }
-        self.nodes[i].parent = None;
+        self.nodes[i].parent = Link::default();
         self.nodes[i].revision = self.nodes[i].revision.checked_add(1).ok_or(Error::Limit)?;
-        if self.nodes[parent].published_through as usize == i + 1 {
-            self.nodes[parent].published_through = previous.map_or(0, |p| u32::try_from(p + 1).unwrap_or(0));
+        if self.nodes[parent].published_through.get() == Some(i) {
+            self.nodes[parent].published_through = previous;
         }
         Ok(())
     }
@@ -369,16 +351,16 @@ impl Document {
     pub fn rename(&mut self, index: usize, name: &'static str) -> Result<()> {
         self.check_live()?;
         let node = self.nodes.get_mut(index).ok_or(Error::Position)?;
-        node.name = Some(Name::Static(name));
+        node.set_name(Name::Static(name))?;
         node.revision = node.revision.checked_add(1).ok_or(Error::Limit)?;
         Ok(())
     }
     pub fn replace(&mut self, index: usize, value: Value) -> Result<()> {
         self.check_live()?;
         let n = self.nodes.get_mut(index).ok_or(Error::Position)?;
-        n.value = value;
-        n.first = None;
-        n.last = None;
+        n.set_value(value)?;
+        n.first = Link::default();
+        n.last = Link::default();
         n.revision = n.revision.checked_add(1).ok_or(Error::Limit)?;
         Ok(())
     }
@@ -418,38 +400,24 @@ impl Document {
     }
 
     pub fn transplant(&mut self, target: usize, from: usize) -> Result<()> {
-        let value = self.node(from)?;
+        let value = self.slot(from)?;
+        let (value, first, last) = (value.value(), value.first, value.last);
         let node = self.nodes.get_mut(target).ok_or(Error::Position)?;
-        node.value = value.value;
-        node.first = value.first;
-        node.last = value.last;
+        node.set_value(value)?;
+        node.first = first;
+        node.last = last;
         node.revision = node.revision.checked_add(1).ok_or(Error::Limit)?;
-        let mut child = value.first;
+        let mut child = first.get();
         while let Some(i) = child {
-            self.nodes[i].parent = Some(target);
+            self.nodes[i].parent = Link::new(target)?;
             self.nodes[i].revision = self.nodes[i].revision.checked_add(1).ok_or(Error::Limit)?;
-            child = self.nodes[i].next;
+            child = self.nodes[i].next.get();
         }
         Ok(())
     }
 }
 
 impl Node {
-    pub(super) fn number_element(nodes: &mut [Node], parent: usize, child: usize) {
-        if matches!(nodes[parent].value, Value::Array) && !matches!(nodes[child].input, Some(Input::Key(_))) {
-            nodes[child].input = match nodes[parent].last {
-                None => Some(Input::Element { first: child, index: 0 }),
-                Some(last) => match nodes[last].input {
-                    Some(Input::Element { first, index }) => Some(Input::Element {
-                        first,
-                        index: index + 1,
-                    }),
-                    _ => None,
-                },
-            };
-        }
-    }
-
     pub(super) fn input_floor(self) -> u64 {
         let mut floor = u64::MAX;
         if let Some(Name::Mapped(Text { source: 0, span }, _)) = self.name {
@@ -464,15 +432,16 @@ impl Node {
 
 impl Document {
     pub(super) fn rebind_key(&mut self, scanner: &mut super::json::Scanner, index: usize) -> Result<()> {
-        let node = self.nodes[index];
-        if let (Some(Input::Key(span)), Some(name)) = (node.input, node.name) {
+        let node = &self.nodes[index];
+        if let (Input::Key(range), Some(name)) = (node.input, node.name()) {
+            let span = range.span();
             if !scanner.needs_key(span) {
-                self.nodes[index].input = None;
+                self.nodes[index].input = Input::None;
             } else if !matches!(name, Name::Mapped(Text { source: 0, .. }, _))
                 && super::name::chars_equal(self.text_chars(Text { source: 0, span })?, self.name_chars(name)?)?
             {
                 scanner.bind_key(span, name);
-                self.nodes[index].input = None;
+                self.nodes[index].input = Input::None;
             }
         }
         Ok(())
@@ -484,10 +453,10 @@ impl Document {
     pub fn advance_input_floor(&mut self, scanner: &mut super::json::Scanner, next: &mut usize) -> Result<u64> {
         while *next < self.nodes.len() {
             self.rebind_key(scanner, *next)?;
-            let floor = self.nodes[*next].input_floor();
+            let floor = self.nodes[*next].view().input_floor();
             if floor != u64::MAX {
                 let mut ancestor = *next;
-                while let Some(parent) = self.nodes[ancestor].parent {
+                while let Some(parent) = self.nodes[ancestor].parent.get() {
                     ancestor = parent;
                 }
                 if ancestor == self.root {

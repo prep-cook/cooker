@@ -52,12 +52,9 @@ fn snapshot_under_budget(budget: usize) -> (Option<(usize, codec::Error)>, usize
     (failure, records)
 }
 
-/// The duplicate-index table of a snapshot keeps its metadata quota until the suffix edits
-/// are applied, so the snapshot step needs the table and the edits' scratch together: 1 byte
-/// more than the step needs lets it through, and the finish step then fails on its own, larger
-/// need. Dropping the table before the edits lowers the snapshot step's need by 256 bytes, and
-/// the smaller budget then passes that step. The exact budgets move with any metadata
-/// accounting change and must then be re-measured against the previous behaviour.
+/// The snapshot needs the duplicate-index table and the suffix edits' scratch together.
+/// Re-measure this boundary when metadata accounting changes: one byte less must stop the
+/// snapshot before it publishes any suffix, not during the first delta or the finish.
 #[test]
 fn snapshot_index_table_quota_lasts_until_suffix_edits_apply() {
     let outcome = |budget| match snapshot_under_budget(budget) {
@@ -65,6 +62,6 @@ fn snapshot_index_table_quota_lasts_until_suffix_edits_apply() {
         (Some((step, error)), _) => panic!("step {step} failed with {error:?}"),
         (None, records) => (None, records),
     };
-    assert_eq!(outcome(311_243), (Some(1), 70));
-    assert_eq!(outcome(311_244), (Some(2), 87));
+    assert_eq!(outcome(180_375), (Some(1), 70));
+    assert_eq!(outcome(180_376), (None, 139));
 }

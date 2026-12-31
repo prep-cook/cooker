@@ -7,7 +7,7 @@ impl Document {
     pub fn children(&self, parent: usize) -> Result<Children<'_>> {
         Ok(Children {
             doc: self,
-            next: self.node(parent)?.first,
+            next: self.slot(parent)?.first.get(),
         })
     }
 
@@ -17,15 +17,14 @@ impl Document {
     }
 
     pub fn chars(&self, index: usize) -> Result<Characters<'_>> {
-        self.check_live()?;
-        match &self.nodes.get(index).ok_or(Error::Position)?.value {
-            Value::String(t) => Ok(Characters::Mapped(json::Decoded::new(self.source(*t)?, t.span)?)),
+        match self.slot(index)?.value() {
+            Value::String(t) => Ok(Characters::Mapped(json::Decoded::new(self.source(t)?, t.span)?)),
             Value::Text(s) => Ok(Characters::Static(s.chars())),
-            Value::Id(id) => Ok(Characters::Static(self.local_id(*id)?.as_str().chars())),
+            Value::Id(id) => Ok(Characters::Static(self.local_id(id)?.as_str().chars())),
             Value::Fragments | Value::Utf8Media => Ok(Characters::Fragments(FragmentCharacters {
                 doc: self,
                 root: index,
-                next: self.nodes[index].first,
+                next: self.nodes[index].first.get(),
                 leaf: FragmentLeaf::Empty,
             })),
             _ => Err(Error::Schema),
@@ -73,7 +72,7 @@ impl Document {
     pub fn origins(&self, parent: usize) -> Result<Origins<'_>> {
         Ok(Origins {
             doc: self,
-            next: self.node(parent)?.origins,
+            next: self.slot(parent)?.origins.get(),
         })
     }
 }
@@ -93,7 +92,7 @@ impl Iterator for Children<'_> {
         let i = self.next?;
         #[cfg(any(test, feature = "testing"))]
         CHILD_STEPS.set(CHILD_STEPS.get() + 1);
-        self.next = self.doc.nodes[i].next;
+        self.next = self.doc.nodes[i].next.get();
         Some(i)
     }
 }
@@ -106,7 +105,7 @@ impl Iterator for Origins<'_> {
     type Item = usize;
     fn next(&mut self) -> Option<usize> {
         let index = self.next?;
-        self.next = self.doc.nodes[index].origin_next;
+        self.next = self.doc.nodes[index].origin_next.get();
         Some(index)
     }
 }

@@ -26,3 +26,40 @@ fn the_raw_floor_follows_the_unbound_keys_of_open_objects() {
     })
     .unwrap();
 }
+
+#[test]
+fn links_and_lengths_do_not_wrap() {
+    let last = u32::MAX as usize - 1;
+    let mut link = Link::new(last).unwrap();
+    assert_eq!(link.get(), Some(last));
+    assert!(matches!(Link::new(last + 1), Err(Error::Limit)));
+    assert!(matches!(link.shift(1), Err(Error::Limit)));
+    let start = 1 << 40;
+    let end = start + u64::from(u32::MAX);
+    let span = Span { start, end };
+    assert_eq!(Range::new(span).unwrap().span(), span);
+    assert!(matches!(Range::new(Span { start, end: end + 1 }), Err(Error::Limit)));
+}
+
+#[test]
+fn scanner_growth_charges_only_the_capacity_it_keeps() {
+    with_document(&serde_json::json!({}), |_, owner| {
+        let mut scanner = Scanner::new(owner, 100)?;
+        for _ in 0..8 {
+            scanner.value(Kind::Null, Span::default())?;
+        }
+        assert_eq!(scanner.metadata.bytes(), 8 * size_of::<Slot>());
+        assert!(matches!(
+            scanner.reserve(2 << 20, 0, 0),
+            Err(Error::Storage(ck_stream::Error::StorageExhausted))
+        ));
+        assert_eq!(scanner.nodes.capacity(), 8);
+        assert_eq!(scanner.metadata.bytes(), 8 * size_of::<Slot>());
+        scanner.value(Kind::Bool, Span::default())?;
+        assert_eq!(scanner.nodes[0].kind, Kind::Null);
+        assert_eq!(scanner.nodes.capacity(), 12);
+        assert_eq!(scanner.metadata.bytes(), 12 * size_of::<Slot>());
+        Ok(())
+    })
+    .unwrap();
+}

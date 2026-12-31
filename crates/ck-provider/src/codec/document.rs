@@ -6,6 +6,7 @@ mod name;
 mod name_tests;
 #[path = "document_pending.rs"]
 pub mod pending;
+mod slot;
 #[cfg(test)]
 mod tests;
 
@@ -16,12 +17,13 @@ pub use name::Digest;
 pub(crate) use name::NameHash;
 
 use ck_stream::{MetadataPermit, Writer};
+use slot::{Input, Slot};
 
 use super::{
     Error, Result,
     encode::Encoder,
     event::LocalId,
-    json,
+    json::{self, Link},
     source::{Source, Span},
     table::{charge, grown},
 };
@@ -66,14 +68,6 @@ pub enum Value {
 #[derive(Clone, Copy, Debug)]
 pub struct IdIndex(u32);
 
-/// A native member has a scanner key or an array position, never both. The first
-/// child identifies the append-only list for which the position was assigned.
-#[derive(Clone, Copy, Debug)]
-enum Input {
-    Key(Span),
-    Element { first: usize, index: usize },
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Node {
     pub name: Option<Name>,
@@ -83,23 +77,13 @@ pub struct Node {
     pub parent: Option<usize>,
     pub revision: u64,
     pub(super) last: Option<usize>,
-    origin: Option<(usize, Option<&'static str>)>,
-    origin_next: Option<usize>,
-    origins: Option<usize>,
-    last_origin: Option<usize>,
-    published: bool,
-    /// For an array: one more than the index of a published child whose preceding siblings
-    /// are all published, or 0. A u32 keeps the node size unchanged; a larger index is not
-    /// recorded and publication rescans from the first child.
-    published_through: u32,
-    input: Option<Input>,
 }
 
 /// Mutable normalized topology; payloads remain under mapped leases.
 /// Borrowing this document for a capability token prevents subsequent mutation.
 pub struct Document {
     sources: Vec<Source>,
-    nodes: Vec<Node>,
+    nodes: Vec<Slot>,
     /// The ids [`Value::Id`] nodes name; charged to `metadata` with the node and source tables.
     ids: Vec<LocalId>,
     metadata: MetadataPermit,
@@ -139,14 +123,14 @@ impl Document {
         }
         let mut scanner = json::Scanner::new(owner, max_bytes)?;
         scanner.finish(&source)?;
-        doc.import(source, &scanner)?;
+        doc.import(source, scanner)?;
         Ok(doc)
     }
 
     pub fn from_scanned(owner: &mut Writer, source: Source, scanner: json::Scanner) -> Result<Self> {
         source.check_owner(owner)?;
         let mut doc = Self::empty(owner)?;
-        doc.import(source, &scanner)?;
+        doc.import(source, scanner)?;
         Ok(doc)
     }
 
@@ -217,18 +201,7 @@ impl Document {
     /// Import only a completed subtree; the input lease remains owned by this document.
     pub fn import_completed(&mut self, scanner: &json::Scanner, index: usize) -> Result<usize> {
         let node = scanner.completed_node(self.input(), index)?.ok_or(Error::Truncated)?;
-        let text = Text {
-            source: 0,
-            span: node.span,
-        };
-        let value = match node.kind {
-            json::Kind::Object => Value::Object,
-            json::Kind::Array => Value::Array,
-            json::Kind::String => Value::String(text),
-            json::Kind::Number => Value::Number(text),
-            json::Kind::Bool => Value::Bool(self.input().equals(node.span, b"true")?),
-            json::Kind::Null => Value::Null,
-        };
+        let value = node.value(self.input(), 0)?;
         let target = self.add(node.name(0), value)?;
         let mut child = node.first;
         while let Some(index) = child {
@@ -242,7 +215,26 @@ impl Document {
     /// Makes room for `nodes`, `sources` and `ids` more entries. The permit is charged for the
     /// new capacity before the tables grow, then for the capacity actually allocated.
     fn reserve(&mut self, nodes: usize, sources: usize, ids: usize) -> Result<()> {
-        let n = grown(self.nodes.len(), nodes, self.nodes.capacity(), 4)?;
+        let needed = self.nodes.len().checked_add(nodes).ok_or(Error::Limit)?;
+        let n = json::capacity(needed, self.nodes.capacity())?;
+        self.reserve_tables(n, sources, ids)
+    }
+
+    /// An empty document knows its final size. Later imports can repeat, so they grow
+    /// geometrically like edits rather than copying the whole document each time.
+    fn reserve_import(&mut self, count: usize) -> Result<()> {
+        if self.nodes.is_empty() {
+            self.reserve_tables(count, 1, 0)
+        } else {
+            self.reserve(count, 1, 0)
+        }
+    }
+
+    fn reserve_tables(&mut self, n: usize, sources: usize, ids: usize) -> Result<()> {
+        if n == self.nodes.capacity() && sources == 0 && ids == 0 {
+            return Ok(());
+        }
+        u32::try_from(n).map_err(|_| Error::Limit)?;
         let s = grown(self.sources.len(), sources, self.sources.capacity(), 4)?;
         let i = grown(self.ids.len(), ids, self.ids.capacity(), 4)?;
         charge(&mut self.metadata, Self::table_bytes(n, s, i).ok_or(Error::Limit)?)?;
@@ -278,7 +270,7 @@ impl Document {
 
     fn table_bytes(nodes: usize, sources: usize, ids: usize) -> Option<usize> {
         nodes
-            .checked_mul(std::mem::size_of::<Node>())?
+            .checked_mul(std::mem::size_of::<Slot>())?
             .checked_add(sources.checked_mul(std::mem::size_of::<Source>())?)?
             .checked_add(ids.checked_mul(std::mem::size_of::<LocalId>())?)
     }
@@ -295,51 +287,21 @@ impl Document {
         self.ids.get(index.0 as usize).ok_or(Error::Position)
     }
 
-    fn import(&mut self, source: Source, scanner: &json::Scanner) -> Result<usize> {
-        scanner.validate_source(&source)?;
+    fn import(&mut self, source: Source, mut scanner: json::Scanner) -> Result<usize> {
+        scanner.prepare_import(&source)?;
         if source.stream_id() != self.stream_id() {
             return Err(Error::Position);
         }
-        self.reserve(scanner.nodes().len(), 1, 0)?;
+        self.reserve_import(scanner.nodes().len())?;
         let part = self.sources.len();
         let base = self.nodes.len();
-        for n in scanner.nodes() {
-            let text = Text {
-                source: part,
-                span: n.span,
-            };
-            let value = match n.kind {
-                json::Kind::Object => Value::Object,
-                json::Kind::Array => Value::Array,
-                json::Kind::String => Value::String(text),
-                json::Kind::Number => Value::Number(text),
-                json::Kind::Bool => Value::Bool(source.equals(n.span, b"true")?),
-                json::Kind::Null => Value::Null,
-            };
-            self.nodes.push(Node {
-                name: n.name(part),
-                value,
-                first: n.first.map(|i| i + base),
-                next: n.next.map(|i| i + base),
-                parent: None,
-                revision: 0,
-                last: None,
-                origin: None,
-                origin_next: None,
-                origins: None,
-                last_origin: None,
-                published: false,
-                published_through: 0,
-                input: if part == 0 { n.key.map(Input::Key) } else { None },
-            });
-        }
-        for parent in base..self.nodes.len() {
-            let mut child = self.nodes[parent].first;
-            while let Some(index) = child {
-                Node::number_element(&mut self.nodes, parent, index);
-                self.nodes[index].parent = Some(parent);
-                self.nodes[parent].last = Some(index);
-                child = self.nodes[index].next;
+        for slot in scanner.nodes() {
+            let n = slot.view();
+            let value = n.value(&source, part)?;
+            let index = self.nodes.len();
+            self.nodes.push(Slot::new(n.name(part), value)?);
+            if let Some(parent) = n.parent {
+                Slot::attach(&mut self.nodes, base + parent, index)?;
             }
         }
         self.sources.push(source);
@@ -352,7 +314,7 @@ impl Document {
         source.push_scratch(lease)?;
         let mut scanner = json::Scanner::new(owner, source.len())?;
         scanner.finish(&source)?;
-        self.import(source, &scanner)
+        self.import(source, scanner)
     }
 
     pub fn absorb(&mut self, mut other: Document) -> Result<usize> {
@@ -363,34 +325,10 @@ impl Document {
         }
         self.reserve(other.nodes.len(), other.sources.len(), other.ids.len())?;
         let base = self.nodes.len();
-        let source_base = self.sources.len();
-        // Every remapped id index stays below this sum, so a u32 holds it.
+        let source_base = u32::try_from(self.sources.len()).map_err(|_| Error::Limit)?;
         u32::try_from(self.ids.len() + other.ids.len()).map_err(|_| Error::Limit)?;
-        let id_base = self.ids.len() as u32;
         for mut node in other.nodes.drain(..) {
-            if let Some(Name::Mapped(text, _) | Name::Pointer(text, _)) = &mut node.name {
-                text.source += source_base;
-            }
-            match &mut node.value {
-                Value::String(text) | Value::Number(text) => text.source += source_base,
-                Value::Id(IdIndex(id)) => *id += id_base,
-                _ => {}
-            }
-            if let Some(Input::Element { first, .. }) = &mut node.input {
-                *first += base;
-            }
-            node.first = node.first.map(|i| i + base);
-            node.next = node.next.map(|i| i + base);
-            node.parent = node.parent.map(|i| i + base);
-            node.last = node.last.map(|i| i + base);
-            node.origin = node.origin.map(|(parent, carrier)| (parent + base, carrier));
-            node.origin_next = node.origin_next.map(|i| i + base);
-            node.origins = node.origins.map(|i| i + base);
-            node.last_origin = node.last_origin.map(|i| i + base);
-            node.published_through = match node.published_through {
-                0 => 0,
-                i => u32::try_from(i as usize + base).unwrap_or(0),
-            };
+            node.shift(base as u32, source_base, self.ids.len() as u32)?;
             self.nodes.push(node);
         }
         self.sources.append(&mut other.sources);
@@ -401,6 +339,7 @@ impl Document {
     pub fn stream_id(&self) -> u64 {
         self.metadata.stream_id()
     }
+    #[inline]
     pub fn check_live(&self) -> Result<()> {
         self.metadata.check_live()?;
         Ok(())
@@ -415,12 +354,17 @@ impl Document {
     pub fn root(&self) -> usize {
         self.root
     }
-    pub fn node(&self, index: usize) -> Result<Node> {
+    #[inline]
+    fn slot(&self, index: usize) -> Result<&Slot> {
         self.check_live()?;
-        self.nodes.get(index).copied().ok_or(Error::Position)
+        self.nodes.get(index).ok_or(Error::Position)
+    }
+    #[inline]
+    pub fn node(&self, index: usize) -> Result<Node> {
+        Ok(self.slot(index)?.view())
     }
     pub fn published(&self, index: usize) -> Result<bool> {
-        Ok(self.node(index)?.published)
+        Ok(self.slot(index)?.published)
     }
     pub fn mark_published(&mut self, index: usize) {
         self.nodes[index].published = true;
@@ -428,15 +372,17 @@ impl Document {
     /// The first child of array `parent` that may be unpublished: the child after the last one
     /// recorded by [`Self::mark_published_through`] while it is still attached and published.
     pub fn unpublished_from(&self, parent: usize) -> Result<Option<usize>> {
-        let node = self.node(parent)?;
-        Ok(match (node.published_through as usize).checked_sub(1) {
-            Some(child) if self.node(child)?.parent == Some(parent) && self.published(child)? => self.node(child)?.next,
-            _ => node.first,
+        let node = self.slot(parent)?;
+        Ok(match node.published_through.get() {
+            Some(child) if self.slot(child)?.parent.get() == Some(parent) && self.nodes[child].published => {
+                self.nodes[child].next.get()
+            }
+            _ => node.first.get(),
         })
     }
     /// Records that `child` and every sibling before it are published.
     pub fn mark_published_through(&mut self, parent: usize, child: usize) {
-        self.nodes[parent].published_through = u32::try_from(child + 1).unwrap_or(0);
+        self.nodes[parent].published_through = Link::new(child).unwrap_or_default();
     }
 
     pub fn release_input_before(&mut self, offset: u64) -> Result<()> {
@@ -512,7 +458,8 @@ impl Document {
     }
 
     pub fn origin(&self, entry: usize) -> Result<Option<(usize, Option<&'static str>)>> {
-        Ok(self.node(entry)?.origin)
+        let slot = self.slot(entry)?;
+        Ok(slot.origin.get().map(|parent| (parent, slot.carrier)))
     }
 
     pub fn write_name(&self, name: Name, e: &mut Encoder<'_, '_>) -> Result<()> {

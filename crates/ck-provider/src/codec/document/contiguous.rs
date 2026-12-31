@@ -4,7 +4,7 @@
 //! including valid forms it leaves to the scanner (escaped member names, objects with many
 //! members), so the scanner returns the exact error or tree.
 
-use super::{Document, Name, NameHash, Node, Text, Value};
+use super::{Document, Name, NameHash, Slot, Text, Value};
 use crate::codec::{Result, source::Span, table::charge};
 use crate::json::MAX_NESTING;
 
@@ -35,7 +35,7 @@ impl Document {
         {
             return Ok(false);
         }
-        self.reserve(count.values, 1, 0)?;
+        self.reserve_import(count.values)?;
         let mut build = Build { nodes: &mut self.nodes };
         if (Reader {
             sink: &mut build,
@@ -131,7 +131,7 @@ impl Sink for Count {
 
 /// Stores the nodes of input the counting pass accepted, within the capacity charged for it.
 struct Build<'a> {
-    nodes: &'a mut Vec<Node>,
+    nodes: &'a mut Vec<Slot>,
 }
 
 impl Sink for Build<'_> {
@@ -140,42 +140,19 @@ impl Sink for Build<'_> {
             return None;
         }
         let index = self.nodes.len();
-        self.nodes.push(Node {
-            name,
-            value,
-            first: None,
-            next: None,
-            parent,
-            revision: 0,
-            last: None,
-            origin: None,
-            origin_next: None,
-            origins: None,
-            last_origin: None,
-            published: false,
-            published_through: 0,
-            input: match name {
-                Some(Name::Mapped(text, _)) => Some(super::Input::Key(text.span)),
-                _ => None,
-            },
-        });
+        self.nodes.push(Slot::new(name, value).ok()?);
         if let Some(parent) = parent {
-            Node::number_element(self.nodes, parent, index);
-            match self.nodes[parent].last {
-                Some(last) => self.nodes[last].next = Some(index),
-                None => self.nodes[parent].first = Some(index),
-            }
-            self.nodes[parent].last = Some(index);
+            Slot::attach(self.nodes, parent, index).ok()?;
         }
         Some(index)
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
-        self.nodes[node].parent
+        self.nodes[node].parent.get()
     }
 
     fn object(&self, node: usize) -> bool {
-        matches!(self.nodes[node].value, Value::Object)
+        matches!(self.nodes[node].value(), Value::Object)
     }
 
     /// The counting pass already checked every name of the same bytes.
