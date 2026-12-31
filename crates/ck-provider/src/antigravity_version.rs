@@ -3,15 +3,15 @@
 //! Requests present themselves as the Antigravity Hub desktop app. Its version comes
 //! from the Hub auto-updater manifest, refreshed every three hours once [`run`] starts;
 //! until a fetch succeeds, and whenever the cached value is older than six hours, the
-//! built-in fallback is used.
+//! built-in fallback is used. The fallback also sets the minimum manifest version.
 
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use crate::proxy::{self, GoClients, GoHeaders, Hooks, Proxy};
 
-/// `antigravityFallbackVersion`.
-pub const FALLBACK_VERSION: &str = "2.23.0";
+/// The default and minimum version for generated Hub user agents.
+pub const FALLBACK_VERSION: &str = "2.43.1";
 const HUB_PLATFORM: &str = "darwin/arm64";
 const CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,12 +74,17 @@ pub async fn run(mut publish: impl FnMut(Result<String, String>, Instant)) {
     }
 }
 
-/// `refreshAntigravityVersion` with the fetch's outcome at `now`: a fetched version is
-/// trusted for six hours; a failure keeps a still-trusted value, else falls back.
+/// Trust the fetched version for six hours without letting it lower the version past
+/// the floor. A failed fetch keeps a still-trusted value, or uses the fallback.
 pub fn refresh(fetched: Result<String, String>, now: Instant) {
     let mut cached = write();
     match fetched {
         Ok(version) => {
+            let version = if version_parts(&version).lt(version_parts(FALLBACK_VERSION)) {
+                FALLBACK_VERSION.into()
+            } else {
+                version
+            };
             tracing::info!(version = %version, "fetched latest antigravity version");
             cached.version = version;
             cached.expiry = Some(now + CACHE_TTL);
@@ -167,6 +172,14 @@ pub fn version_from_user_agent(user_agent: &str) -> String {
     } else {
         token.to_owned()
     }
+}
+
+// Compare validated digit runs by length first to avoid overflow and lexical misordering.
+fn version_parts(version: &str) -> impl Iterator<Item = (usize, &str)> {
+    version.split('.').map(|part| {
+        let digits = part.trim_start_matches('0');
+        (digits.len(), digits)
+    })
 }
 
 /// `isValidAntigravitySemVersion`: three dot-separated runs of ASCII digits.

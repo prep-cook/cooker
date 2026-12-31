@@ -26,7 +26,7 @@ fn fresh() -> Option<Instant> {
 
 #[test]
 fn latest_version_falls_back_until_fetched() {
-    with_cached("", None, || assert_eq!(latest_version(), FALLBACK_VERSION));
+    with_cached("", None, || assert_eq!(latest_version(), "2.43.1"));
     // A value past its expiry is not trusted.
     with_cached("2.2.1", Some(Instant::now() - Duration::from_secs(1)), || {
         assert_eq!(latest_version(), FALLBACK_VERSION)
@@ -34,9 +34,22 @@ fn latest_version_falls_back_until_fetched() {
 }
 
 #[test]
-fn fallback_meets_backend_floor() {
-    let parts: Vec<u32> = FALLBACK_VERSION.split('.').map(|p| p.parse().unwrap()).collect();
-    assert!(parts[0] > 2 || (parts[0] == 2 && parts[1] >= 23), "{FALLBACK_VERSION}");
+fn manifest_refresh_enforces_the_floor() {
+    for (manifest, expected) in [
+        ("version: 2.43.0\n", "2.43.1"),
+        ("version: 2.43.1\n", "2.43.1"),
+        ("version: 2.100.0\n", "2.100.0"),
+        ("version: 2.43.1-beta\n", "2.43.1"),
+    ] {
+        with_cached("", None, || {
+            refresh(manifest_version(manifest.as_bytes()), Instant::now());
+            assert_eq!(
+                user_agent(),
+                format!("antigravity/hub/{expected} darwin/arm64"),
+                "{manifest}"
+            );
+        });
+    }
 }
 
 /// Values Go computed with its never-refreshed cache.
@@ -76,17 +89,16 @@ fn user_agents_match_go() {
     });
 }
 
-/// internal/misc/antigravity_version_test.go with a fetched 2.2.1.
 #[test]
 fn user_agents_follow_the_fetched_version() {
-    with_cached("2.2.1", fresh(), || {
-        assert_eq!(user_agent(), "antigravity/hub/2.2.1 darwin/arm64");
-        assert_eq!(request_user_agent(""), "antigravity/hub/2.2.1 darwin/arm64");
+    with_cached("2.44.0", fresh(), || {
+        assert_eq!(user_agent(), "antigravity/hub/2.44.0 darwin/arm64");
+        assert_eq!(request_user_agent(""), "antigravity/hub/2.44.0 darwin/arm64");
         assert_eq!(
             onboard_user_user_agent(""),
-            "antigravity/hub/2.2.1 darwin/arm64 google-api-nodejs-client/10.3.0"
+            "antigravity/hub/2.44.0 darwin/arm64 google-api-nodejs-client/10.3.0"
         );
-        assert_eq!(version_from_user_agent("curl/8"), "2.2.1");
+        assert_eq!(version_from_user_agent("curl/8"), "2.44.0");
         // Non-ASCII before the suffix must not break the cut.
         assert_eq!(
             request_user_agent("antigravity/İ google-api-nodejs-client/1"),
@@ -99,11 +111,11 @@ fn user_agents_follow_the_fetched_version() {
 fn refresh_keeps_a_trusted_value_and_falls_back_after_expiry() {
     let now = Instant::now();
     with_cached(FALLBACK_VERSION, None, || {
-        refresh(Ok("2.2.1".into()), now);
-        assert_eq!(latest_version(), "2.2.1");
+        refresh(Ok("2.44.0".into()), now);
+        assert_eq!(latest_version(), "2.44.0");
         // A failed refresh keeps the fetched value while it is trusted.
-        refresh(Err("down".into()), now + Duration::from_secs(60));
-        assert_eq!(read().version, "2.2.1");
+        refresh(manifest_version(b"version: invalid\n"), now + Duration::from_secs(60));
+        assert_eq!(read().version, "2.44.0");
         // After the six hours the fallback replaces it, trusted for six more.
         let later = now + CACHE_TTL + Duration::from_secs(1);
         refresh(Err("down".into()), later);

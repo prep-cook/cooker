@@ -82,14 +82,11 @@ async fn go_v8_0_27_scenarios() {
 #[tokio::test]
 async fn go_v8_0_35_scenarios() {
     let raw = include_str!("../../tests/fixtures/antigravity_v8_0_35_go.json");
-    // normalize masks the hub version; Go's never-fetched default is its fallback (8fb633c9).
+    // Pin the recorded version separately because replay masks it.
     let hub = regex::Regex::new(r"antigravity/hub/([0-9.]+) darwin/arm64").unwrap();
     let versions: std::collections::BTreeSet<&str> =
         hub.captures_iter(raw).map(|c| c.get(1).unwrap().as_str()).collect();
-    assert_eq!(
-        versions.into_iter().collect::<Vec<_>>(),
-        [crate::antigravity_version::FALLBACK_VERSION]
-    );
+    assert_eq!(versions.into_iter().collect::<Vec<_>>(), ["2.23.0"]);
     let fixture: Value = serde_json::from_str(raw).unwrap();
     assert_eq!(fixture["go"], "v8.0.35");
     let scenarios = fixture["executor"].as_array().unwrap();
