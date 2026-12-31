@@ -139,6 +139,7 @@ impl Ingress {
     fn prepare(&mut self, owner: &mut Writer) -> Result<()> {
         self.scan(owner, None)?;
         self.consume(owner)?;
+        self.scanner = None;
         request_controls::declarations(&mut self.document, owner)?;
         ck_provider::codec::provenance::bindings(&mut self.document, owner)?;
         ck_provider::codec::chat::request::messages::validate(&self.document)?;
@@ -156,7 +157,6 @@ impl Ingress {
             owner,
             &mut self.reader,
         )?;
-        self.scanner = None;
         self.document.retire_scratch()
     }
 }

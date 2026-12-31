@@ -1,4 +1,8 @@
 mod decode;
+mod slot;
+
+pub use slot::Slot;
+pub(super) use slot::{Link, Range, capacity};
 
 pub use decode::{Decoded, string_is};
 pub use decode::{StringDecoder, Utf8};
@@ -10,7 +14,7 @@ use std::{
 
 use super::{
     Error, Result,
-    document::{Digest, Name, NameHash, Text},
+    document::{Digest, Name, NameHash, Text, Value},
     source::{Source, Span},
 };
 use crate::json::MAX_NESTING;
@@ -48,7 +52,24 @@ pub struct Node {
 }
 
 impl Node {
+    #[inline]
+    pub(super) fn value(&self, source: &Source, part: usize) -> Result<Value> {
+        let text = Text {
+            source: part,
+            span: self.span,
+        };
+        Ok(match self.kind {
+            Kind::Object => Value::Object,
+            Kind::Array => Value::Array,
+            Kind::String => Value::String(text),
+            Kind::Number => Value::Number(text),
+            Kind::Bool => Value::Bool(source.equals(self.span, b"true")?),
+            Kind::Null => Value::Null,
+        })
+    }
+
     /// This member's name, with its key in document source `source`.
+    #[inline]
     pub fn name(&self, source: usize) -> Option<Name> {
         self.key
             .map(|span| Name::Mapped(Text { source, span }, self.key_digest))
@@ -95,7 +116,7 @@ pub(crate) type KeepMember = fn(&Source, Option<Span>, Span) -> Result<bool>;
 /// Metadata and nesting are bounded; strings/numbers/unknown values remain spans.
 /// Any error poisons the scanner. `finish` is mandatory at the body boundary.
 pub struct Scanner {
-    nodes: Vec<Node>,
+    nodes: Vec<Slot>,
     frames: Vec<Frame>,
     keys: Vec<Key>,
     /// The places in `keys` of the members of the objects still open, in input order.
@@ -136,7 +157,8 @@ impl Scanner {
         })
     }
 
-    pub fn nodes(&self) -> &[Node] {
+    #[inline]
+    pub fn nodes(&self) -> &[Slot] {
         &self.nodes
     }
     pub fn is_finished(&self) -> bool {
@@ -145,12 +167,14 @@ impl Scanner {
 
     /// Inspect scanned topology without treating an open container as a value.
     /// The source must be the exact live prefix most recently scanned.
+    #[inline]
     pub fn pending_node(&self, source: &Source, index: usize) -> Result<Node> {
         self.validate_prefix(source)?;
-        self.nodes.get(index).copied().ok_or(Error::Position)
+        self.nodes.get(index).map(Slot::view).ok_or(Error::Position)
     }
 
     /// A completed subtree is readable before the enclosing document ends.
+    #[inline]
     pub fn completed_node(&self, source: &Source, index: usize) -> Result<Option<Node>> {
         let node = self.pending_node(source, index)?;
         Ok((node.span.end != 0).then_some(node))
@@ -395,45 +419,10 @@ impl Scanner {
         Ok(())
     }
 
-    fn reserve(&mut self, nodes: usize, frames: usize, keys: usize) -> Result<()> {
-        let n = capacity(self.nodes.len() + nodes, self.nodes.capacity());
-        let f = capacity(self.frames.len() + frames, self.frames.capacity());
-        let k = capacity(self.keys.len() + keys, self.keys.capacity());
-        // Hash-table capacity includes control bytes and spare buckets; reserve a
-        // conservative four buckets per key before asking the allocator to grow.
-        let bytes = n
-            .checked_mul(std::mem::size_of::<Node>())
-            .and_then(|v| v.checked_add(f * std::mem::size_of::<Frame>()))
-            .and_then(|v| v.checked_add(k * (std::mem::size_of::<Key>() + 4 * 32)))
-            .ok_or(Error::Limit)?;
-        self.metadata.resize(bytes)?;
-        if n > self.nodes.capacity() {
-            self.nodes
-                .try_reserve_exact(n - self.nodes.len())
-                .map_err(|_| Error::Limit)?;
-        }
-        if f > self.frames.capacity() {
-            self.frames
-                .try_reserve_exact(f - self.frames.len())
-                .map_err(|_| Error::Limit)?;
-        }
-        if k > self.keys.capacity() {
-            self.keys
-                .try_reserve_exact(k - self.keys.len())
-                .map_err(|_| Error::Limit)?;
-            self.key_heads
-                .try_reserve(k - self.key_heads.len())
-                .map_err(|_| Error::Limit)?;
-            // Within the four buckets per key charged above.
-            self.open.try_reserve(k - self.open.len()).map_err(|_| Error::Limit)?;
-        }
-        Ok(())
-    }
-
     fn key(&mut self, source: &Source, span: Span, document: Option<&super::document::Document>) -> Result<()> {
         let parent = self.frames.last().ok_or(Error::Json)?.node;
         if let Some(keep) = self.keep
-            && !keep(source, self.nodes[parent].key, span)?
+            && !keep(source, self.nodes[parent].key(), span)?
         {
             self.frames.last_mut().unwrap().expect = Expect::Comma;
             self.mode = Mode::Skip { array: false };
@@ -488,29 +477,31 @@ impl Scanner {
     }
 
     fn value(&mut self, kind: Kind, span: Span) -> Result<usize> {
-        self.reserve(1, 0, 0)?;
         let index = self.nodes.len();
-        let key = if let Some(frame) = self.frames.last_mut() {
+        let link = Link::new(index)?;
+        self.reserve(1, 0, 0)?;
+        let (parent, key, key_digest) = if let Some(frame) = self.frames.last_mut() {
             if let Some(last) = frame.last {
-                self.nodes[last].next = Some(index);
+                self.nodes[last].next = link;
             } else {
-                self.nodes[frame.node].first = Some(index);
+                self.nodes[frame.node].first = link;
             }
             frame.last = Some(index);
             frame.expect = Expect::Comma;
-            frame.key.take().map(|span| (span, frame.key_digest))
+            let key = frame.key.take().map(Range::new).transpose()?.unwrap_or_default();
+            (Link::new(frame.node)?, key, frame.key_digest)
         } else {
-            None
+            (Link::default(), Range::default(), Digest::default())
         };
-        self.nodes.push(Node {
+        self.nodes.push(Slot {
             kind,
             span,
             validated_end: span.end,
-            key: key.map(|(span, _)| span),
-            key_digest: key.map_or(Digest::default(), |(_, digest)| digest),
-            first: None,
-            next: None,
-            parent: self.frames.last().map(|frame| frame.node),
+            key,
+            key_digest,
+            first: Link::default(),
+            next: Link::default(),
+            parent,
         });
         Ok(index)
     }
@@ -568,22 +559,14 @@ impl Scanner {
         if self.nodes.get(object).is_none_or(|node| node.kind != Kind::Object) {
             return Err(Error::Json);
         }
-        let mut child = self.nodes[object].first;
+        let mut child = self.nodes[object].first.get();
         while let Some(index) = child {
-            if string_is(source, self.nodes[index].key.ok_or(Error::Json)?, name)? {
+            if string_is(source, self.nodes[index].key().ok_or(Error::Json)?, name)? {
                 return Ok(Some(index));
             }
-            child = self.nodes[index].next;
+            child = self.nodes[index].next.get();
         }
         Ok(None)
-    }
-}
-
-fn capacity(needed: usize, current: usize) -> usize {
-    if needed > current {
-        needed.max(8).next_power_of_two()
-    } else {
-        current
     }
 }
 

@@ -221,7 +221,7 @@ impl Document {
         }
         let hash = NameHash::of(name);
         for child in self.children(parent)? {
-            if self.name_matches(self.nodes[child].name.ok_or(Error::Schema)?, name, hash)? {
+            if self.name_matches(self.nodes[child].name().ok_or(Error::Schema)?, name, hash)? {
                 return Ok(Some(child));
             }
         }

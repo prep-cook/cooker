@@ -43,10 +43,10 @@ impl Pending {
             if scanned.span.end != 0 {
                 let node = self.node(wire)?;
                 if matches!(self.document.node(node)?.value, Value::String(_)) {
-                    self.document.nodes[node].value = Value::String(Text {
+                    self.document.nodes[node].set_value(Value::String(Text {
                         source: 0,
                         span: scanned.span,
-                    });
+                    }))?;
                 }
                 self.string = None;
             }
@@ -61,18 +61,7 @@ impl Pending {
                 self.nodes.push(self.document.root())?;
                 continue;
             }
-            let text = Text {
-                source: 0,
-                span: scanned.span,
-            };
-            let value = match scanned.kind {
-                json::Kind::Object => Value::Object,
-                json::Kind::Array => Value::Array,
-                json::Kind::String => Value::String(text),
-                json::Kind::Number => Value::Number(text),
-                json::Kind::Bool => Value::Bool(self.document.input().equals(scanned.span, b"true")?),
-                json::Kind::Null => Value::Null,
-            };
+            let value = scanned.value(self.document.input(), 0)?;
             let node = self.document.add(scanned.name(0), value)?;
             self.document
                 .append(self.node(scanned.parent.ok_or(Error::Schema)?)?, node)?;

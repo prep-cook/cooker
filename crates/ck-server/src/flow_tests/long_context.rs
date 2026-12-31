@@ -243,7 +243,7 @@ async fn oversized_combined_history_is_final() {
     let app = crate::routes::router(rt.clone());
     // Leave the same space as a store whose seven-eighths share is 4 MiB.
     let held = hold_metadata(&rt.streams, (4 << 20) * 8 / 7);
-    let mut turn = history("native", 90, 10);
+    let mut turn = history("native", 130, 10);
     let (status, _, first) = post(app.clone(), RESPONSES, turn.clone()).await;
     assert_eq!(status, 200, "{first}");
     turn["previous_response_id"] = first["id"].clone();
