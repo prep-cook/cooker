@@ -35,7 +35,7 @@ pub(super) fn field(
             if path.is_empty() || ck_provider::codec::chat::request_provenance::preserved(doc, node)? {
                 ck_provider::codec::provenance::pointer(doc, node, e)
             } else {
-                pointer(doc, path.iter().flatten(), e)
+                pointer(doc, b"", path.iter().flatten(), e)
             }
         },
         |e| ck_provider::codec::event::write_field_value(doc, node, registered, e),

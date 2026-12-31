@@ -56,11 +56,11 @@ impl Document {
         };
         let record = self.adopt_lease(owner, lease)?;
         if self.nodes[node].name.is_some() {
-            let pointer = record.text(Text {
-                source: 0,
-                span: field.pointer,
-            })?;
-            self.nodes[node].name = Some(self.pointer_name(pointer)?);
+            let text = |span| record.text(Text { source: 0, span });
+            self.nodes[node].name = Some(match field.name {
+                Some((span, digest)) => Name::Pointer(text(span)?, digest),
+                None => self.pointer_name(text(field.pointer)?)?,
+            });
         }
         if let Some((span, value)) = scalar {
             self.nodes[node].value = value(record.text(Text { source: 0, span })?);

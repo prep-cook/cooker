@@ -6,7 +6,7 @@ use ck_provider::codec::{
     encode::{self, Encoder},
     event::{Emitter, Identity, Kind, Scope, write_field_value},
     media::{self, Registry},
-    provenance,
+    provenance::{self, Tail},
 };
 use ck_stream::Writer;
 
@@ -15,6 +15,52 @@ use ck_stream::Writer;
 pub(crate) enum Component {
     Name(Name),
     Index(u64),
+}
+
+/// The longest encoded start of a pointer kept while the nodes below it are published. A longer
+/// one is encoded again for each of them, so that a long name is never copied to the heap.
+const PREFIX_BYTES: usize = 256;
+
+/// The components down to the node being published, and the first `covered` of them encoded
+/// once, so that a node's pointer copies its ancestors' segments instead of encoding them.
+pub(crate) struct Trail {
+    pub(crate) components: [Option<Component>; 128],
+    prefix: Vec<u8>,
+    covered: usize,
+}
+
+impl Trail {
+    pub(crate) fn new() -> Self {
+        Self {
+            components: [None; 128],
+            prefix: Vec::new(),
+            covered: 0,
+        }
+    }
+
+    /// The path to the node at `depth`, as [`publish_field`] takes it.
+    fn at(&self, depth: usize) -> (&[u8], &[Option<Component>]) {
+        (&self.prefix, &self.components[self.covered..depth])
+    }
+
+    /// Adds the segment of the node at `depth` to the prefix, if the prefix reaches that node
+    /// and stays short.
+    fn keep(&mut self, doc: &Document, depth: usize) -> Result<()> {
+        if self.covered + 1 != depth {
+            return Ok(());
+        }
+        let component = self.components[self.covered];
+        let room = PREFIX_BYTES - self.prefix.len();
+        let segment = encode::owned(
+            |e| segments(doc, component.iter(), e).map(drop),
+            |length| length <= room,
+        )?;
+        if let Some(segment) = segment {
+            self.prefix.extend_from_slice(&segment);
+            self.covered = depth;
+        }
+        Ok(())
+    }
 }
 
 /// Publishes `doc` as request records: start, one field per node in document order, end and
@@ -46,7 +92,7 @@ fn fields(
     let emit = |target: &mut Writer, emitter: &mut Emitter, registered| {
         emitter.emit_field(
             target,
-            |e| pointer(doc, path.iter(), e),
+            |e| pointer(doc, b"", path.iter(), e),
             |e| write_field_value(doc, node, registered, e),
         )
     };
@@ -88,50 +134,74 @@ fn fields(
     Ok(())
 }
 
+/// Writes the pointer string that holds `prefix`, segments already encoded, and then `path`.
+/// Returns the member name `path` ends in, if it ends in one.
 pub(crate) fn pointer<'a>(
+    doc: &Document,
+    prefix: &[u8],
+    path: impl IntoIterator<Item = &'a Component>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<Option<Tail>> {
+    e.bytes(b"\"")?;
+    e.bytes(prefix)?;
+    let tail = segments(doc, path, e)?;
+    e.bytes(b"\"")?;
+    Ok(tail)
+}
+
+fn segments<'a>(
     doc: &Document,
     path: impl IntoIterator<Item = &'a Component>,
     e: &mut Encoder<'_, '_>,
-) -> Result<()> {
-    e.bytes(b"\"")?;
+) -> Result<Option<Tail>> {
+    let mut tail = None;
     for component in path {
         e.bytes(b"/")?;
-        match *component {
-            Component::Index(index) => e.unsigned(index)?,
-            Component::Name(name) => provenance::write_pointer_segment(doc, name, e)?,
-        }
+        tail = match *component {
+            Component::Index(index) => {
+                e.unsigned(index)?;
+                None
+            }
+            Component::Name(name) => Some(provenance::write_pointer_segment(doc, name, e)?),
+        };
     }
-    e.bytes(b"\"")
+    Ok(tail)
 }
 
 pub(crate) fn publish_fields(
     doc: &mut Document,
     node: usize,
-    path: &mut [Option<Component>; 128],
+    trail: &mut Trail,
     (depth, media): (usize, &Registry),
     emitter: &mut Emitter,
     owner: &mut Writer,
     reader: &mut ck_stream::Reader,
 ) -> Result<()> {
-    if depth == path.len() {
+    if depth == trail.components.len() {
         return Err(Error::Limit);
     }
-    if publish_field(doc, node, &path[..depth], media, emitter, owner, reader)? {
+    if publish_field(doc, node, trail.at(depth), media, emitter, owner, reader)? {
         return Ok(());
     }
     let mut next = doc.node(node)?.first;
     let array = matches!(doc.node(node)?.value, Value::Array);
     let mut index = 0;
+    let (length, covered) = (trail.prefix.len(), trail.covered);
+    if next.is_some() {
+        trail.keep(doc, depth)?;
+    }
     while let Some(child) = next {
         next = doc.node(child)?.next;
-        path[depth] = Some(if array {
+        trail.components[depth] = Some(if array {
             Component::Index(index)
         } else {
             Component::Name(doc.node(child)?.name.ok_or(Error::Schema)?)
         });
-        publish_fields(doc, child, path, (depth + 1, media), emitter, owner, reader)?;
+        publish_fields(doc, child, trail, (depth + 1, media), emitter, owner, reader)?;
         index += 1;
     }
+    trail.prefix.truncate(length);
+    trail.covered = covered;
     Ok(())
 }
 
@@ -139,7 +209,7 @@ pub(crate) fn publish_fields(
 pub(crate) fn publish_field(
     doc: &mut Document,
     node: usize,
-    path: &[Option<Component>],
+    (prefix, path): (&[u8], &[Option<Component>]),
     media: &Registry,
     emitter: &mut Emitter,
     owner: &mut Writer,
@@ -151,7 +221,7 @@ pub(crate) fn publish_field(
     }
     let (record, spans) = emitter.emit_field(
         owner,
-        |e| pointer(doc, path.iter().flatten(), e),
+        |e| pointer(doc, prefix, path.iter().flatten(), e),
         |e| write_field_value(doc, node, registered, e),
     )?;
     let lease = ck_provider::codec::internal::committed(reader, record)?;
@@ -175,7 +245,7 @@ pub(crate) fn preserve(
     carrier: Option<&'static str>,
 ) -> Result<()> {
     let name = doc.node(field)?.name.ok_or(Error::Schema)?;
-    let pointer = encode::scratch(owner, |e| pointer(doc, &[Component::Name(name)], e))?;
+    let pointer = encode::scratch(owner, |e| pointer(doc, b"", &[Component::Name(name)], e).map(drop))?;
     let pointer = doc.import_json(owner, pointer)?;
     doc.rename(pointer, "pointer")?;
     let entry = doc.add(None, Value::Object)?;

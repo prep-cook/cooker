@@ -9,16 +9,20 @@ use ck_provider::codec;
 use ck_translate::{anthropic, gemini, responses};
 use codec::{
     Operation, RequestEgress, RequestIngress,
+    document::{self, Document, Name},
     event::{Direction, Identity, LocalId},
 };
 use semantic::Mapped;
 use serde_json::Value;
 
-/// Schema properties whose names need escapes, and whose values are a number, a string with
-/// the same digits, a null, a boolean, empty containers and a negative zero.
-const PROPERTIES: &str = r#"{"a/b":{"type":"number","default":1.50},"c~d":{"type":"string","default":"1.50"},"ef":{"default":null},"g\"h":{"type":"boolean","default":false},"i\/j":{"type":"array","items":{}},"~1":{"type":"object","properties":{}},"é":{"type":"integer","default":-0}}"#;
-/// The names above as encoded pointer segments.
-const SEGMENTS: [&str; 7] = ["a~1b", "c~0d", "ef", "g\"h", "i~1j", "~01", "é"];
+/// Schema properties whose names need escapes or are spelled with one they do not need, or are
+/// empty, and whose values are a number, a string with the same digits, a null, a boolean, empty
+/// containers and a negative zero.
+const PROPERTIES: &str = r#"{"a/b":{"type":"number","default":1.50},"c~d":{"type":"string","default":"1.50"},"ef":{"default":null},"g\"h":{"type":"boolean","default":false},"i\/j":{"type":"array","items":{}},"~1":{"type":"object","properties":{}},"é":{"type":"integer","default":-0},"\u006bl":{},"":{}}"#;
+/// The names above as encoded pointer segments, without the empty one.
+const SEGMENTS: [&str; 8] = ["a~1b", "c~0d", "ef", "g\"h", "i~1j", "~01", "é", "kl"];
+/// The names above, decoded.
+const NAMES: [&str; 9] = ["a/b", "c~d", "ef", "g\"h", "i/j", "~1", "é", "kl", ""];
 
 #[derive(Clone, Copy, Debug)]
 enum Protocol {
@@ -69,6 +73,30 @@ fn identity() -> Identity {
     }
 }
 
+/// The decoded names of the members below `node` that are bound to a published pointer, after
+/// checking that `member` finds every member under its decoded name.
+fn bound_names(doc: &Document, node: usize, bound: &mut Vec<String>) {
+    let object = matches!(doc.node(node).unwrap().value, document::Value::Object);
+    for child in doc.children(node).unwrap() {
+        if object {
+            let name = doc.node(child).unwrap().name.unwrap();
+            let mut chars = doc.name_chars(name).unwrap();
+            let mut decoded = String::new();
+            while let Some(scalar) = chars.next_scalar().unwrap() {
+                decoded.push(scalar);
+            }
+            assert_eq!(doc.member(node, &decoded).unwrap(), Some(child), "{decoded:?}");
+            if matches!(name, Name::Pointer(..)) {
+                bound.push(decoded);
+            }
+        }
+        bound_names(doc, child, bound);
+    }
+}
+
+/// The encoded request and the names bound to published pointers.
+type Translated = codec::Result<(Vec<u8>, Vec<String>)>;
+
 /// Feeds `parts` to `ingress`, then validates and encodes the request for its own protocol.
 fn same_protocol<I: RequestIngress>(
     mapped: &mut Mapped,
@@ -76,21 +104,24 @@ fn same_protocol<I: RequestIngress>(
     parts: &[&[u8]],
     capability: &impl codec::Capability,
     egress: &impl RequestEgress,
-) -> codec::Result<Vec<u8>> {
+) -> Translated {
     for part in parts {
         ingress.advance(&mut mapped.writer, part)?;
     }
     let ready = ingress.finish(&mut mapped.writer, capability)?;
+    let mut bound = Vec::new();
+    let doc = ready.view().document;
+    bound_names(doc, doc.root(), &mut bound);
     let lease = egress.encode(&ready, &mut mapped.writer)?;
     let mut bytes = Vec::new();
     while bytes.len() < lease.len() {
         bytes.extend_from_slice(lease.chunk(bytes.len()).unwrap());
     }
-    Ok(bytes)
+    Ok((bytes, bound))
 }
 
 /// The same-protocol request, or the codec error, and the canonical stream ingress published.
-fn translate(protocol: Protocol, parts: &[&[u8]]) -> (codec::Result<Vec<u8>>, Vec<u8>) {
+fn translate(protocol: Protocol, parts: &[&[u8]]) -> (Translated, Vec<u8>) {
     let mut mapped = Mapped::new();
     let (writer, store, operation, limit) = (&mut mapped.writer, &mapped.store, Operation::Generate, 1 << 20);
     let output = match protocol {
@@ -173,7 +204,13 @@ fn escaped_names_and_scalars_bind_on_every_protocol_and_split() {
     for protocol in Protocol::ALL {
         let body = protocol.body(PROPERTIES);
         let (whole, canonical) = translate(protocol, &[body.as_bytes()]);
-        let whole = whole.unwrap_or_else(|error| panic!("{protocol:?}: {error:?}"));
+        let (whole, bound) = whole.unwrap_or_else(|error| panic!("{protocol:?}: {error:?}"));
+        for name in NAMES {
+            assert!(
+                bound.iter().any(|bound| bound == name),
+                "{protocol:?}: {name:?} is not bound: {bound:?}"
+            );
+        }
         let request: Value = serde_json::from_slice(&whole).unwrap();
         assert_eq!(protocol.properties(&request), &expected, "{protocol:?}");
         let text = std::str::from_utf8(&whole).unwrap();
@@ -196,7 +233,7 @@ fn escaped_names_and_scalars_bind_on_every_protocol_and_split() {
         }
         for parts in feeds(body.as_bytes()) {
             let (output, _) = translate(protocol, &parts);
-            assert_eq!(output.unwrap(), whole, "{protocol:?} split {:?}", parts[0].len());
+            assert_eq!(output.unwrap().0, whole, "{protocol:?} split {:?}", parts[0].len());
         }
     }
 }
@@ -229,7 +266,7 @@ fn late_escaped_duplicate_names_fail_on_every_protocol_and_split() {
 /// name is checked as RFC 6901 decoding checks it.
 #[test]
 fn copied_pointer_segments_match_decoded_names() {
-    use codec::document::{Document, Value};
+    use codec::document::Value;
     let mut mapped = Mapped::new();
     let mut source = codec::source::Source::new(&mut mapped.writer).unwrap();
     let body = br#"{"valid":"/x/a~1b~0","invalid":"/x/a~2","escaped":"e\u0066~/"}"#;
@@ -246,7 +283,7 @@ fn copied_pointer_segments_match_decoded_names() {
             doc.mapped_name(text)?
         };
         let lease = codec::encode::scratch(&mut mapped.writer, |e| {
-            codec::provenance::write_pointer_segment(&doc, name, e)
+            codec::provenance::write_pointer_segment(&doc, name, e).map(drop)
         })?;
         Ok::<_, codec::Error>(lease.chunk(0).unwrap().to_vec())
     };

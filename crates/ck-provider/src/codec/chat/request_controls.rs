@@ -19,7 +19,7 @@ fn list(doc: &mut Document, key: &'static str) -> Result<usize> {
 
 fn entry(doc: &mut Document, owner: &mut Writer, field: usize, list: usize, value_key: &'static str) -> Result<usize> {
     let parent = doc.node(field)?.parent.ok_or(Error::Schema)?;
-    let lease = encode::scratch(owner, |e| pointer(doc, field, e))?;
+    let lease = encode::scratch(owner, |e| pointer(doc, field, e).map(drop))?;
     let pointer = doc.import_json(owner, lease)?;
     let entry = doc.add(None, Value::Object)?;
     doc.append(list, entry)?;
@@ -132,7 +132,7 @@ pub fn declarations(doc: &mut Document, owner: &mut Writer) -> Result<()> {
         }
         if doc.string_is(kind, "custom")? {
             let declaration = doc.required(tool, "custom")?;
-            let lease = encode::scratch(owner, |e| pointer(doc, tool, e))?;
+            let lease = encode::scratch(owner, |e| pointer(doc, tool, e).map(drop))?;
             let pointer = doc.import_json(owner, lease)?;
             let tools = list(doc, "tools")?;
             let item = doc.add(None, Value::Object)?;

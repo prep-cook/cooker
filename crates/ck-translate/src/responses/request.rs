@@ -1,4 +1,4 @@
-use crate::request_records::{Component, publish_field, publish_fields};
+use crate::request_records::{Component, Trail, publish_field, publish_fields};
 // The client side; the upstream side and the grammar both sides share are in `ck_provider::codec::responses::request`.
 pub(crate) use ck_provider::codec::responses::request::*;
 use ck_provider::codec::{
@@ -96,7 +96,7 @@ impl Ingress {
         publish_fields(
             document,
             root,
-            &mut [None; 128],
+            &mut Trail::new(),
             (0, &self.media),
             &mut self.emitter,
             owner,

@@ -79,6 +79,17 @@ impl NameHash {
     }
 }
 
+impl Name {
+    /// The digest of this name's text once a pointer segment holds it, `escaped` there or not.
+    pub(crate) fn pointer_digest(self, escaped: bool) -> Digest {
+        let hash = match self {
+            Self::Mapped(_, digest) | Self::Pointer(_, digest) => digest.0,
+            Self::Static(name) => NameHash::of(name),
+        };
+        Digest(hash & !1 | u32::from(escaped))
+    }
+}
+
 pub(super) fn chars_equal(mut a: Characters<'_>, mut b: Characters<'_>) -> Result<bool> {
     loop {
         let c = a.next_scalar()?;

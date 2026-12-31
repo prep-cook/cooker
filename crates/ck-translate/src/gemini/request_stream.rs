@@ -59,9 +59,11 @@ impl Ingress {
             },
         )?;
         codec::internal::committed(&mut self.reader, record)?;
-        let (record, spans) =
-            self.emitter
-                .emit_field(owner, |e| e.bytes(b"\"\""), |e| e.bytes(b"{}").map(|()| false))?;
+        let (record, spans) = self.emitter.emit_field(
+            owner,
+            |e| e.bytes(b"\"\"").map(|()| None),
+            |e| e.bytes(b"{}").map(|()| false),
+        )?;
         let lease = codec::internal::committed(&mut self.reader, record)?;
         let root = input.document.root();
         input.document.bind_field(owner, root, lease, spans)?;

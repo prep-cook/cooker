@@ -74,7 +74,15 @@ impl Input {
             )?;
             codec::internal::committed(reader, record)?;
             let root = self.pending.document.root();
-            publish_field(&mut self.pending.document, root, &[], media, emitter, owner, reader)?;
+            publish_field(
+                &mut self.pending.document,
+                root,
+                (b"", &[]),
+                media,
+                emitter,
+                owner,
+                reader,
+            )?;
             self.started = true;
         }
         // Model is independent of input/instructions ordering and needs no native rewrite.
@@ -87,7 +95,7 @@ impl Input {
             publish_field(
                 doc,
                 model,
-                &[Some(Component::Name(Name::Static("model")))],
+                (b"", &[Some(Component::Name(Name::Static("model")))]),
                 media,
                 emitter,
                 owner,

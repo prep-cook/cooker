@@ -286,7 +286,7 @@ pub(super) fn preserve_request_field(
     carrier: Option<&'static str>,
 ) -> Result<usize> {
     let parent = doc.node(field)?.parent.ok_or(Error::Schema)?;
-    let lease = crate::codec::encode::scratch(owner, |e| pointer(doc, field, e))?;
+    let lease = crate::codec::encode::scratch(owner, |e| pointer(doc, field, e).map(drop))?;
     let pointer = doc.import_json(owner, lease)?;
     let x = doc.required(doc.root(), "x_ck")?;
     let original = doc.required(x, "original")?;
