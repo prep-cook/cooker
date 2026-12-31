@@ -69,7 +69,7 @@ pub fn capture_xai(doc: &mut Document, owner: &mut Writer, field: usize) -> Resu
     if !doc.name_is(name, "search_parameters")? && !doc.name_is(name, "compaction_trigger")? {
         return Ok(None);
     }
-    let lease = encode::scratch(owner, |e| pointer(doc, field, e))?;
+    let lease = encode::scratch(owner, |e| pointer(doc, field, e).map(drop))?;
     let path = doc.import_json(owner, lease)?;
     let list = isolated_list(doc, "xai", "parameters")?;
     let entry = doc.add(None, Value::Object)?;
@@ -101,8 +101,19 @@ pub fn bound_lists(doc: &Document, x: usize) -> Result<[Option<usize>; BOUND_LIS
 /// Native carriers a binding may name. `shape` marks a native result object shape.
 pub const CARRIERS: [&str; 4] = ["image_url", "input_audio", "file", "shape"];
 
-/// Write a node's absolute JSON pointer without copying its path to the heap.
-pub fn pointer(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+/// The member name that ends a written pointer: the `len` bytes before its closing quote, so
+/// that the name can be bound to them without reading them back.
+#[derive(Clone, Copy)]
+pub struct Tail {
+    pub(crate) name: Name,
+    pub(crate) len: u64,
+    /// Whether those bytes hold an escape.
+    pub(crate) escaped: bool,
+}
+
+/// Write a node's absolute JSON pointer without copying its path to the heap. Returns the name
+/// it ends in, or `None` for the root and an array element.
+pub fn pointer(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<Option<Tail>> {
     write_pointer(doc, node, e, |parent, node| doc.element_index(parent, node))
 }
 
@@ -111,7 +122,7 @@ fn write_pointer(
     mut node: usize,
     e: &mut Encoder<'_, '_>,
     position: impl Fn(usize, usize) -> Result<usize>,
-) -> Result<()> {
+) -> Result<Option<Tail>> {
     let mut path = [None; 128];
     let mut depth = 0;
     while let Some(parent) = doc.node(node)?.parent {
@@ -120,22 +131,37 @@ fn write_pointer(
         node = parent;
     }
     e.bytes(b"\"")?;
+    let mut tail = None;
     for entry in path[..depth].iter().rev() {
         let (parent, node) = entry.ok_or(Error::Schema)?;
         e.bytes(b"/")?;
         if matches!(doc.node(parent)?.value, Value::Array) {
             e.unsigned(position(parent, node)? as u64)?;
+            tail = None;
         } else {
-            write_pointer_segment(doc, doc.node(node)?.name.ok_or(Error::Schema)?, e)?;
+            let name = doc.node(node)?.name.ok_or(Error::Schema)?;
+            tail = Some(write_pointer_segment(doc, name, e)?);
         }
     }
-    e.bytes(b"\"")
+    e.bytes(b"\"")?;
+    Ok(tail)
 }
 
 /// Write a member name as one RFC 6901 segment inside a JSON pointer string. A name whose
 /// stored bytes are contiguous and need no JSON escape is copied in unescaped runs; any other
 /// name is decoded one scalar at a time.
-pub fn write_pointer_segment(doc: &Document, name: Name, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub fn write_pointer_segment(doc: &Document, name: Name, e: &mut Encoder<'_, '_>) -> Result<Tail> {
+    let start = e.mark();
+    let escaped = write_name_bytes(doc, name, e)?;
+    Ok(Tail {
+        name,
+        len: e.mark() - start,
+        escaped,
+    })
+}
+
+/// Writes the segment and returns whether it holds an escape.
+fn write_name_bytes(doc: &Document, name: Name, e: &mut Encoder<'_, '_>) -> Result<bool> {
     let encoded = matches!(name, Name::Pointer(..));
     let raw = match name {
         Name::Static(name) => Some(name.as_bytes()),
@@ -149,7 +175,8 @@ pub fn write_pointer_segment(doc: &Document, name: Name, e: &mut Encoder<'_, '_>
     if let Some(bytes) = raw.filter(|bytes| plain(bytes, encoded)) {
         if encoded {
             // A pointer name is the stored pointer's last segment, already encoded.
-            return e.bytes(bytes);
+            e.bytes(bytes)?;
+            return Ok(bytes.contains(&b'~'));
         }
         let mut start = 0;
         for (index, &byte) in bytes.iter().enumerate() {
@@ -162,17 +189,22 @@ pub fn write_pointer_segment(doc: &Document, name: Name, e: &mut Encoder<'_, '_>
             e.bytes(escape)?;
             start = index + 1;
         }
-        return e.bytes(&bytes[start..]);
+        e.bytes(&bytes[start..])?;
+        // Every replacement moves `start` past the byte it replaced.
+        return Ok(start != 0);
     }
     let mut chars = doc.name_chars(name)?;
+    let mut escaped = false;
     while let Some(c) = chars.next_scalar()? {
+        let before = e.mark();
         match c {
             '~' => e.bytes(b"~0")?,
             '/' => e.bytes(b"~1")?,
             c => e.escaped(c.encode_utf8(&mut [0; 4]))?,
         }
+        escaped |= e.mark() - before != c.len_utf8() as u64;
     }
-    Ok(())
+    Ok(escaped)
 }
 
 /// Whether `bytes` hold no JSON escape and no byte that needs one and, once `encoded`, only

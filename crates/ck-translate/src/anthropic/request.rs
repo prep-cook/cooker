@@ -91,7 +91,7 @@ impl Ingress {
         crate::request_records::publish_fields(
             &mut doc,
             root,
-            &mut [None; 128],
+            &mut crate::request_records::Trail::new(),
             (0, &self.media),
             &mut self.emitter,
             owner,

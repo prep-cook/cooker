@@ -2,9 +2,10 @@ use ck_stream::{Position, Record, Writer};
 
 use super::{
     Error, Result, ValidatedRequest,
-    document::{Document, Value},
+    document::{Digest, Document, Value},
     encode::{self, Encoder},
     media::{self, Media},
+    provenance::Tail,
     source::Span,
 };
 
@@ -162,6 +163,8 @@ pub fn write_field_value(
 #[derive(Clone, Copy, Debug)]
 pub struct FieldSpans {
     pub(crate) pointer: Span,
+    /// The pointer's last segment and its digest, when that segment is a member name.
+    pub(crate) name: Option<(Span, Digest)>,
     pub(crate) value: Option<Span>,
 }
 
@@ -181,6 +184,8 @@ const MAX_POINTER_BYTES: u64 = 16 << 20;
 /// stream identity, start/end fencing and terminal publication.
 pub struct Emitter {
     identity: Identity,
+    /// What every event holds between its two sequence numbers; the identity alone decides it.
+    head: Vec<u8>,
     sequence: u64,
     end: Option<Position>,
     started: bool,
@@ -193,6 +198,7 @@ impl Emitter {
     pub fn new(identity: Identity) -> Self {
         Self {
             identity,
+            head: head(identity),
             sequence: 0,
             end: None,
             started: false,
@@ -224,7 +230,7 @@ impl Emitter {
     pub fn emit_field(
         &mut self,
         output: &mut Writer,
-        pointer: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
+        pointer: impl Fn(&mut Encoder<'_, '_>) -> Result<Option<Tail>>,
         value: impl Fn(&mut Encoder<'_, '_>) -> Result<bool>,
     ) -> Result<(Record, FieldSpans)> {
         let spans = std::cell::Cell::new(None);
@@ -235,13 +241,19 @@ impl Emitter {
             |e| {
                 e.bytes(b",\"pointer\":")?;
                 let start = e.mark();
-                pointer(e)?;
+                let tail = pointer(e)?;
                 let pointer = Span { start, end: e.mark() };
+                let name = tail.map(|tail| {
+                    // The segment ends before the closing quote.
+                    let end = pointer.end - 1;
+                    let start = end - tail.len;
+                    (Span { start, end }, tail.name.pointer_digest(tail.escaped))
+                });
                 e.bytes(b",\"value\":")?;
                 let start = e.mark();
                 let scalar = value(e)?;
                 let value = scalar.then(|| Span { start, end: e.mark() });
-                spans.set(Some(FieldSpans { pointer, value }));
+                spans.set(Some(FieldSpans { pointer, name, value }));
                 Ok(())
             },
             |_| Ok(()),
@@ -372,18 +384,11 @@ impl Emitter {
         }
         encoder.bytes(b"id: ")?;
         encoder.unsigned(self.sequence)?;
-        encoder.bytes(b"\ndata: {\"x_ck\":{\"v\":1,\"request_id\":")?;
-        encoder.string(self.identity.request_id.as_str())?;
-        encoder.bytes(b",\"stream_id\":")?;
-        encoder.string(self.identity.stream_id.as_str())?;
-        encoder.bytes(b",\"attempt\":")?;
-        encoder.unsigned(self.identity.attempt)?;
-        encoder.bytes(b",\"seq\":")?;
+        encoder.bytes(&self.head)?;
         encoder.unsigned(self.sequence)?;
-        encoder.bytes(b",\"direction\":")?;
-        encoder.string(match self.identity.direction {
-            Direction::Request => "request",
-            Direction::Response => "response",
+        encoder.bytes(match self.identity.direction {
+            Direction::Request => b",\"direction\":\"request\"".as_slice(),
+            Direction::Response => b",\"direction\":\"response\"".as_slice(),
         })?;
         write_scope(encoder, scope)?;
         provenance(encoder)?;
@@ -391,6 +396,20 @@ impl Emitter {
         payload(encoder)?;
         encoder.bytes(b"}\n\n")
     }
+}
+
+fn head(identity: Identity) -> Vec<u8> {
+    let write = |e: &mut Encoder<'_, '_>| {
+        e.bytes(b"\ndata: {\"x_ck\":{\"v\":1,\"request_id\":")?;
+        e.string(identity.request_id.as_str())?;
+        e.bytes(b",\"stream_id\":")?;
+        e.string(identity.stream_id.as_str())?;
+        e.bytes(b",\"attempt\":")?;
+        e.unsigned(identity.attempt)?;
+        e.bytes(b",\"seq\":")
+    };
+    // Two bounded ids and a number written to a vector cannot fail.
+    encode::owned(write, |_| true).unwrap().unwrap()
 }
 
 fn write_scope(encoder: &mut Encoder<'_, '_>, scope: Scope) -> Result<()> {
