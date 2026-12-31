@@ -90,7 +90,7 @@ Press Check all quotas on the Accounts page, or Check quota in an account's pane
   <img src="img/quotas-light.webp" alt="A Claude account's panel on the Accounts page: its actions, what is left of its current session and week, then its settings" width="880">
 </picture>
 
-Each row shows how much is left and when it resets. Codex accounts show their 5-hour and weekly windows. Between checks, the proxy also reads the limit headers that Codex sends with every response, so the Overview can show Codex limits without a check.
+Each row shows how much is left and when it resets. Codex accounts show their 5-hour and weekly windows. xAI accounts show their weekly and monthly limits and the plan. Between checks, the proxy also reads the limit headers that Codex sends with every response, so the Overview can show Codex limits without a check.
 
 ## Per-account proxies and request shaping
 

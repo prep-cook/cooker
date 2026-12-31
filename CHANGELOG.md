@@ -6,6 +6,16 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.9] - 2026-12-31
+
+### Added
+
+- The dashboard is gnocchi 0.1.0-alpha.18. "Check quota" works for a signed-in xAI account: it shows the weekly and monthly limit, when each resets, and the plan.
+
+### Changed
+
+- Requests of a signed-in xAI account name version 1.0.122 of the Grok CLI, the current release, instead of 1.0.44. (#155)
+
 ## [0.1.0-alpha.8] - 2026-12-31
 
 ### Fixed
@@ -110,7 +120,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...HEAD
+[0.1.0-alpha.9]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...v0.1.0-alpha.9
 [0.1.0-alpha.8]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...v0.1.0-alpha.8
 [0.1.0-alpha.7]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...v0.1.0-alpha.7
 [0.1.0-alpha.6]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.4...v0.1.0-alpha.6
