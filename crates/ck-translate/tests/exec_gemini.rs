@@ -23,10 +23,10 @@ const LIMIT: u64 = 1 << 20;
 
 const SSE: &str = concat!(
     "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hel\"}]},\"index\":0}],",
-    "\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"r1\"}\r\n\r\n",
+    "\"modelVersion\":\"gemini-2.5-pro\",\"createTime\":\"2026-11-15T00:00:00Z\",\"responseId\":\"r1\"}\r\n\r\n",
     "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"lo\"}]},\"finishReason\":\"STOP\",",
     "\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":2,\"totalTokenCount\":5},",
-    "\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"r1\"}\r\n\r\n",
+    "\"modelVersion\":\"gemini-2.5-pro\",\"createTime\":\"2026-11-15T00:00:00Z\",\"responseId\":\"r1\"}\r\n\r\n",
 );
 const JSON: &str = concat!(
     "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"finishReason\":\"STOP\",",
