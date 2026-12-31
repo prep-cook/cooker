@@ -22,6 +22,8 @@ pub(crate) struct State {
     pub(crate) generation: u32,
     /// Upstream dispatches so far.
     pub(crate) dispatched: u64,
+    /// The last dispatch before each credential's latest cooldown reset, by id.
+    pub(crate) resets: HashMap<String, u64>,
     /// Credentials whose refresh after an upstream 401 failed with `invalid_grant` while
     /// the refused tokens were still current, by id, with those tokens' fingerprint and
     /// the words that say why.
@@ -321,6 +323,7 @@ impl State {
         self.cooldowns.retain(|(id, _), _| credentials.contains(&id.as_str()));
         self.probes.retain(|id, _| credentials.contains(&id.as_str()));
         self.rejected.retain(|id, _| credentials.contains(&id.as_str()));
+        self.resets.retain(|id, _| credentials.contains(&id.as_str()));
     }
 }
 
@@ -447,6 +450,7 @@ impl State {
             .collect();
         models.sort();
         self.cooldowns.retain(|(cid, _), _| cid != id);
+        self.resets.insert(id.to_owned(), self.dispatched);
         // A reset credential is probed again under `soonest-reset`; affinity is kept.
         self.probes.remove(id);
         models

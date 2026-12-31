@@ -184,7 +184,7 @@ fn verify() -> Reply {
 async fn verification_link_is_management_only_and_clears_on_reset_success_and_sign_in() {
     let up = StreamUpstream::start([verify(), verify(), Reply::json(GOOGLE_OK), verify()]).await;
     let server = google(&up.url(), false);
-    let (_, body) = ordinary_chat(&server).await;
+    let (_, body) = ordinary_chat(&server, "gemini-3-flash").await;
     assert!(!String::from_utf8_lossy(&body).contains(LINK));
     let rt = &server.state.rt;
     let (_, _, detail) = send(&server, ("GET", ONE), &[], "").await;
@@ -215,15 +215,14 @@ async fn verification_link_is_management_only_and_clears_on_reset_success_and_si
     assert_eq!(rt.store().verification_url("a.json"), None);
 }
 
-async fn ordinary_chat(server: &Served) -> (StatusCode, Bytes) {
+async fn ordinary_chat(server: &Served, model: &str) -> (StatusCode, Bytes) {
+    let chat = json!({"model": model, "messages": [{"role": "user", "content": "Hi"}]});
     let call = Request::builder()
         .method("POST")
         .uri("/v1/chat/completions")
         .header("content-type", "application/json")
         .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 1))))
-        .body(Body::from(
-            r#"{"model":"gemini-3-flash","messages":[{"role":"user","content":"Hi"}]}"#,
-        ))
+        .body(Body::from(chat.to_string()))
         .unwrap();
     let response = server.app.clone().oneshot(call).await.unwrap();
     let status = response.status();
@@ -237,8 +236,29 @@ async fn a_test_recovers_the_executors_short_cooldown() {
     let server = google(&up.url(), false);
     assert_eq!(test(&server, TEST, MODEL).await["status"], 429);
     assert_eq!(test(&server, TEST, MODEL).await["ok"], true);
-    assert_eq!(ordinary_chat(&server).await.0, StatusCode::OK);
+    assert_eq!(ordinary_chat(&server, "gemini-3-flash").await.0, StatusCode::OK);
     assert_eq!(up.requests(), 3);
+}
+
+#[tokio::test]
+async fn a_limit_answered_after_a_reset_leaves_the_account_usable() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let limit = Reply::status(429, "application/json", "{}")
+        .header("retry-after", "86400")
+        .pause_reply(release.clone());
+    let up = StreamUpstream::start([limit, Reply::json(OK)]).await;
+    let server = kimi(&up);
+    let mut pending = Box::pin(ordinary_chat(&server, "kimi-k2"));
+    tokio::select! {
+        answer = &mut pending => panic!("ended before the reset: {answer:?}"),
+        () = up.received(0) => {}
+    }
+    let reset = format!("{ONE}/cooldown/reset");
+    assert_eq!(send(&server, ("POST", &reset), &[], "").await.0, 200);
+    release.notify_one();
+    assert_eq!(pending.await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert!(server.state.rt.cooldowns("a.json").is_empty());
+    assert_eq!(ordinary_chat(&server, "kimi-k2").await.0, StatusCode::OK);
 }
 
 #[tokio::test]
