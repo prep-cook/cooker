@@ -84,6 +84,16 @@ impl Capability for CodexCapability {
     }
 }
 
+pub(crate) fn response_view<'a>(
+    attempt: &Attempt<'a>,
+    request: &Request<'_>,
+) -> Result<(View<'a>, Settings), ExecError> {
+    let view = View::for_responses(attempt.credential, attempt.cfg, request.client.headers)?
+        .with_session(crate::session::cpa_session_id(request.client.session));
+    let settings = Settings::scoped(attempt.cfg, &view);
+    Ok((view, settings))
+}
+
 impl Execute for CodexExecutor {
     type Capability = CodexCapability;
     type Ingress = CodexIngress;
@@ -106,14 +116,15 @@ impl Execute for CodexExecutor {
             Operation::Media(media) => return self.serve_images(attempt, request, streams, media).await,
             _ => {}
         }
-        crate::codex_siwc::require_token(attempt.credential)?;
+        let context = response_view(attempt, request)?;
         let stream = streaming(request.validated().view().document).map_err(encoding)?;
         let upload = Upload::park(encode(&request.validated(), streams.request, true)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let call = if stream { Call::Stream } else { Call::NonStream };
         let scratch = streams.response.allocator();
         let ingress = generation(streams.response, attempt)?;
-        self.generate_http(&shaped, upload, call, scratch, ingress).await
+        self.generate_http(&shaped, context, upload, call, scratch, ingress)
+            .await
     }
 
     async fn count_tokens(
@@ -131,7 +142,7 @@ impl Execute for CodexExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
-        crate::codex_siwc::require_token(attempt.credential)?;
+        let (view, settings) = response_view(attempt, request)?;
         let upload = Upload::park(encode(&request.validated(), streams.request, false)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let ingress = Ingress::new(
@@ -142,7 +153,6 @@ impl Execute for CodexExecutor {
             SCANNER_MAX_LINE as u64,
         )
         .map_err(encoding)?;
-        let (view, settings) = shaped.view();
         let mut body = shaped.compact(upload, &view, &settings)?;
         let upstream = self
             .post_shaped(&view, &settings, &mut body, Call::Compact, request.client.usage)
@@ -167,12 +177,12 @@ impl CodexExecutor {
     pub(crate) async fn generate_http(
         &self,
         shape: &Shape<'_>,
+        (view, settings): (View<'_>, Settings),
         upload: Upload,
         call: Call,
         scratch: Writer,
         ingress: CodexIngress,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
-        let (view, settings) = shape.view();
         let mut body = shape.generate(upload, &view, &settings, call, &self.replay)?;
         let ingress = ingress.with_tools(&body.text);
         let upstream = self
@@ -389,14 +399,6 @@ impl<'r> Shape<'r> {
             derived_session: client.derived_session,
             principal: &client.caller.principal,
         }
-    }
-
-    /// The credential's view with the request's explicit session, and its settings.
-    pub(crate) fn view(&self) -> (View<'r>, Settings) {
-        let session = crate::session::cpa_session_id(self.request.client.session);
-        let view = View::for_request(self.attempt.credential, self.attempt.cfg).with_session(session);
-        let settings = Settings::scoped(self.attempt.cfg, &view);
-        (view, settings)
     }
 
     /// The model suffix's thinking on `body`, already in `target`'s protocol and edited in place.

@@ -171,12 +171,29 @@ pub(crate) struct View<'a> {
 impl<'a> View<'a> {
     /// The view one request uses, with its effective proxy.
     pub fn for_request(credential: &'a Credential, cfg: &Config) -> Self {
-        Self {
-            proxy: crate::proxy::Proxy::effective(credential, cfg),
-            chatgpt_keep_alive: chatgpt_keep_alive(cfg),
-            handshake: cfg.tls_handshake_timeout(),
-            ..Self::new(credential)
+        Self::new(credential).with_config(cfg)
+    }
+
+    /// First-party clients use the account's own token and endpoint even when SIWC is enabled.
+    pub(crate) fn for_responses(
+        credential: &'a Credential,
+        cfg: &Config,
+        headers: &HeaderMap,
+    ) -> Result<Self, ExecError> {
+        let siwc = crate::codex_siwc::enabled(credential)
+            && !crate::wire_codex_client::is_codex_client_user_agent(header(headers, "user-agent"));
+        let view = Self::select(credential, siwc);
+        if view.siwc {
+            crate::codex_siwc::require_access(view.token)?;
         }
+        Ok(view.with_config(cfg))
+    }
+
+    fn with_config(mut self, cfg: &Config) -> Self {
+        self.proxy = crate::proxy::Proxy::effective(self.credential, cfg);
+        self.chatgpt_keep_alive = chatgpt_keep_alive(cfg);
+        self.handshake = cfg.tls_handshake_timeout();
+        self
     }
 
     /// Binds the request's explicit session for `$CPA-SESSION-ID` custom headers.
@@ -186,9 +203,12 @@ impl<'a> View<'a> {
     }
 
     pub fn new(credential: &'a Credential) -> Self {
+        Self::select(credential, crate::codex_siwc::enabled(credential))
+    }
+
+    fn select(credential: &'a Credential, siwc: bool) -> Self {
         let attr = |k: &str| credential.attributes.get(k).map(String::as_str).unwrap_or_default();
         let api_key = attr("api_key");
-        let siwc = crate::codex_siwc::enabled(credential);
         // `codexCreds`: a Sign in with ChatGPT credential sends its nested token to the
         // OpenAI API unless `base_url` names another endpoint.
         let (token, base_url) = if siwc {

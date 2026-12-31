@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Call, Shape};
+use super::{Call, Settings, Shape, View, request};
 use crate::codec::anthropic::request::{AnthropicCapability, Budget};
 use crate::codec::document::Document;
 use crate::codec::event::{Direction, Identity, LocalId};
@@ -302,6 +302,66 @@ fn credential(document: serde_json::Value) -> Credential {
         .unwrap()
 }
 
+#[test]
+fn vscode_http_and_compact_authorization() {
+    check_authorization(Call::Stream);
+    check_authorization(Call::Compact);
+}
+
+#[test]
+fn vscode_websocket_authorization() {
+    check_authorization(Call::Websocket);
+}
+
+fn check_authorization(call: Call) {
+    let cfg = ck_config::Config::parse("{}").unwrap();
+    let account = credential(json!({
+        "type": "codex", "use_siwc": true, "access_token": "outer",
+        "siwc": {"access_token": "nested"}
+    }));
+    for (ua, first_party) in [
+        (Some("codex_vscode/1.0"), true),
+        (Some("codex_vscode"), true),
+        (Some("codex_vscode (Linux)"), true),
+        (Some(" Codex_VSCode\t(Linux)"), true),
+        (Some("codex_vscode_other/1"), false),
+        (Some("proxy codex_vscode/1"), false),
+        (Some("codex_cli_rs/1.0"), true),
+        (None, false),
+    ] {
+        let mut client = http::HeaderMap::new();
+        if let Some(ua) = ua {
+            client.insert("user-agent", ua.parse().unwrap());
+        }
+        let view = View::for_responses(&account, &cfg, &client).unwrap();
+        let settings = Settings::scoped(&cfg, &view);
+        let sent = match call {
+            Call::Websocket => request::ws_headers(&view, &settings, &client, "{}", "m", None, true),
+            _ => request::http_headers(&view, &settings, &client, "{}", "m", None, call != Call::Compact),
+        };
+        let expected = if first_party { "Bearer outer" } else { "Bearer nested" };
+        assert!(request::header(&sent, "authorization") == expected, "{call:?} {ua:?}");
+        let base = if first_party {
+            request::DEFAULT_BASE_URL
+        } else {
+            crate::codex_siwc::RESOURCE
+        };
+        assert_eq!(view.base_url, base, "{call:?} {ua:?}");
+    }
+}
+
+#[test]
+fn vscode_does_not_require_an_unused_siwc_token() {
+    let cfg = ck_config::Config::parse("{}").unwrap();
+    let account = credential(json!({"type": "codex", "use_siwc": true, "access_token": "outer"}));
+    let mut client = http::HeaderMap::new();
+    let error = View::for_responses(&account, &cfg, &client).err().unwrap();
+    assert_eq!(error.status, 401);
+    client.insert("user-agent", "codex_vscode/1.0".parse().unwrap());
+    let view = View::for_responses(&account, &cfg, &client).unwrap();
+    assert!(!view.siwc);
+}
+
 fn credentials() -> [Credential; 3] {
     let account = json!({"type":"codex","access_token":"fixture","plan_type":"plus"});
     let oauth = credential(account.clone());
@@ -422,7 +482,9 @@ impl Fixture {
         let request = Request::owned(document(&mut owner, protocol), client);
         let upload = Upload::park(body.clone());
         let shape = Shape::new(&attempt, &request, &upload).unwrap();
-        let (view, settings) = shape.view();
+        // Pin body edits for each credential kind independently of client token selection.
+        let view = View::for_request(attempt.credential, attempt.cfg);
+        let settings = Settings::scoped(attempt.cfg, &view);
         let shaped = match call {
             Call::Compact => shape.compact(upload, &view, &settings),
             call => shape.generate(upload, &view, &settings, call, &self.cache),
