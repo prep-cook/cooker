@@ -17,6 +17,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
 
 use crate::codex_json::{delete, set_bool_if_different, set_raw, set_str};
+use crate::codex_upload::Upload;
 
 mod body;
 mod headers;
@@ -26,8 +27,8 @@ mod schema;
 mod tests;
 
 pub(crate) use body::{
-    ensure_image_tool, ensure_web_search_for_history, explicit_instructions, normalize_parallel_tool_calls,
-    sanitize_reasoning, siwc_body,
+    declares_web_search, ensure_image_tool, ensure_web_search_for_history, explicit_instructions,
+    normalize_parallel_tool_calls, sanitize_reasoning, siwc_body,
 };
 pub(crate) use headers::{custom_headers, http_headers, image_headers, ws_headers};
 pub(crate) use input_ids::sanitize_input_ids;
@@ -348,10 +349,10 @@ fn apply_payload(
 }
 
 /// A request body after the Codex rules (`codex_shape::shape_body`).
-// ponytail: each rule that rebuilds a changed `input` array still makes body-sized copies.
-// Walking the body once and writing the edits into one output buffer is the way there.
+// ponytail: each rule that rebuilds a changed `input` array still makes input-sized copies.
+// Walking the items once and writing the edits into one output buffer is the way there.
 pub(crate) struct Shaped {
-    pub body: String,
+    pub body: Upload,
     /// The multi-agent v2 optimization renamed the `collaboration` namespace, so upstream
     /// payloads need `crate::wire_codex_client::restore_response`.
     pub optimized: bool,

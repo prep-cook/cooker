@@ -39,6 +39,7 @@ use crate::codex_events::{self as events, Backend, Events};
 use crate::codex_exec::{CodexIngress, Shape, encode, generation, report};
 use crate::codex_quota::{self, QuotaSignals};
 use crate::codex_request::{self as request, Call};
+use crate::codex_upload::Upload;
 use crate::exec_session::{CancelTurn, Turn, Turns};
 use crate::types::{self, Attempt, Body, Request, Streams};
 
@@ -53,7 +54,7 @@ impl Turns for CodexExecutor {
     ) -> Result<Turn<CodexIngress, TurnControl>, ExecError> {
         crate::codex_siwc::require_token(attempt.credential)?;
         let connection = connection(request)?;
-        let body = encode(&request.validated(), streams.request, true)?;
+        let body = Upload::park(encode(&request.validated(), streams.request, true)?);
         let (shape, kept) = (Shape::new(attempt, request, &body)?, body.clone());
         let (view, settings) = shape.view();
         let shaped = shape.generate(body, &view, &settings, Call::Websocket, &self.replay)?;
@@ -84,7 +85,7 @@ impl Turns for CodexExecutor {
         {
             Ok(dialed) => dialed,
             // A refused upgrade sent nothing, so HTTP can send the request once.
-            Err(error) if error.status == 426 && !crate::exec_session::warms_up(&kept) => {
+            Err(error) if error.status == 426 && !crate::exec_session::warms_up(kept.others()) => {
                 let upstream = self.generate_http(&shape, kept, Call::Stream, scratch, ingress).await?;
                 return Ok(Turn { upstream, cancel: None });
             }
