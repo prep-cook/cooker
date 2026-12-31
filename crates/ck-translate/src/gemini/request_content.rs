@@ -194,21 +194,19 @@ fn tool_call(doc: &mut Document, part: usize, call: usize, place: Place, turn: &
     doc.append(calls, part)?;
     doc.set(part, "type", Value::Text("function"))?;
     doc.set(part, "arguments_format", Value::Text("json"))?;
-    if let Some(id) = doc.remove(call, "id")? {
-        doc.append(part, id)?;
-    } else {
+    let id = tool_id(doc, call, part, place.entry, "id")?;
+    if id.is_none() {
         let id = place
             .message_index
             .checked_mul(1_000_000)
             .and_then(|n| n.checked_add(place.index))
             .ok_or(Error::Limit)?;
         doc.set_id(part, "id", media::local_id(b't', id)?)?;
-        doc.set(place.entry, "synthetic_id", Value::Bool(true))?;
     }
     if let Some(args) = doc.member(call, "args")? {
         doc.rename(args, "arguments")?;
     }
-    turn.record(doc, place.message, part, doc.required(call, "name")?)?;
+    turn.call(doc, place.message, part, doc.required(call, "name")?, id)?;
     doc.rename(call, "function")?;
     doc.append(part, call)?;
     doc.set(place.entry, "kind", Value::Text("call"))?;
@@ -219,38 +217,62 @@ fn tool_result(doc: &mut Document, part: usize, result: usize, place: Place, cal
     doc.append(place.content, part)?;
     doc.set(part, "type", Value::Text("tool_result"))?;
     let name = doc.required(result, "name")?;
-    super::string(doc, name)?;
-    if let Some(id) = doc.remove(result, "id")? {
-        calls.answer(doc, name, Some(id))?;
-        doc.rename(id, "tool_call_id")?;
-        doc.append(part, id)?;
-    } else {
-        let linked = calls.answer(doc, name, None)?.ok_or(Error::Schema)?;
-        let id = doc.node(doc.required(linked, "id")?)?.value;
-        doc.set(part, "tool_call_id", id)?;
-        doc.set(place.entry, "synthetic_id", Value::Bool(true))?;
-    }
+    let id = tool_id(doc, result, part, place.entry, "tool_call_id")?;
+    calls.record(doc, part, name, id, true)?;
     doc.rename(result, "result")?;
     doc.append(part, result)?;
     doc.set(place.entry, "kind", Value::Text("result"))?;
     Ok(())
 }
 
+fn tool_id(
+    doc: &mut Document,
+    object: usize,
+    part: usize,
+    entry: usize,
+    canonical: &'static str,
+) -> Result<Option<usize>> {
+    let wire_id = doc.remove(object, "id")?;
+    let mut id = wire_id;
+    for alias in ["call_id", "callId"] {
+        if let Some(node) = doc.member(object, alias)? {
+            super::string(doc, node)?;
+            if let Some(previous) = id {
+                if !doc.equal_strings(previous, node)? {
+                    return Err(Error::Schema);
+                }
+            } else {
+                id = Some(node);
+            }
+        }
+    }
+    if let Some(id) = wire_id {
+        super::string(doc, id)?;
+        doc.rename(id, canonical)?;
+        doc.append(part, id)?;
+        return Ok(Some(id));
+    }
+    // The aliases stay as supplied on native replay; only the canonical ID is new.
+    doc.set(entry, "synthetic_id", Value::Bool(true))?;
+    id.map(|id| doc.set(part, canonical, doc.node(id)?.value)).transpose()
+}
+
 pub(super) struct Calls {
     turn: Option<usize>,
-    entries: Table<Call>,
-    sorted: bool,
+    entries: Table<Tool>,
     hasher: RandomState,
 }
 
 #[derive(Clone, Copy)]
-struct Call {
-    key: u64,
+struct Tool {
+    name_key: u64,
+    id_key: u64,
     order: usize,
     part: usize,
     name: usize,
-    /// On the first call of a run: how many leading calls of the run are answered.
-    taken: usize,
+    id: Option<usize>,
+    result: bool,
+    taken: bool,
 }
 
 impl Calls {
@@ -258,62 +280,160 @@ impl Calls {
         Ok(Self {
             turn: None,
             entries: Table::new(owner)?,
-            sorted: true,
             hasher: RandomState::new(),
         })
     }
-    fn key(&self, doc: &Document, name: usize) -> Result<u64> {
+
+    fn key(&self, doc: &Document, node: usize) -> Result<u64> {
         let mut hasher = self.hasher.build_hasher();
-        let mut chars = doc.chars(name)?;
+        let mut chars = doc.chars(node)?;
         while let Some(c) = chars.next_scalar()? {
             hasher.write_u32(u32::from(c));
         }
         Ok(hasher.finish())
     }
-    /// Adds a call; the first call of a new model turn drops the previous turn's calls.
-    fn record(&mut self, doc: &Document, message: usize, part: usize, name: usize) -> Result<()> {
-        super::string(doc, name)?;
+
+    fn call(&mut self, doc: &mut Document, message: usize, part: usize, name: usize, id: Option<usize>) -> Result<()> {
         if self.turn != Some(message) {
-            while let Some(last) = self.entries.len().checked_sub(1) {
-                self.entries.swap_remove(last);
-            }
+            self.resolve(doc)?;
             self.turn = Some(message);
         }
-        let call = Call {
-            key: self.key(doc, name)?,
+        self.record(doc, part, name, id, false)
+    }
+
+    fn record(&mut self, doc: &Document, part: usize, name: usize, id: Option<usize>, result: bool) -> Result<()> {
+        self.entries.push(Tool {
+            name_key: self.key(doc, name)?,
+            id_key: id.map(|n| self.key(doc, n)).transpose()?.unwrap_or(0),
             order: self.entries.len(),
             part,
             name,
-            taken: 0,
-        };
-        self.entries.push(call)?;
-        self.sorted = false;
+            id,
+            result,
+            taken: false,
+        })?;
         Ok(())
     }
-    /// The first unanswered call named `name`, or the one with `id`, now answered.
-    fn answer(&mut self, doc: &Document, name: usize, id: Option<usize>) -> Result<Option<usize>> {
-        if !self.sorted {
-            self.entries.sort_unstable_by_key(|c| (c.key, c.order));
-            self.sorted = true;
+
+    pub(super) fn resolve(&mut self, doc: &mut Document) -> Result<()> {
+        self.entries.sort_unstable_by_key(|t| t.name_key);
+        let mut entries = &mut self.entries[..];
+        while let Some(first) = entries.first() {
+            let end = entries.partition_point(|t| t.name_key == first.name_key);
+            let (mut run, rest) = entries.split_at_mut(end);
+            while let Some(first) = run.first() {
+                let name = first.name;
+                let count = matching(run, |t| doc.equal_strings(t.name, name))?;
+                let (group, rest) = run.split_at_mut(count);
+                pair_name(doc, group)?;
+                run = rest;
+            }
+            entries = rest;
         }
-        let key = self.key(doc, name)?;
-        let start = self.entries.partition_point(|c| c.key < key);
-        let end = start + self.entries[start..].partition_point(|c| c.key == key);
-        let taken = self.entries.get(start).map_or(0, |c| c.taken);
-        let first = start + taken;
-        for index in first..end {
-            let part = self.entries[index].part;
-            if doc.equal_strings(self.entries[index].name, name)?
-                && id.map_or(Ok(true), |id| doc.equal_strings(doc.required(part, "id")?, id))?
-            {
-                // A hash collision or an explicit id can match a later call; moving the match
-                // to the front keeps the answered calls a prefix and the others in order.
-                self.entries[first..=index].rotate_right(1);
-                self.entries[start].taken = taken + 1;
-                return Ok(Some(self.entries[first].part));
+        while let Some(last) = self.entries.len().checked_sub(1) {
+            self.entries.swap_remove(last);
+        }
+        Ok(())
+    }
+}
+
+// Hashes narrow the search; only equal strings belong to the same group.
+fn matching(entries: &mut [Tool], mut equal: impl FnMut(&Tool) -> Result<bool>) -> Result<usize> {
+    let mut count = 0;
+    for i in 0..entries.len() {
+        if equal(&entries[i])? {
+            entries.swap(count, i);
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn pair_name(doc: &mut Document, entries: &mut [Tool]) -> Result<()> {
+    entries.sort_unstable_by_key(|t| (t.id.is_none(), t.id_key));
+    let end = entries.partition_point(|t| t.id.is_some());
+    let mut explicit = &mut entries[..end];
+    while let Some(first) = explicit.first() {
+        let end = explicit.partition_point(|t| t.id_key == first.id_key);
+        let (mut run, rest) = explicit.split_at_mut(end);
+        while let Some(first) = run.first() {
+            let id = first.id.ok_or(Error::Schema)?;
+            let count = matching(run, |t| doc.equal_strings(t.id.ok_or(Error::Schema)?, id))?;
+            let (group, rest) = run.split_at_mut(count);
+            pair_exact(group);
+            run = rest;
+        }
+        explicit = rest;
+    }
+    entries.sort_unstable_by_key(|t| (t.taken, t.result, t.id.is_some(), t.order));
+    let end = entries.partition_point(|t| !t.taken);
+    let entries = &entries[..end];
+    let (calls, results) = entries.split_at(entries.partition_point(|t| !t.result));
+    pair_remaining(doc, calls, results)
+}
+
+fn pair_exact(group: &mut [Tool]) {
+    group.sort_unstable_by_key(|t| (t.result, t.order));
+    let (calls, results) = group.split_at_mut(group.partition_point(|t| !t.result));
+    let mut calls = calls.iter_mut().peekable();
+    for (index, result) in results.iter_mut().enumerate() {
+        if calls.peek().is_some_and(|call| call.order < result.order) {
+            if let Some(call) = calls.next() {
+                call.taken = true;
+            }
+            result.taken = true;
+        } else if index != 0 {
+            // A repeated ID cannot claim another ID-less call.
+            result.taken = true;
+        }
+    }
+}
+
+fn pair_remaining(doc: &mut Document, calls: &[Tool], results: &[Tool]) -> Result<()> {
+    let (mut calls, mut explicit_calls) = calls.split_at(calls.partition_point(|t| t.id.is_none()));
+    let (mut results, mut explicit_results) = results.split_at(results.partition_point(|t| t.id.is_none()));
+    while let Some(call) = earlier(calls.first(), explicit_calls.first()) {
+        if results.first().is_some_and(|result| result.order < call.order) {
+            return Err(Error::Schema);
+        }
+        explicit_results = &explicit_results[explicit_results.partition_point(|result| result.order < call.order)..];
+        let result = if call.id.is_some() {
+            explicit_calls = &explicit_calls[1..];
+            results.split_off_first()
+        } else {
+            // An explicit result may stand alone. A result without an ID needs a call.
+            let needed = results.len().saturating_sub(explicit_calls.len());
+            let spare = calls.len().saturating_sub(needed);
+            let explicit = explicit_results.first().filter(|_| spare > 0);
+            // Reserve enough calls and results for the remaining explicit IDs before pairing two missing IDs.
+            let can_pair = calls.len() > spare.min(explicit_results.len()) && needed > 0;
+            calls = &calls[1..];
+            match earlier(results.first().filter(|_| can_pair), explicit) {
+                Some(t) if t.id.is_some() => explicit_results.split_off_first(),
+                Some(_) => results.split_off_first(),
+                None => None,
+            }
+        };
+        if let Some(result) = result {
+            if let Some(id) = result.id {
+                doc.replace(doc.required(call.part, "id")?, doc.node(id)?.value)?;
+            } else {
+                let id = doc.node(doc.required(call.part, "id")?)?.value;
+                doc.set(result.part, "tool_call_id", id)?;
             }
         }
-        Ok(None)
+    }
+    if !results.is_empty() {
+        return Err(Error::Schema);
+    }
+    Ok(())
+}
+
+fn earlier<'a>(a: Option<&'a Tool>, b: Option<&'a Tool>) -> Option<&'a Tool> {
+    match (a, b) {
+        (Some(a), Some(b)) if a.order < b.order => Some(a),
+        (_, Some(b)) => Some(b),
+        (a, None) => a,
     }
 }
 

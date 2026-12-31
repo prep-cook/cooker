@@ -231,6 +231,13 @@ fn request_diff(client: &str, id: &str, ours: &Value, go: Option<&Value>, inject
             if client == "gemini" {
                 sort_tools(&mut ours);
                 sort_tools(&mut go);
+                for step in go["input"].as_array_mut().into_iter().flatten() {
+                    if step["type"] == "function_call"
+                        && let Some(id) = step.as_object_mut().unwrap().remove("call_id")
+                    {
+                        step["id"] = id;
+                    }
+                }
             }
             diff(&ours, &go, "", &mut paths)
         }
@@ -325,8 +332,8 @@ request claude equal: 172\n\
 request gemini both_refuse: 1\n\
 request gemini both_refuse_client: 5\n\
 request gemini client_refuses: 38\n\
-request gemini differs: 3\n\
-request gemini equal: 122\n\
+request gemini differs: 4\n\
+request gemini equal: 121\n\
 request gemini fence_refuses: 1\n\
 request openai both_refuse: 6\n\
 request openai both_refuse_client: 1\n\
@@ -568,8 +575,12 @@ const ACCEPTED_REQUEST_DIFFERENCES: &[(&str, &str)] = &[
     (r#"tools/choice/{"type":"none"}:291"#, KEPT_NONE),
     ("claude-interactions/choice/none:331", KEPT_NONE),
     (
+        "TestConvertGeminiRequestToInteractionsFunctionCall:559:1",
+        "the call and result share a generated ID",
+    ),
+    (
         "gemini/15:130",
-        "a Gemini client's signed thought: Go sent its text alone; the egress sends its signature too",
+        "the thought keeps its signature and the call and result carry their generated ID",
     ),
     (
         "gemini-interactions/config/thinking:148",

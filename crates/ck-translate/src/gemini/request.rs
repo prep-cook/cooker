@@ -331,7 +331,7 @@ fn messages(owner: &mut Writer, doc: &mut Document) -> Result<()> {
         super::request_content::normalize(owner, doc, n, index, &mut calls)?;
         index += 1;
     }
-    Ok(())
+    calls.resolve(doc)
 }
 
 fn normalize_tools(doc: &mut Document, tools: usize, x: usize) -> Result<()> {
