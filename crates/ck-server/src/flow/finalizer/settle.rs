@@ -178,6 +178,27 @@ impl Finalizer {
         attempt_log::note(&self.call.origin, target, seen.answered, status, error);
     }
 
+    /// Completes the lease left here with the attempt's result. A committed attempt's result is
+    /// the producer's outcome. One cut off because its client left, or by a shutdown, has none:
+    /// its lease is dropped. So is the lease of a turn dropped before it committed, unless the
+    /// producer failed.
+    pub(super) async fn conclude(
+        &self,
+        lease: oneshot::Receiver<Handed>,
+        target: &Target,
+        result: &Result<(), ExecError>,
+        unfinished: bool,
+        answered: bool,
+    ) {
+        let failed = answered && result.is_err();
+        if let Ok((lease, any_outcome)) = lease.await
+            && !unfinished
+            && (any_outcome || failed)
+        {
+            lease.complete(self.selected(target, result));
+        }
+    }
+
     /// Whether the attempt was cut off, so its outcome says nothing of the credential.
     pub(super) fn unfinished(&self, streams: &Streams, result: &Result<(), ExecError>) -> bool {
         // Before the upstream answered only `result` tells: the dropped start ends the stream

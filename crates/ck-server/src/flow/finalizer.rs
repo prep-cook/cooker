@@ -72,8 +72,9 @@ pub(super) struct Parts {
     /// The settlement gate: opened once the attempt is settled in memory. Dropped unopened
     /// (an unwinding finalizer), it releases its waiters too.
     pub(super) settled: watch::Sender<bool>,
-    /// The lease of an attempt that committed; dropped unsent otherwise.
-    pub(super) lease: oneshot::Receiver<Lease>,
+    /// The lease of an attempt that committed or whose turn was dropped; the sender is dropped
+    /// unsent otherwise.
+    pub(super) lease: oneshot::Receiver<Handed>,
 }
 
 /// What the finalizer learned of its attempt so far.
@@ -238,11 +239,8 @@ impl Finalizer {
         drop(attempt.request);
         // Even without a client, the usage reader protects the exchange through settlement.
         drop((usage_reader, streams));
-        // A committed attempt's selection result is the producer's outcome. One cut off because
-        // its client left, or by a shutdown, has none: its lease is dropped.
-        if let Some(lease) = lease.await.ok().filter(|_| !unfinished) {
-            lease.complete(this.selected(target, &result));
-        }
+        this.conclude(lease, target, &result, unfinished, seen.answered.is_some())
+            .await;
     }
 
     /// What the scheduler learns of the attempt.

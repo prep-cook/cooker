@@ -161,21 +161,26 @@ impl Lease {
     }
 }
 
+/// A lease left to its attempt's finalizer, and whether that reports any outcome. If not, the
+/// turn was dropped with its client, and only a failure of the producer is still a result.
+pub(super) type Handed = (Lease, bool);
+
 /// A lease in the hands of the turn while its attempt runs. Dropped with a turn whose client
-/// left, it goes to the attempt's finalizer if that reads on for the usage.
+/// left, it goes to the attempt's finalizer.
 pub(super) struct Held {
     lease: Option<Lease>,
-    finalizer: Option<oneshot::Sender<Lease>>,
-    /// Dropping it leaves the lease to the finalizer.
-    leaves: bool,
+    finalizer: Option<oneshot::Sender<Handed>>,
+    /// Whether the finalizer reports any outcome: it reads on for the usage, or the attempt
+    /// committed.
+    any_outcome: bool,
 }
 
 impl Held {
-    pub(super) fn new(lease: Lease, finalizer: oneshot::Sender<Lease>, drains: bool) -> Self {
+    pub(super) fn new(lease: Lease, finalizer: oneshot::Sender<Handed>, drains: bool) -> Self {
         Self {
             lease: Some(lease),
             finalizer: Some(finalizer),
-            leaves: drains,
+            any_outcome: drains,
         }
     }
 
@@ -185,7 +190,7 @@ impl Held {
 
     /// Leaves the lease to the finalizer.
     pub(super) fn hand_over(mut self) {
-        self.leaves = true;
+        self.any_outcome = true;
     }
 }
 
@@ -205,10 +210,8 @@ impl std::ops::DerefMut for Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if self.leaves
-            && let (Some(lease), Some(finalizer)) = (self.lease.take(), self.finalizer.take())
-        {
-            let _ = finalizer.send(lease);
+        if let (Some(lease), Some(finalizer)) = (self.lease.take(), self.finalizer.take()) {
+            let _ = finalizer.send((lease, self.any_outcome));
         }
     }
 }

@@ -105,8 +105,8 @@ use ck_data_control::continuation::HistoryScope;
 use ck_provider::codec::provenance;
 use client::Egress;
 pub(crate) use client::Protocol;
-use lease::Held;
 pub(crate) use lease::Lease;
+use lease::{Handed, Held};
 use tokio_util::sync::CancellationToken;
 
 use crate::inference::videos::{self, Route as VideoRoute};
