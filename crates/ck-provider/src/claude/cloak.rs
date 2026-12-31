@@ -13,7 +13,7 @@ mod system;
 pub(crate) use system::{SystemPlan, install_system, invalid_system_block, relocate_system_for_count};
 mod cache_control;
 pub(crate) use cache_control::{
-    apply_ttls, billing_reminder, count_cache_controls, ensure_cache_control, finish_cache,
+    apply_ttls, billing_reminder, count_cache_controls, ensure_cache_control, finish_cache, place_cache,
 };
 mod words;
 pub(crate) use words::SensitiveWords;
