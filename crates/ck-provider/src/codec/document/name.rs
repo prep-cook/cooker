@@ -106,6 +106,24 @@ impl Document {
     /// `text`. Segments end at a decoded `/`, which a JSON escape may spell; the last segment
     /// must hold only valid `~0` and `~1` escapes.
     pub fn pointer_name(&self, text: Text) -> Result<Name> {
+        // Most pointers end in a segment stored as its own decoded text, with no escape after
+        // the last `/`: that segment names the member without decoding the ones before it.
+        if let Some([b'"', stored @ .., b'"']) = self.source(text)?.slice(text.span)? {
+            let start = stored.iter().rposition(|&byte| byte == b'/').map_or(0, |at| at + 1);
+            let last = &stored[start..];
+            if !last.iter().any(|&byte| byte == b'\\' || byte == b'~') {
+                let end = text.span.end - 1;
+                let span = Span {
+                    start: end - last.len() as u64,
+                    end,
+                };
+                let segment = Text {
+                    source: text.source,
+                    span,
+                };
+                return Ok(Name::Pointer(segment, NameHash::plain(last)));
+            }
+        }
         let mut decoded = json::Decoded::new(self.source(text)?, text.span)?;
         let mut start = decoded.offset();
         let mut hash = NameHash::default();

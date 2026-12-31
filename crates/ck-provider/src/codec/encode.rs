@@ -5,19 +5,21 @@ use super::{
     source::{Source, Span},
 };
 
-/// Most bytes an [`Encoder`] holds back to write them to its reservation together.
-const HELD: usize = 256;
+/// Most bytes an [`Encoder`] holds: short writes gather here before they reach a reservation,
+/// and a counting pass keeps a record that fits whole, so it is not encoded again.
+const HELD: usize = 4096;
 
 /// A counting pass, a mapped reservation, or a vector a caller keeps outside the stream
-/// ([`owned`]). Only the last keeps the output; a reservation gets short writes together, since
-/// each write to it takes the stream's lock.
+/// ([`owned`]). A reservation gets short writes together, since each write to it takes the
+/// stream's lock.
 pub struct Encoder<'a, 'w> {
     reservation: Option<&'a mut Reservation<'w>>,
     scratch: Option<&'a mut ck_stream::ScratchReservation>,
     owned: Option<&'a mut Vec<u8>>,
     length: usize,
     quoted: bool,
-    /// Bytes not yet in the reservation: the first `used`.
+    /// In a counting pass, the whole output while `length` fits. In a write pass, the first
+    /// `used` bytes, not yet written.
     held: [u8; HELD],
     used: usize,
 }
@@ -51,6 +53,9 @@ impl Encoder<'_, '_> {
             owned.extend_from_slice(bytes);
         }
         if self.reservation.is_none() && self.scratch.is_none() {
+            if self.length <= HELD {
+                self.held[self.length - bytes.len()..self.length].copy_from_slice(bytes);
+            }
             return Ok(());
         }
         if bytes.len() > HELD - self.used {
@@ -177,9 +182,10 @@ pub fn measure(encode: impl FnOnce(&mut Encoder<'_, '_>) -> Result<()>) -> Resul
     Ok(encoder.length)
 }
 
-/// Count first because ck-stream reserves complete records with a known length.
-/// The closure must be deterministic and side-effect-free across both passes.
-/// Publication occurs only after the entire second pass succeeds.
+/// Count first because ck-stream reserves complete records with a known length. A record the
+/// counting pass kept whole is written from it; a longer one is encoded again, so the closure
+/// must be deterministic and side-effect-free. Publication occurs only after every byte is
+/// written.
 pub(super) fn publish_record(
     output: &mut Writer,
     kind: u32,
@@ -194,7 +200,9 @@ pub(super) fn publish_record(
         return Err(Error::EventTooLarge);
     }
     let mut reservation = output.begin_record(length, kind, correlation)?;
-    {
+    if let Some(record) = count.held.get(..length) {
+        reservation.write(record)?;
+    } else {
         let mut encoder = Encoder {
             reservation: Some(&mut reservation),
             ..Encoder::counting()
@@ -259,10 +267,8 @@ pub fn scratch(
 mod tests {
     use super::*;
 
-    /// Writes around the size held back, in a reservation and in scratch, keep their bytes and
-    /// their order, with escapes in a quoted document.
-    #[test]
-    fn writes_of_every_size_keep_their_order() {
+    /// A store in its own directory, which `check` gets with a writer.
+    fn with_store(check: impl FnOnce(&ck_stream::Store, ck_stream::Writer)) {
         let directory = std::env::temp_dir().join(format!("ck-encode-{}", uuid::Uuid::new_v4()));
         let mut config = ck_stream::Config::new(directory.clone());
         config.pool_bytes = Some(32 * ck_stream::FRAME_BYTES);
@@ -272,36 +278,68 @@ mod tests {
         config.workers = 1;
         let mut store =
             ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
-        let mut writer = store.create().unwrap();
-        let sizes = [1, HELD - 1, 1, HELD, 3, HELD + 1, 2, ck_stream::FRAME_BYTES + 5, 7];
-        let write = |e: &mut Encoder<'_, '_>| {
-            for (i, &size) in sizes.iter().enumerate() {
-                e.bytes(&vec![b'a' + i as u8; size])?;
-            }
-            e.quoted_json(|e| e.bytes(b"{\"k\":\"\n\"}"))
-        };
-        let mut expected = Vec::new();
-        for (i, &size) in sizes.iter().enumerate() {
-            expected.resize(expected.len() + size, b'a' + i as u8);
-        }
-        expected.extend_from_slice(br#""{\"k\":\"\n\"}""#);
-
-        let lease = scratch(&mut writer, write).unwrap();
-        let mut stored = Vec::new();
-        while stored.len() < lease.len() {
-            stored.extend_from_slice(lease.chunk(stored.len()).unwrap());
-        }
-        assert_eq!(stored, expected);
-        drop(lease);
-
-        let record = publish_record(&mut writer, 0, 0, false, write).unwrap();
-        let mut reader = store.reader(writer.id(), 0).unwrap();
-        let lease = super::super::internal::committed(&mut reader, record).unwrap();
-        let mut published = Vec::new();
-        lease.visit(|chunk| published.extend_from_slice(chunk)).unwrap();
-        assert_eq!(published, expected);
-        drop((lease, reader, writer));
+        let writer = store.create().unwrap();
+        check(&store, writer);
         store.shutdown().unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    fn published(reader: &mut ck_stream::Reader, record: Record) -> Vec<u8> {
+        let lease = super::super::internal::committed(reader, record).unwrap();
+        let mut bytes = Vec::new();
+        lease.visit(|chunk| bytes.extend_from_slice(chunk)).unwrap();
+        bytes
+    }
+
+    /// Writes around the size held back, in a reservation and in scratch, keep their bytes and
+    /// their order, with escapes in a quoted document.
+    #[test]
+    fn writes_of_every_size_keep_their_order() {
+        with_store(|store, mut writer| {
+            let sizes = [1, HELD - 1, 1, HELD, 3, HELD + 1, 2, ck_stream::FRAME_BYTES + 5, 7];
+            let write = |e: &mut Encoder<'_, '_>| {
+                for (i, &size) in sizes.iter().enumerate() {
+                    e.bytes(&vec![b'a' + i as u8; size])?;
+                }
+                e.quoted_json(|e| e.bytes(b"{\"k\":\"\n\"}"))
+            };
+            let mut expected = Vec::new();
+            for (i, &size) in sizes.iter().enumerate() {
+                expected.resize(expected.len() + size, b'a' + i as u8);
+            }
+            expected.extend_from_slice(br#""{\"k\":\"\n\"}""#);
+
+            let lease = scratch(&mut writer, write).unwrap();
+            let mut stored = Vec::new();
+            while stored.len() < lease.len() {
+                stored.extend_from_slice(lease.chunk(stored.len()).unwrap());
+            }
+            assert_eq!(stored, expected);
+            drop(lease);
+
+            let record = publish_record(&mut writer, 0, 0, false, write).unwrap();
+            let mut reader = store.reader(writer.id(), 0).unwrap();
+            assert_eq!(published(&mut reader, record), expected);
+        });
+    }
+
+    /// A record the counting pass keeps whole is encoded once and a longer one twice, with the
+    /// same bytes on both sides of that size.
+    #[test]
+    fn records_around_the_held_size_keep_their_bytes() {
+        with_store(|store, mut writer| {
+            let mut reader = store.reader(writer.id(), 0).unwrap();
+            for (length, passes) in [(HELD - 1, 1), (HELD, 1), (HELD + 1, 2), (3, 1)] {
+                let expected: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+                let encoded = std::cell::Cell::new(0);
+                let record = publish_record(&mut writer, 0, 0, false, |e| {
+                    encoded.set(encoded.get() + 1);
+                    expected.chunks(7).try_for_each(|chunk| e.bytes(chunk))
+                })
+                .unwrap();
+                assert_eq!(published(&mut reader, record), expected, "{length}");
+                assert_eq!(encoded.get(), passes, "{length}");
+            }
+        });
     }
 }
