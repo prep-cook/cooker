@@ -6,6 +6,22 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.10] - 2027-01-01
+
+### Changed
+
+- A request to Claude reaches the upstream sooner in long conversations: placing the cache markers reads the history once instead of several times. (#164)
+- A request to Codex reaches the upstream sooner in long conversations: editing it no longer reads the whole history once for every setting. (#163)
+- Requests with many short turns or tool calls reach the upstream with less CPU spent on writing their stored records. (#166)
+- Long conversations with many short turns or tool calls reach the upstream sooner: each stored request record now takes less CPU to write. (#160)
+- A long conversation reaches the upstream sooner: finding its session no longer decodes the whole request. (#162)
+
+### Fixed
+
+- Chat, Responses and Images answers from an upstream that names no creation time now carry the time the answer started instead of 0. (#161)
+- Resetting an account's cooldowns now holds when a request sent before the reset is refused for a usage limit afterwards; the account stays in use. (#158)
+- An upstream's 429 that no other account can take over now carries `Retry-After`: the seconds until the first eligible account recovers. (#159)
+
 ## [0.1.0-alpha.9] - 2026-12-31
 
 ### Added
@@ -120,7 +136,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...HEAD
+[0.1.0-alpha.10]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...v0.1.0-alpha.10
 [0.1.0-alpha.9]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...v0.1.0-alpha.9
 [0.1.0-alpha.8]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...v0.1.0-alpha.8
 [0.1.0-alpha.7]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.6...v0.1.0-alpha.7
