@@ -1,4 +1,47 @@
-use super::{Error, Frame, Index, Ordering, State, Stream, VecDeque, charge};
+use super::{Arc, Error, Frame, Index, Ordering, READER_BYTES, Reader, State, Stream, VecDeque, Writer, charge};
+
+pub(super) struct Expansion {
+    stored: usize,
+    upload: Arc<Stream>,
+}
+
+impl Writer {
+    /// Build a fresh request from an exclusive upload and a stored exchange in this store.
+    /// Only during expansion must the target fit alongside both inputs.
+    pub fn expand_from<T, E: From<Error>>(
+        &mut self,
+        upload: &Writer,
+        request: &Writer,
+        response: &Writer,
+        expand: impl FnOnce(&mut Writer, &mut Reader, &mut Reader) -> Result<T, E>,
+    ) -> Result<T, E> {
+        for source in [upload, request, response] {
+            if !Arc::ptr_eq(source.store(), self.store()) {
+                return Err(Error::InvalidRecord.into());
+            }
+        }
+        let records = |source: &Writer| {
+            // Other readers can release slots on the stored exchange.
+            Reader::new(source.stream.clone(), 0, false).map_err(|error| match error {
+                Error::StorageExhausted => Error::StoreFull,
+                other => other,
+            })
+        };
+        let mut earlier = records(request)?;
+        let mut answer = records(response)?;
+        // These readers pin both sets of tables. Concurrent readers and their
+        // temporary allocations do not belong to this expansion.
+        let pinned = |source: &Writer| source.stream.state.lock().reclaimable_metadata() + READER_BYTES;
+        let stored = pinned(request) + pinned(response);
+        self.stream.state.lock().expansion = Some(Expansion {
+            stored,
+            upload: upload.stream.clone(),
+        });
+        let result = expand(self, &mut earlier, &mut answer);
+        self.stream.state.lock().expansion = None;
+        result
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum ChargeError {
@@ -25,11 +68,24 @@ impl Stream {
                         return Err(Error::Gone);
                     }
                     if !self.retention.make_room(self.id, bytes) {
-                        return Err(Error::StoreFull);
+                        return Err(self.metadata_shortage(bytes));
                     }
                 }
             }
         }
+    }
+
+    fn metadata_shortage(&self, bytes: usize) -> Error {
+        if let Some(inputs) = &self.state.lock().expansion {
+            // Copying the upload releases its document before expansion finishes.
+            let upload = inputs.upload.quota().metadata.load(Ordering::Acquire);
+            let target = self.quota().metadata.load(Ordering::Acquire);
+            let available = self.limits.total_metadata_bytes.saturating_sub(inputs.stored + upload);
+            if target + bytes > available {
+                return Error::StorageExhausted;
+            }
+        }
+        Error::StoreFull
     }
 
     /// For charges made without a stream lock.

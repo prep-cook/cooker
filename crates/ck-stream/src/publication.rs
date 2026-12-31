@@ -88,6 +88,7 @@ pub(crate) struct State {
     /// reference it; the lease drop that frees it clears this under the same lock.
     scratch_open: Option<(u32, usize)>,
     external_metadata: usize,
+    expansion: Option<metadata::Expansion>,
     // Dropped at invalidation, so an evicted stream frees its slot before its last handle drops.
     slot: Option<OwnedSemaphorePermit>,
     /// Whether this dependent stream still holds its request (`Stream::request`); released
@@ -114,6 +115,7 @@ impl State {
             scratch_frames: 0,
             scratch_open: None,
             external_metadata: 0,
+            expansion: None,
             slot: None,
             holding: false,
             final_room: None,

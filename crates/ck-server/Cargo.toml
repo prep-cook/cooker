@@ -67,7 +67,7 @@ pprof = { version = "0.15", default-features = false, features = ["protobuf-code
 [features]
 media-relay = ["dep:webrtc", "dep:rtc", "dep:async-trait", "hyper/client"]
 pprof = ["dep:pprof", "dep:backtrace"]
-testing = ["dep:tempfile"]
+testing = ["dep:tempfile", "ck-stream/testing"]
 
 [build-dependencies]
 flate2 = "1.1.10"

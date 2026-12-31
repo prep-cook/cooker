@@ -379,6 +379,16 @@ impl Store {
         Self::start(&config, config.resolve()?, Arc::new(MonotonicClock(epoch)), epoch, true)
     }
 
+    /// Test a small shared budget independently of the host cgroup.
+    #[cfg(feature = "testing")]
+    pub fn with_metadata_budget(config: Config, total: usize) -> io::Result<Self> {
+        let mut limits = config.resolve()?;
+        assert!(total >= limits.max_metadata_bytes);
+        limits.total_metadata_bytes = total;
+        let epoch = Instant::now();
+        Self::start(&config, limits, Arc::new(MonotonicClock(epoch)), epoch, true)
+    }
+
     /// [`Writer::now`] then reads `clock` from the time of this call.
     pub fn with_clock(config: Config, clock: Arc<dyn Clock>) -> io::Result<Self> {
         let epoch = Instant::now();
