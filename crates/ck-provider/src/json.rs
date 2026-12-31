@@ -41,7 +41,7 @@ pub use set::{
     stringify, try_delete, try_set_raw, try_set_str,
 };
 mod value;
-pub use value::{AnyValue, GoValue};
+pub use value::{AnyValue, GoValue, array_items};
 mod query;
 pub use query::{Query, canonical, parse_query};
 

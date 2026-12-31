@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "encode_tests.rs"]
+mod tests;
+
 // ---------------------------------------------------------------------------------------
 // Encoding
 
@@ -127,46 +131,59 @@ pub fn go_unquote(raw: &[u8]) -> Option<String> {
     };
     let mut out = String::with_capacity(s.len());
     let mut r = 0;
-    while r < s.len() {
-        let c = s[r];
-        if c == b'\\' {
-            let escaped = *s.get(r + 1)?;
-            match escaped {
-                b'"' | b'\\' | b'/' | b'\'' => out.push(escaped as char),
-                b'b' => out.push('\u{8}'),
-                b'f' => out.push('\u{c}'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'u' => {
-                    let mut rune = u4(&s[r..])?;
-                    r += 6;
-                    if (0xD800..0xE000).contains(&rune) {
-                        if let Some(low) = u4(&s[r..])
-                            && (0xD800..0xDC00).contains(&rune)
-                            && (0xDC00..0xE000).contains(&low)
-                        {
-                            r += 6;
-                            out.push(char::from_u32(0x10000 + ((rune - 0xD800) << 10) + (low - 0xDC00))?);
-                            continue;
-                        }
-                        rune = 0xFFFD;
-                    }
-                    out.push(char::from_u32(rune).unwrap_or('\u{FFFD}'));
-                    continue;
-                }
-                _ => return None,
-            }
-            r += 2;
-        } else if c == b'"' || c < b' ' {
+    loop {
+        // Everything up to the next escape is copied at once.
+        let rest = &s[r..];
+        let run = &rest[..memchr::memchr(b'\\', rest).unwrap_or(rest.len())];
+        // No early exit, so the check vectorises.
+        if run.iter().fold(false, |bad, &c| bad | (c < b' ') | (c == b'"')) {
             return None;
-        } else {
-            let (ch, n) = decode_rune(&s[r..]);
-            out.push(ch.unwrap_or('\u{FFFD}'));
-            r += n;
         }
+        match std::str::from_utf8(run) {
+            Ok(text) => out.push_str(text),
+            Err(_) => push_lossy(&mut out, run),
+        }
+        r += run.len();
+        if r == s.len() {
+            return Some(out);
+        }
+        let escaped = *s.get(r + 1)?;
+        match escaped {
+            b'"' | b'\\' | b'/' | b'\'' => out.push(escaped as char),
+            b'b' => out.push('\u{8}'),
+            b'f' => out.push('\u{c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let mut rune = u4(&s[r..])?;
+                r += 6;
+                if (0xD800..0xE000).contains(&rune) {
+                    if let Some(low) = u4(&s[r..])
+                        && (0xD800..0xDC00).contains(&rune)
+                        && (0xDC00..0xE000).contains(&low)
+                    {
+                        r += 6;
+                        out.push(char::from_u32(0x10000 + ((rune - 0xD800) << 10) + (low - 0xDC00))?);
+                        continue;
+                    }
+                    rune = 0xFFFD;
+                }
+                out.push(char::from_u32(rune).unwrap_or('\u{FFFD}'));
+                continue;
+            }
+            _ => return None,
+        }
+        r += 2;
     }
-    Some(out)
+}
+
+/// Appends `bytes` with one U+FFFD for each byte that is not part of a rune, as Go does.
+fn push_lossy(out: &mut String, bytes: &[u8]) {
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(std::iter::repeat_n('\u{FFFD}', chunk.invalid().len()));
+    }
 }
 
 /// `json.Marshal(string)`.
