@@ -410,7 +410,7 @@ pub(crate) fn billing_reminder(body: &str) -> Option<String> {
     let messages = rawjson::get(body, "messages").items();
     let first = messages.iter().position(|m| m.get("role").str() == "user")?;
     let text = messages[first].get("content");
-    if text.kind() != gjson::Kind::String || !(context_reminder(text.str()) || date_reminder_prefix(text.str())) {
+    if text.kind() != gjson::Kind::String || !context_reminder(text.str()) {
         return None;
     }
     let later_target = messages[first + 1..].iter().any(|message| {

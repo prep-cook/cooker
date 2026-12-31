@@ -153,31 +153,35 @@ pub(crate) fn first_user_index(body: &str) -> Option<usize> {
         .position(|m| m.get("role").str() == "user")
 }
 
-fn date_reminder_prefix(text: &str) -> bool {
-    text.starts_with("<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is ")
-}
+const DATE_REMINDER_PREFIX: &str = "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is ";
+
+/// Fingerprints and cache placement skip even incomplete date-prefixed blocks.
 fn context_reminder(text: &str) -> bool {
-    text.starts_with("<system-reminder>") && text.contains("</system-reminder>")
+    text.starts_with(DATE_REMINDER_PREFIX)
+        || (text.starts_with("<system-reminder>") && text.contains("</system-reminder>"))
 }
 
-/// `claudeBillingFingerprintMessageText`: the first user text that is not a reminder.
+fn first_user_content(body: &str) -> rawjson::Value<'_> {
+    first_user_index(body)
+        .map(|idx| rawjson::get(body, &format!("messages.{idx}.content")))
+        .unwrap_or_default()
+}
+
 pub(crate) fn fingerprint_message(body: &str) -> String {
-    let Some(idx) = first_user_index(body) else {
-        return String::new();
-    };
-    let content = rawjson::get(body, &format!("messages.{idx}.content")).json().to_owned();
-    let content = rawjson::parse(&content);
-    match content.kind() {
-        gjson::Kind::String => content.str().to_owned(),
-        gjson::Kind::Array => content
-            .array()
-            .iter()
-            .filter(|p| p.get("type").str() == "text")
-            .map(|p| p.get("text").str().to_owned())
-            .find(|t| !date_reminder_prefix(t) && !context_reminder(t))
-            .unwrap_or_default(),
-        _ => String::new(),
+    fingerprint_text(&first_user_content(body))
+}
+
+fn fingerprint_text(content: &rawjson::Value) -> String {
+    if content.kind() == gjson::Kind::String {
+        return content.str().to_owned();
     }
+    content
+        .items()
+        .iter()
+        .filter(|p| p.get("type").str() == "text")
+        .map(|p| p.get("text").str().to_owned())
+        .find(|t| !context_reminder(t))
+        .unwrap_or_default()
 }
 
 /// `isValidClaudeCacheControl` (v8.0.27, be8c35f): only an object whose `type` is the
@@ -252,9 +256,8 @@ pub(crate) fn fake_user_id(session_id: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn billing_header_matches_go_capture() {
-        let b = Billing {
+    fn billing() -> Billing<'static> {
+        Billing {
             signed: true,
             version: "2.1.280",
             message: "Local question",
@@ -264,9 +267,70 @@ mod tests {
             prev_req: "",
             prompt_id: "83ec619f-ab81-4d70-9c67-44c3865291b9",
             human_turn: true,
+        }
+    }
+
+    #[test]
+    fn current_date_keeps_question_bytes_and_block_members() {
+        let date = system::date_reminder("2026-04-01");
+        let question = "\r\n Explain \"X\" & <Y>\t ";
+        let scoped = r#"{"type":"ephemeral","scope":"local"}"#;
+        let timed = r#"{"type":"ephemeral","scope":"local","ttl":"5m"}"#;
+        let block = |text: &str, marker: &str| {
+            format!(
+                r#"{{"type":"text","text":{},"cache_control":{marker},"extra":42}}"#,
+                js_string(text)
+            )
         };
+        for explicit in [false, true] {
+            let plan = SystemPlan {
+                strict: false,
+                billing: billing(),
+                date: "2026-04-02",
+                explicit,
+            };
+            for (input, marker) in [
+                (block(&format!("{}{question}", date.trim_end()), scoped), scoped),
+                (format!("{},{}", block(&date, timed), block(question, timed)), timed),
+            ] {
+                let body = format!(r#"{{"messages":[{{"role":"user","content":[{input}]}}]}}"#);
+                let out = install_system(body, &plan);
+                let content = rawjson::get(&out, "messages.0.content");
+                assert_eq!(content.items().len(), 2);
+                assert_eq!(content.get("0.text").str(), system::date_reminder(plan.date));
+                assert_eq!(content.get("1").json(), block(question, marker));
+            }
+        }
+    }
+
+    #[test]
+    fn current_date_skips_adjacent_reminder_for_billing_and_cache() {
+        let plan = SystemPlan {
+            strict: false,
+            billing: billing(),
+            date: "2026-04-02",
+            explicit: false,
+        };
+        let date = system::date_reminder("2026-04-01");
+        let reminder = "<system-reminder>\nCaller instructions\n</system-reminder>";
+        let body = serde_json::json!({"messages":[{"role":"user","content":[
+            {"type":"text","text":format!("{date}{reminder}")},
+            {"type":"text","text":"Explain X"}
+        ]}]});
+        let out = install_system(body.to_string(), &plan);
+        let content = rawjson::get(&out, "messages.0.content");
+        assert_eq!(content.get("1.text").str(), format!("\n\n{reminder}"));
+        assert!(!content.get("1.cache_control").exists());
+        assert_eq!(content.get("2.text").str(), "Explain X");
+        assert_eq!(content.get("2.cache_control.type").str(), "ephemeral");
+        let header = rawjson::get(&out, "system.0.text");
+        assert!(header.str().contains("cc_version=2.1.280.910;"), "{}", header.str());
+    }
+
+    #[test]
+    fn billing_header_matches_go_capture() {
         assert_eq!(
-            billing_header(&b),
+            billing_header(&billing()),
             "x-anthropic-billing-header: cc_version=2.1.280.b43; cc_entrypoint=cli; cch=00000; cc_prompt_id=83ec619f-ab81-4d70-9c67-44c3865291b9; cc_turn_origin=human;"
         );
     }

@@ -470,28 +470,6 @@ async fn fallback_billing_preserves_ordered_system_durations() {
 }
 
 #[tokio::test]
-async fn confirmed_count_preserves_client_bytes() {
-    let body = r#"{ "model":"claude-opus-5-5", "thinking":{"type":"adaptive"}, "messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"old"},{"type":"text","text":"y"}]},{"role":"user","content":"z"}] }"#;
-    let mut req = client_request(body.into());
-    req.count = true;
-    for (name, value) in [
-        ("user-agent", "claude-cli/2.1.280 (external, cli)"),
-        ("x-app", "cli"),
-        ("anthropic-beta", "claude-code-20250219"),
-    ] {
-        req.headers.insert(name, value.parse().unwrap());
-    }
-    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let credential = harness_credential();
-    let cfg = Config::parse("").unwrap();
-    let ctx = req.ctx(&executor, &credential, &cfg);
-    assert!(detect::detect(&req.headers, body, true, &ctx.settings).confirmed);
-    let sent = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
-    assert!(!rawjson::get(&sent.body, "thinking.block_binding").exists());
-    assert!(sent.body == body);
-}
-
-#[tokio::test]
 async fn blank_skipping_preserves_master_billing_fingerprint() {
     // Master wrapped a lone reminder, but with another string it wrapped that string instead.
     for (tail, suffix) in [(r#",{"role":"user","content":" "}"#, "031"), ("", "d7b")] {
@@ -505,4 +483,116 @@ async fn blank_skipping_preserves_master_billing_fingerprint() {
         let billing = rawjson::get(&sent.body, "system.0.text");
         assert!(billing.str().contains(&format!("cc_version=2.1.280.{suffix};")));
     }
+}
+
+const DATE: &str = "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is 2026-04-01.\n";
+
+async fn date_request(content: Value, system: &str, limit: u32, credential: &Credential) -> (Value, String) {
+    let body = serde_json::json!({
+        "model":"claude-sonnet-4-6", "max_tokens":limit, "system":system,
+        "messages":[{"role":"user", "content":content}]
+    });
+    let sent = prepare_with(&body.to_string(), false, credential, false, "")
+        .await
+        .unwrap();
+    (serde_json::from_str(&sent.body).unwrap(), sent.body)
+}
+
+fn assert_fingerprint(sent: &Value, suffix: &str) {
+    let billing = sent["system"][0]["text"].as_str().unwrap();
+    assert!(billing.contains(&format!("cc_version=2.1.280.{suffix};")));
+}
+
+#[tokio::test]
+async fn current_date_ignores_relocated_system() {
+    let system = DATE.trim_start_matches("<system-reminder>\n").replace("04-01", "03-31");
+    let content = serde_json::json!([{"type":"text", "text":format!("{DATE}</system-reminder>Explain X")}]);
+    let (sent, _) = date_request(content, &system, 64, &harness_credential()).await;
+    let blocks = &sent["messages"][0]["content"];
+    let relocated = format!("<system-reminder>\n{system}</system-reminder>");
+    assert_eq!(blocks[1]["text"], relocated);
+    assert_eq!(blocks[2]["text"], "Explain X");
+    assert_fingerprint(&sent, "910");
+}
+
+#[tokio::test]
+async fn current_date_keeps_unclosed_or_malformed_reminders() {
+    for text in [
+        DATE.to_owned(),
+        format!("{DATE}Explain why `</system-reminder>` appears in the log."),
+        format!("{DATE}Explain X\n</system-reminder>"),
+        format!("{DATE}</system-reminder>Explain X").replace("04-01", "04-31"),
+    ] {
+        let (sent, _) = date_request(text.clone().into(), "", 64, &harness_credential()).await;
+        assert_eq!(sent["messages"][0]["content"][1]["text"], text);
+        assert_fingerprint(&sent, "e89");
+    }
+}
+
+#[tokio::test]
+async fn current_date_keeps_reminder_after_image() {
+    let text = format!("{DATE}</system-reminder>Explain this image");
+    let content = serde_json::json!([
+        {"type":"image","source":{"type":"url","url":"https://example.invalid/image.png"}},
+        {"type":"text","text":text}
+    ]);
+    let (sent, _) = date_request(content, "", 64, &harness_credential()).await;
+    assert_eq!(sent["messages"][0]["content"][1]["type"], "image");
+    assert_eq!(sent["messages"][0]["content"][2]["text"], text);
+    assert_fingerprint(&sent, "d7b");
+}
+
+#[tokio::test]
+async fn current_date_replaces_only_first_reminder_block() {
+    let _pins = pin_today(Some("2026-04-03"));
+    let april_1 = format!(
+        "{DATE}\n      IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.\n</system-reminder>\n\n"
+    );
+    let april_2 = format!("{}Explain X", april_1.replace("04-01", "04-02"));
+    let content = serde_json::json!([{"type":"text", "text":april_1}, {"type":"text", "text":april_2}]);
+    let (sent, _) = date_request(content, "", 64, &harness_credential()).await;
+    let blocks = sent["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["text"], april_1.replace("04-01", "04-03"));
+    assert_eq!(blocks[1]["text"], april_2);
+    assert_eq!(
+        blocks[1]["cache_control"],
+        serde_json::json!({"type":"ephemeral","ttl":"1h"})
+    );
+    assert_fingerprint(&sent, "d7b");
+}
+
+#[tokio::test]
+async fn current_date_without_cloaking_skips_unclosed_block_for_billing() {
+    let content = serde_json::json!([{"type":"text","text":DATE}, {"type":"text","text":"Explain X"}]);
+    let (sent, _) = date_request(content, "", 64, &uncloaked_cli_key()).await;
+    assert_eq!(sent["messages"][0]["content"][0]["text"], DATE);
+    assert_fingerprint(&sent, "910");
+}
+
+#[tokio::test]
+async fn current_date_preserves_prompt_ids() {
+    let shared = format!("{DATE}</system-reminder>Explain X");
+    let block = serde_json::json!([{"type":"text", "text":shared}]);
+    for (content, seed) in [(Value::from(shared.as_str()), shared.as_str()), (block, "")] {
+        let (sent, _) = date_request(content, "", 64, &harness_credential()).await;
+        assert_eq!(sent["messages"][0]["content"][1]["text"], "Explain X");
+        assert_fingerprint(&sent, "910");
+        let id = session::deterministic_prompt_id(&format!("cpa:prompt:{seed}"));
+        assert_eq!(signals::billing_tags(&sent.to_string()).1, id);
+    }
+}
+
+#[tokio::test]
+async fn current_date_keeps_question_next_to_probe() {
+    let content = serde_json::json!([
+        {"type":"text", "text":format!("{DATE}</system-reminder>Explain X"), "cache_control":null},
+        {"type":"text", "text":"probe"}
+    ]);
+    let (sent, _) = date_request(content, "", 1, &harness_credential()).await;
+    let blocks = &sent["messages"][0]["content"];
+    assert_eq!(blocks[1]["text"], "Explain X");
+    assert_eq!(blocks[1]["cache_control"]["type"], "ephemeral");
+    assert_eq!(blocks[2]["text"], "probe");
+    assert_fingerprint(&sent, "910");
 }

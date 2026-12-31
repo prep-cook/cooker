@@ -175,3 +175,25 @@ async fn private_headers_cannot_set_billing_or_cache_labels() {
     assert_eq!(telemetry.request_type, "retry");
     assert_eq!(telemetry.base_request_type, "subagent");
 }
+
+#[tokio::test]
+async fn confirmed_count_preserves_client_bytes() {
+    let body = r#"{ "model":"claude-opus-5-5", "thinking":{"type":"adaptive"}, "messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"old"},{"type":"text","text":"y"}]},{"role":"user","content":"z"}] }"#;
+    let mut req = client_request(body.into());
+    req.count = true;
+    for (name, value) in [
+        ("user-agent", "claude-cli/2.1.280 (external, cli)"),
+        ("x-app", "cli"),
+        ("anthropic-beta", "claude-code-20250219"),
+    ] {
+        req.headers.insert(name, value.parse().unwrap());
+    }
+    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
+    let credential = harness_credential();
+    let cfg = Config::parse("").unwrap();
+    let ctx = req.ctx(&executor, &credential, &cfg);
+    assert!(detect::detect(&req.headers, body, true, &ctx.settings).confirmed);
+    let sent = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
+    assert!(!rawjson::get(&sent.body, "thinking.block_binding").exists());
+    assert!(sent.body == body);
+}

@@ -1,5 +1,7 @@
 //! Caller system prompts: forwarded blocks, reminders, the current date and the installed system.
 
+use std::borrow::Cow;
+
 use super::*;
 
 /// A caller system block that cloaking moves: its text and, when it carried a valid
@@ -81,13 +83,11 @@ fn reminder(text: &str) -> String {
 /// Legacy models: caller system prompts become reminders in the first user turn
 /// (`prependClaudeSystemReminderBlocksToFirstUserMessage`). In explicit cache mode a
 /// reminder keeps the breakpoint its system block carried.
-pub(crate) fn prepend_reminders(body: &str, blocks: &[Forwarded], explicit: bool) -> String {
+/// Return the number inserted so the original first text block keeps its identity.
+fn prepend_reminders(body: &str, blocks: &[Forwarded], explicit: bool) -> (String, usize) {
     let Some(idx) = first_user_index(body) else {
-        return body.to_owned();
+        return (body.to_owned(), 0);
     };
-    if blocks.is_empty() {
-        return body.to_owned();
-    }
     let reminders: Vec<String> = blocks.iter().map(|b| reminder(&b.text)).collect();
     let reminder_block = |i: usize| forwarded_block(&reminders[i], &blocks[i], explicit, None);
     let path = format!("messages.{idx}.content");
@@ -108,22 +108,26 @@ pub(crate) fn prepend_reminders(body: &str, blocks: &[Forwarded], explicit: bool
             }
         }
         if new_blocks.is_empty() {
-            return body.to_owned();
+            return (body.to_owned(), 0);
         }
         let at = blocks
             .iter()
             .take_while(|b| compaction::stays_first(b.get("type").str()))
             .count();
         let mut raw: Vec<String> = blocks.iter().map(|b| b.json().to_owned()).collect();
+        let inserted = new_blocks.len();
         raw.splice(at..at, new_blocks);
-        return rawjson::set_raw(body, &path, &format!("[{}]", raw.join(",")));
+        return (rawjson::set_raw(body, &path, &format!("[{}]", raw.join(","))), inserted);
     }
     if content.kind() == gjson::Kind::String {
         let mut raw: Vec<String> = (0..reminders.len()).map(reminder_block).collect();
         raw.push(text_block(content.str(), None));
-        return rawjson::set_raw(body, &path, &format!("[{}]", raw.join(",")));
+        return (
+            rawjson::set_raw(body, &path, &format!("[{}]", raw.join(","))),
+            reminders.len(),
+        );
     }
-    body.to_owned()
+    (body.to_owned(), 0)
 }
 
 pub(crate) fn message_text(content: &rawjson::Value) -> String {
@@ -241,10 +245,39 @@ pub(crate) fn has_advisor_history(body: &str) -> bool {
     })
 }
 
-pub(crate) fn date_reminder(date: &str) -> String {
-    format!(
-        "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is {date}.\n\n      IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.\n</system-reminder>\n\n"
-    )
+const DATE_NOTE: &str = "\n      IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.\n";
+
+pub(super) fn date_reminder(date: &str) -> String {
+    format!("{DATE_REMINDER_PREFIX}{date}.\n{DATE_NOTE}</system-reminder>\n\n")
+}
+
+/// Only the client's first block can share the date with a question. Accept the short
+/// form and the full note we send, never a closing tag found inside the question.
+fn date_suffix(content: &rawjson::Value) -> Option<String> {
+    let text = match content.kind() {
+        gjson::Kind::String => content,
+        gjson::Kind::Array if content.get("0.type").str() == "text" => &content.get("0.text"),
+        _ => return None,
+    };
+    let (date, rest) = text.str().strip_prefix(DATE_REMINDER_PREFIX)?.split_at_checked(10)?;
+    if date.parse::<chrono::NaiveDate>().ok()?.to_string() != date {
+        return None;
+    }
+    let rest = rest.strip_prefix(".\n")?;
+    let tail = rest
+        .strip_prefix(DATE_NOTE)
+        .unwrap_or(rest)
+        .strip_prefix("</system-reminder>")?;
+    Some(if tail.trim().is_empty() {
+        String::new()
+    } else {
+        tail.to_owned()
+    })
+}
+
+/// The separator belongs to the forwarded text but can hide a second reminder.
+fn after_date_separator(rest: &str) -> &str {
+    rest.strip_prefix("\n\n").unwrap_or(rest)
 }
 
 /// `withEphemeralCacheControl`.
@@ -263,17 +296,22 @@ fn with_ephemeral(raw: &str) -> String {
 /// `injectClaudeCodeCurrentDateInternal`: date reminder first (after tool results), and
 /// the first real user text carries the default breakpoint, except in explicit cache
 /// mode (v8.0.27, eb6a768), where CPA adds no breakpoint.
-pub(crate) fn inject_current_date(body: &str, date: &str, explicit: bool) -> String {
+fn inject_current_date(body: &str, plan: &SystemPlan<'_>, prepended: usize, suffix: Option<&str>) -> String {
     let Some(idx) = first_user_index(body) else {
         return body.to_owned();
     };
     let path = format!("messages.{idx}.content");
     let content = rawjson::get(body, &path);
-    let date_block = text_block(&date_reminder(date), None);
+    let date_block = text_block(&date_reminder(plan.date), None);
     if content.kind() == gjson::Kind::String {
+        let text = match suffix {
+            Some("") => return rawjson::set_raw(body, &path, &format!("[{date_block}]")),
+            Some(rest) => rest,
+            None => content.str(),
+        };
         let user = text_block(
-            content.str(),
-            if explicit || content.str().trim().is_empty() {
+            text,
+            if plan.explicit || text.trim().is_empty() {
                 None
             } else {
                 EPHEMERAL
@@ -285,20 +323,26 @@ pub(crate) fn inject_current_date(body: &str, date: &str, explicit: bool) -> Str
         return body.to_owned();
     }
     let mut raw = Vec::new();
-    let mut cached = false;
-    for block in content.array() {
-        if block.get("type").str() == "text" {
-            let text = block.get("text").str().to_owned();
-            if date_reminder_prefix(&text) {
-                continue;
-            }
-            if !explicit && !cached && !text.trim().is_empty() && !context_reminder(&text) {
-                raw.push(with_ephemeral(block.json()));
-                cached = true;
-                continue;
+    let mut cache_next = !plan.explicit;
+    for (i, block) in content.array().into_iter().enumerate() {
+        let rest = suffix.filter(|_| i == prepended);
+        let json = match rest {
+            Some("") => continue,
+            Some(text) => Cow::Owned(rawjson::set_raw(block.json(), "text", &js_string(text))),
+            None => Cow::Borrowed(block.json()),
+        };
+        if cache_next && block.get("type").str() == "text" {
+            let value = block.get("text");
+            let text = rest.map(after_date_separator).unwrap_or(value.str());
+            if !text.trim().is_empty() && !context_reminder(text) {
+                cache_next = false;
+                if rest.is_none() || !valid_cache_control(&block.get("cache_control")) {
+                    raw.push(with_ephemeral(&json));
+                    continue;
+                }
             }
         }
-        raw.push(block.json().to_owned());
+        raw.push(json.into_owned());
     }
     let at = raw
         .iter()
@@ -327,9 +371,14 @@ pub(crate) struct SystemPlan<'a> {
 /// and misses the cache from the identity block on.
 pub(crate) fn install_system(body: String, plan: &SystemPlan<'_>) -> String {
     let forwarded = forwarded_system_blocks(&body);
-    let message = fingerprint_message(&body);
+    let content = first_user_content(&body);
+    let suffix = date_suffix(&content);
     let billing = Billing {
-        message: &message,
+        message: match suffix.as_deref() {
+            Some(rest) if content.kind() == gjson::Kind::String => rest,
+            Some(rest) if !rest.is_empty() && !context_reminder(after_date_separator(rest)) => rest,
+            _ => &fingerprint_text(&content),
+        },
         ..plan.billing
     };
     let mut blocks = vec![
@@ -343,6 +392,7 @@ pub(crate) fn install_system(body: String, plan: &SystemPlan<'_>) -> String {
         let input = body;
         rawjson::set_raw(&input, "system", &format!("[{}]", blocks.join(",")))
     };
+    let mut prepended = 0;
     if !plan.strict && !forwarded.is_empty() {
         if has_advisor_history(&body) {
             blocks.extend(
@@ -352,12 +402,12 @@ pub(crate) fn install_system(body: String, plan: &SystemPlan<'_>) -> String {
             );
             body = rawjson::set_raw(&body, "system", &format!("[{}]", blocks.join(",")));
         } else if legacy_system_reminder(&body) {
-            body = prepend_reminders(&body, &forwarded, plan.explicit);
+            (body, prepended) = prepend_reminders(&body, &forwarded, plan.explicit);
         } else {
             body = insert_mid_system(&body, &forwarded, plan.explicit);
         }
     }
-    inject_current_date(&body, plan.date, plan.explicit)
+    inject_current_date(&body, plan, prepended, suffix.as_deref())
 }
 
 /// `relocateClaudeSystemPromptForCountTokensWithPolicy`: count_tokens carries no CLI
@@ -384,7 +434,7 @@ pub(crate) fn relocate_system_for_count(body: &str, strict: bool, explicit: bool
     }
     let body = rawjson::delete(body, "system");
     if legacy_system_reminder(&body) {
-        prepend_reminders(&body, &forwarded, explicit)
+        prepend_reminders(&body, &forwarded, explicit).0
     } else {
         insert_mid_system(&body, &forwarded, explicit)
     }
