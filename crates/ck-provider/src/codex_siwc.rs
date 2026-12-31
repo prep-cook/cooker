@@ -60,7 +60,14 @@ pub fn access_token(credential: &crate::credential::Credential) -> &str {
 /// Go `ensureCodexSIWCCredentials`: an SIWC credential without its token fails before
 /// any request is built.
 pub fn require_token(credential: &crate::credential::Credential) -> Result<(), ExecError> {
-    if enabled(credential) && access_token(credential).is_empty() {
+    if enabled(credential) {
+        require_access(access_token(credential))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_access(token: &str) -> Result<(), ExecError> {
+    if token.is_empty() {
         return Err(siwc_error(
             401,
             "codex executor: use_siwc is enabled but siwc access_token is missing",

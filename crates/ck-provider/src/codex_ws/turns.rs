@@ -36,7 +36,7 @@ use super::{
 use crate::codex::CodexExecutor;
 use crate::codex_capture::Wire;
 use crate::codex_events::{self as events, Backend, Events};
-use crate::codex_exec::{CodexIngress, Shape, encode, generation, report};
+use crate::codex_exec::{CodexIngress, Shape, encode, generation, report, response_view};
 use crate::codex_quota::{self, QuotaSignals};
 use crate::codex_request::{self as request, Call};
 use crate::codex_upload::Upload;
@@ -52,11 +52,10 @@ impl Turns for CodexExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Turn<CodexIngress, TurnControl>, ExecError> {
-        crate::codex_siwc::require_token(attempt.credential)?;
+        let (view, settings) = response_view(attempt, request)?;
         let connection = connection(request)?;
         let body = Upload::park(encode(&request.validated(), streams.request, true)?);
         let (shape, kept) = (Shape::new(attempt, request, &body)?, body.clone());
-        let (view, settings) = shape.view();
         let shaped = shape.generate(body, &view, &settings, Call::Websocket, &self.replay)?;
         let headers = request::ws_headers(
             &view,
@@ -67,8 +66,7 @@ impl Turns for CodexExecutor {
             shaped.cache.as_deref(),
             shape.inbound().native(),
         );
-        let url = ws_url(&format!("{}/responses", view.base_url))?;
-        let target = Target::new(attempt.credential, url, attempt.cfg);
+        let target = response_target(&view, attempt.cfg)?;
         let usage = request.client.usage;
         report(usage, true, &shaped.text);
         let ingress = generation(streams.response, attempt)?.with_tools(&shaped.text);
@@ -86,7 +84,9 @@ impl Turns for CodexExecutor {
             Ok(dialed) => dialed,
             // A refused upgrade sent nothing, so HTTP can send the request once.
             Err(error) if error.status == 426 && !crate::exec_session::warms_up(kept.others()) => {
-                let upstream = self.generate_http(&shape, kept, Call::Stream, scratch, ingress).await?;
+                let upstream = self
+                    .generate_http(&shape, (view, settings), kept, Call::Stream, scratch, ingress)
+                    .await?;
                 return Ok(Turn { upstream, cancel: None });
             }
             Err(error) => return Err(error),
@@ -126,6 +126,11 @@ impl Turns for CodexExecutor {
             cancel: Some(TurnControl { line }),
         })
     }
+}
+
+fn response_target(view: &request::View<'_>, cfg: &ck_config::Config) -> Result<Target, ExecError> {
+    let url = ws_url(&format!("{}/responses", view.base_url))?;
+    Ok(Target::new(view.credential, url, cfg))
 }
 
 /// The connection a turn belongs to: its execution session.

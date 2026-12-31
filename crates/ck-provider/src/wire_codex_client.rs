@@ -92,6 +92,10 @@ pub fn is_codex_client_user_agent(user_agent: &str) -> bool {
         || ua == "codex_cli_rs"
         || ua.starts_with("codex_cli_rs/")
         || ua.starts_with("codex_exec/")
+        || ua
+            .split(['/', ' ', '\t'])
+            .next()
+            .is_some_and(|product| product.eq_ignore_ascii_case("codex_vscode"))
 }
 
 /// Go `strings.EqualFold(value, ascii)` for an ASCII `ascii`: besides ASCII case, only
