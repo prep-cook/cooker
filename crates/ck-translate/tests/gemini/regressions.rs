@@ -47,6 +47,149 @@ fn function_results_answer_the_latest_call_turn() {
     assert_eq!(result_ids(&canonical, 3), [json!("fresh")]);
 }
 
+fn tool_pair_request(input: &Value) -> codec::Result<Vec<u8>> {
+    use ck_provider::codec::interactions::request::{Egress, InteractionsCapability};
+    let mut mapped = Mapped::new();
+    let mut ingress = gemini::request::Ingress::new(
+        &mut mapped.writer,
+        &mapped.store,
+        identity(Direction::Request),
+        Operation::Generate,
+        "gemini-test",
+        1 << 20,
+    )?;
+    ingress.advance(&mut mapped.writer, &serde_json::to_vec(input).unwrap())?;
+    let ready = ingress.finish(&mut mapped.writer, &InteractionsCapability)?;
+    let output = Egress {
+        model: "gemini-test",
+        upstream_stream: false,
+    }
+    .encode(&ready, &mut mapped.writer)?;
+    Ok(bytes(&output))
+}
+
+#[test]
+fn gemini_tool_pair_interactions_keeps_canonical_ids() {
+    let input = json!({"contents":[
+        {"role":"model","parts":[{"functionCall":{"name":"f","args":{}}},{"functionCall":{"id":"A","name":"f","args":{}}}]},
+        {"role":"user","parts":[{"functionResponse":{"name":"f","response":{}}},{"functionResponse":{"id":"A","name":"f","response":{}}}]}
+    ]});
+    let wire: Value = serde_json::from_slice(&tool_pair_request(&input).unwrap()).unwrap();
+    let steps = wire["input"].as_array().unwrap();
+    let id = steps[0]["id"].as_str().expect("the generated call ID is on the wire");
+    assert!(!id.is_empty());
+    assert_eq!(
+        wire["input"],
+        json!([
+            {"type":"function_call","name":"f","arguments":{},"id":id},
+            {"type":"function_call","name":"f","arguments":{},"id":"A"},
+            {"type":"function_result","call_id":id,"name":"f","result":{}},
+            {"type":"function_result","call_id":"A","name":"f","result":{}}
+        ])
+    );
+}
+
+#[test]
+fn gemini_tool_pair_complete_ids_change_only_the_call_member() {
+    let input = json!({"contents":[
+        {"role":"model","parts":[{"functionCall":{"id":"A","name":"f","args":{}}}]},
+        {"role":"user","parts":[{"functionResponse":{"id":"A","name":"f","response":{}}}]}
+    ]});
+    let wire = tool_pair_request(&input).unwrap();
+    assert_eq!(wire, br#"{"model":"gemini-test","input":[{"type":"function_call","name":"f","arguments":{},"id":"A"},{"type":"function_result","call_id":"A","name":"f","result":{}}],"stream":false}"#);
+}
+
+#[test]
+fn gemini_tool_pair_explicit_ids_take_priority_across_rounds() {
+    let input = json!({"contents":[
+        {"role":"model","parts":[{"functionCall":{"id":"A","name":"f"}},{"functionCall":{"id":"B","name":"f"}},{"functionCall":{"id":"C","name":"f"}}]},
+        {"role":"user","parts":[{"functionResponse":{"name":"f","response":{}}},{"functionResponse":{"id":"C","name":"f","response":{}}}]},
+        {"role":"user","parts":[{"functionResponse":{"id":"A","name":"f","response":{}}}]},
+        {"role":"model","parts":[{"functionCall":{"name":"f"}},{"functionCall":{"id":"D","name":"f"}}]},
+        {"role":"user","parts":[{"functionResponse":{"name":"f","response":{}}},{"functionResponse":{"id":"E","name":"f","response":{}}}]}
+    ]});
+    let (out, canonical) = request(&input, Operation::Generate);
+    assert_eq!(out, input);
+    assert_eq!(result_ids(&canonical, 1), [json!("B"), json!("C")]);
+    assert_eq!(result_ids(&canonical, 2), [json!("A")]);
+    assert_eq!(result_ids(&canonical, 4), [json!("D"), json!("E")]);
+    assert!(
+        canonical
+            .iter()
+            .any(|v| v["pointer"] == "/messages/3/tool_calls/0/id" && v["value"] == "E")
+    );
+}
+
+#[test]
+fn gemini_tool_pair_call_id_aliases_are_canonical() {
+    let input = json!({"contents":[
+        {"role":"model","parts":[{"functionCall":{"callId":"A","name":"f"}},{"functionCall":{"call_id":"B","name":"f"}}]},
+        {"role":"user","parts":[{"functionResponse":{"id":"B","call_id":"B","callId":"B","name":"f","response":{}}},{"functionResponse":{"callId":"A","name":"f","response":{}}}]}
+    ]});
+    let (out, canonical) = request(&input, Operation::Generate);
+    assert_eq!(out, input);
+    assert_eq!(result_ids(&canonical, 1), [json!("B"), json!("A")]);
+    assert!(
+        canonical
+            .iter()
+            .any(|v| v["pointer"] == "/messages/0/tool_calls/0/id" && v["value"] == "A")
+    );
+    assert!(
+        canonical
+            .iter()
+            .any(|v| v["pointer"] == "/messages/0/tool_calls/1/id" && v["value"] == "B")
+    );
+}
+
+#[test]
+fn gemini_tool_pair_contradictory_id_aliases_are_rejected() {
+    for (first, second) in [("id", "call_id"), ("id", "callId"), ("call_id", "callId")] {
+        let call = json!({"role":"model","parts":[{"functionCall":{"name":"f",(first):"A",(second):"B"}}]});
+        let result =
+            json!({"role":"user","parts":[{"functionResponse":{"name":"f",(first):"A",(second):"B","response":{}}}]});
+        let valid_call = json!({"role":"model","parts":[{"functionCall":{"name":"f","id":"A"}}]});
+        assert!(matches!(
+            tool_pair_request(&json!({"contents":[call]})),
+            Err(codec::Error::Schema)
+        ));
+        assert!(matches!(
+            tool_pair_request(&json!({"contents":[valid_call,result]})),
+            Err(codec::Error::Schema)
+        ));
+    }
+}
+
+#[test]
+fn gemini_tool_pair_an_idless_result_needs_an_unanswered_call() {
+    let call = json!({"role":"model","parts":[{"functionCall":{"id":"A","name":"f"}}]});
+    let result = json!({"functionResponse":{"name":"f","response":{}}});
+    let orphan = json!({"contents":[{"role":"user","parts":[result]}]});
+    let duplicate = json!({"contents":[call,{"role":"user","parts":[result,result]}]});
+    let explicit_duplicate = json!({"contents":[call,{"role":"user","parts":[result,
+        {"functionResponse":{"id":"A","name":"f","response":{}}}]}]});
+    for input in [orphan, duplicate, explicit_duplicate] {
+        assert!(matches!(tool_pair_request(&input), Err(codec::Error::Schema)));
+    }
+}
+
+#[test]
+fn gemini_tool_pair_unmatched_explicit_results_do_not_steal_calls() {
+    let input = json!({"contents":[
+        {"role":"model","parts":[{"functionCall":{"id":"A","name":"f"}},{"functionCall":{"name":"f"}}]},
+        {"role":"user","parts":[{"functionResponse":{"id":"A","name":"f","response":{}}},{"functionResponse":{"id":"A","name":"f","response":{}}},{"functionResponse":{"id":"orphan","name":"f","response":{}}},{"functionResponse":{"name":"f","response":{}}}]}
+    ]});
+    let (out, canonical) = request(&input, Operation::Generate);
+    assert_eq!(out, input);
+    let ids = result_ids(&canonical, 1);
+    assert_eq!(ids[..3], [json!("A"), json!("A"), json!("orphan")]);
+    assert!(ids[3].as_str().is_some_and(|id| id != "A" && id != "orphan"));
+    assert!(
+        canonical
+            .iter()
+            .any(|v| v["pointer"] == "/messages/0/tool_calls/1/id" && v["value"] == ids[3])
+    );
+}
+
 #[test]
 fn prompt_block_is_a_native_terminal_without_candidates() {
     let body = json!({"promptFeedback":{"blockReason":"SAFETY","safetyRatings":[{"blocked":true}]}});

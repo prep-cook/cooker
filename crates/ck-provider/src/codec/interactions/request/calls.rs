@@ -11,7 +11,7 @@ use crate::codec::{
     encode::Encoder,
     table::Table,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Writes a tool name, with the Antigravity sandbox rename when it applies.
 pub(super) fn tool_name(ctx: &Ctx<'_>, name: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
@@ -53,8 +53,6 @@ pub(super) struct History<'t> {
     /// The function of every named call, by the call's id.
     calls: Strings<'t>,
     messages: HashMap<usize, Before>,
-    /// The calls and parts whose recorded Gemini part has a made-up id.
-    synthetic: HashSet<usize>,
 }
 
 /// What stands before one message: how many of `calls`, and the last message that is no system
@@ -70,13 +68,11 @@ impl<'t> History<'t> {
         let mut history = Self {
             calls: Strings::new(table),
             messages: HashMap::new(),
-            synthetic: HashSet::new(),
         };
         let mut previous = None;
         for message in doc.children(doc.required(doc.root(), "messages")?)? {
             let calls = history.calls.len();
             history.messages.insert(message, Before { calls, previous });
-            history.read_synthetic(doc, message)?;
             history.read_calls(doc, message)?;
             if !is(doc, message, "role", "system")? {
                 previous = Some(message);
@@ -84,23 +80,6 @@ impl<'t> History<'t> {
         }
         history.calls.sort();
         Ok(history)
-    }
-
-    fn read_synthetic(&mut self, doc: &Document, message: usize) -> Result<()> {
-        let Some(order) = crate::codec::gemini::origin(doc, message, "parts")? else {
-            return Ok(());
-        };
-        // A node's first recorded entry decides.
-        let mut seen = HashSet::new();
-        for entry in doc.children(doc.required(order, "parts")?)? {
-            if let Some((node, _)) = doc.origin(entry)?
-                && seen.insert(node)
-                && doc.member(entry, "synthetic_id")?.is_some()
-            {
-                self.synthetic.insert(node);
-            }
-        }
-        Ok(())
     }
 
     fn read_calls(&mut self, doc: &Document, message: usize) -> Result<()> {
@@ -154,18 +133,11 @@ pub(super) fn function_call(ctx: &Ctx<'_>, call: usize, function: usize, e: &mut
         Some(arguments) => doc.write(arguments, e)?,
         None => e.bytes(b"{}")?,
     }
-    let id = match doc.member(call, "id")? {
-        Some(id) if string_like(doc, id)? && !empty(doc, id)? && !ctx.history.synthetic.contains(&call) => Some(id),
-        // A Gemini call's `call_id` (the pair's fallback for `id`) stays in the function.
-        _ if ctx.src == Source::Gemini => doc.member(function, "call_id")?,
-        _ => None,
-    };
-    if let Some(id) = id {
-        e.bytes(if ctx.src == Source::Gemini || ctx.responses {
-            b",\"call_id\":"
-        } else {
-            b",\"id\":"
-        })?;
+    if let Some(id) = doc.member(call, "id")?
+        && string_like(doc, id)?
+        && !empty(doc, id)?
+    {
+        e.bytes(if ctx.responses { b",\"call_id\":" } else { b",\"id\":" })?;
         quoted(doc, id, e)?;
     }
     e.bytes(b"}")
@@ -271,11 +243,7 @@ pub(super) fn result_part(ctx: &Ctx<'_>, message: usize, part: usize, e: &mut En
     e.bytes(b"{\"type\":\"function_result\"")?;
     let id = result_id(doc, part)?;
     let gemini = doc.member(part, "result")?;
-    let call_id = match id {
-        Some(id) if !ctx.history.synthetic.contains(&part) => Some(id),
-        _ => gemini.map(|r| doc.member(r, "call_id")).transpose()?.flatten(),
-    };
-    if let Some(id) = call_id {
+    if let Some(id) = id {
         e.bytes(b",\"call_id\":")?;
         quoted(doc, id, e)?;
     }
