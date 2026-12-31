@@ -72,7 +72,7 @@ When a provider answers 429 (too many requests, or a used-up limit), the proxy r
 - A rejected token (401 or 403) rests the account for 30 minutes. The dashboard marks it "Sign in again" when the sign-in has expired or was revoked. A Claude account that the provider has put on hold is not refreshed on a schedule; enable it again or refresh it by hand once the hold is lifted.
 - A successful request on the account clears its cooldown for that model.
 
-`routing.retry.request-retry` (default 0) adds rounds over the accounts after every attempt in a round fails. `routing.retry.max-retry-interval` (seconds, default 0) makes the proxy wait for an account to leave cooldown instead of failing immediately. The Reset cooldown action in an account's panel on the Accounts page clears only the proxy's own record. It does not give back any provider limit.
+`routing.retry.request-retry` (default 0) adds rounds over the accounts after every attempt in a round fails. `routing.retry.max-retry-interval` (seconds, default 0) makes the proxy wait for an account to leave cooldown instead of failing immediately. When no eligible account is left, a 429 says in `Retry-After` how many seconds until the first one recovers. The Reset cooldown action in an account's panel on the Accounts page clears only the proxy's own record. It does not give back any provider limit.
 
 The optional [fail over only on 429 preset](PROVIDERS.md#optional-preset-fail-over-only-on-429) keeps 429 failover for OAuth accounts. It stops ordinary failover after a failed attempt for the listed non-429 statuses. Credential-preparation failures can still cause another attempt.
 

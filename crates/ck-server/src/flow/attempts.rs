@@ -179,6 +179,18 @@ fn pick_failure(error: AcquireError, route: &RouteMatch) -> Failure {
     }
 }
 
+/// Sets `Retry-After` to `seconds`, unless the answer already passes on an upstream's own
+/// figure that is no later (a direct error does).
+pub(super) fn retry_no_later(headers: &mut axum::http::HeaderMap, seconds: u64) {
+    use axum::http::header::RETRY_AFTER;
+    let theirs = headers.get(RETRY_AFTER);
+    // A date is not compared: the upstream's stays.
+    let sooner = |v: &HeaderValue| v.to_str().is_ok_and(|v| v.parse().is_ok_and(|v: u64| seconds < v));
+    if theirs.is_none_or(sooner) {
+        headers.insert(RETRY_AFTER, seconds.into());
+    }
+}
+
 /// The status of a round's error, if it allows another round.
 fn retry_status(error: &Failure) -> Option<u16> {
     match error {
@@ -398,13 +410,39 @@ impl Run<'_> {
         }
     }
 
-    pub(super) fn render(&self, outcome: AttemptOutcome) -> Response {
+    pub(super) fn render(&mut self, routed: &Routed, outcome: AttemptOutcome) -> Response {
         match outcome {
             AttemptOutcome::Storage(reason) => self.call.protocol.storage(reason),
             AttemptOutcome::Committed(response) => response,
-            AttemptOutcome::Stop(failure) | AttemptOutcome::Exhausted(failure) => failure.render(self),
+            AttemptOutcome::Stop(failure) => failure.render(self),
+            AttemptOutcome::Exhausted(failure) => {
+                // A selection failure carries its own wait; an upstream's 429 gets the pool's.
+                let limited = matches!(failure.error, Failure::Exec(_)) && failure.error.status() == 429;
+                let mut response = failure.render(self);
+                if limited && let Some(seconds) = self.recovery(routed) {
+                    retry_no_later(response.headers_mut(), seconds);
+                }
+                response
+            }
             AttemptOutcome::Judged(_) => unreachable!("private grade cannot be rendered publicly"),
         }
+    }
+
+    /// Whole seconds until a request arriving now would find an account, if it would find
+    /// none now and one has a known recovery time. The round's own selection failure cannot
+    /// tell: it leaves out the accounts that round tried.
+    fn recovery(&mut self, routed: &Routed) -> Option<u64> {
+        let candidates = self.current(&routed.route).ok()?;
+        let selection = ck_data_control::select::Selection {
+            routing: &self.routing,
+            route: &routed.route,
+            session: &routed.session,
+            lcp: None,
+            exclude: &[],
+        };
+        let selector = self.rt.control.selector();
+        let error = selector.can_pick(selection, &refs(&candidates), Instant::now()).err()?;
+        pick_failure(error, &routed.route).retry_after()
     }
 
     /// The attempts of one selected candidate: its

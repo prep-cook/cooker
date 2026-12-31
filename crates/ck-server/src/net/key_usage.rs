@@ -275,7 +275,7 @@ fn serves(
             lcp: None,
             exclude: &[],
         };
-        selector.can_pick(selection, &found, now)
+        selector.can_pick(selection, &found, now).is_ok()
     };
     if registry
         .client_models(&credential.id)

@@ -24,7 +24,7 @@ fn first_fails(hit: &Hit) -> Answer {
 
 /// Old `same_round_failover_preserves_lease_counts_and_last_error` (the last-error half).
 #[test]
-fn an_exhausted_round_returns_the_upstream_error_without_its_retry_after() {
+fn an_exhausted_round_returns_the_upstream_error_and_the_pools_wait() {
     let up = Upstream::start(|hit| {
         let words = match hit.key.as_str() {
             "sk-fake-a" => "first quota words",
@@ -39,7 +39,9 @@ fn an_exhausted_round_returns_the_upstream_error_without_its_retry_after() {
     let service = start(&two_keys(&up.url, ""), &[]);
     let reply = message(&service, MODEL, "exhaust");
     assert_eq!(reply.status, 429, "{}", reply.body);
-    assert!(http::header(&reply.head, "retry-after").is_none(), "{}", reply.head);
+    // The upstreams say one second; an account rests for at least ten.
+    let wait: u64 = http::header(&reply.head, "retry-after").unwrap().parse().unwrap();
+    assert!(wait >= 10, "{wait}");
     assert!(reply.body.contains("last quota words"), "{}", reply.body);
     assert_eq!(up.keys(), ["sk-fake-a", "sk-fake-b"]);
 }

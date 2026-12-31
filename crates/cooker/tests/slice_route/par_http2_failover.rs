@@ -46,17 +46,13 @@ async fn par_http2_a_quota_429_cools_the_only_credential() {
     let service = serve(&claude(&up.url, &["fake-quota"]), 1000);
     let got = post(&service, "/v1/chat/completions", &chat(false)).await;
     assert_eq!(got.status, 429, "{}", got.text);
-    assert_eq!(
-        got.header("retry-after"),
-        "",
-        "a raw upstream 429 carries no Retry-After"
-    );
+    let first: u64 = got.header("retry-after").parse().unwrap();
     assert!(got.text.contains("slow down"), "{}", got.text);
 
     let got = post(&service, "/v1/chat/completions", &chat(false)).await;
     assert_eq!(got.status, 429, "{}", got.text);
     let retry: u64 = got.header("retry-after").parse().unwrap();
-    assert!(retry >= 30, "{retry}");
+    assert!(retry >= 30 && first >= retry, "{first} {retry}");
     let cooldown = openai_error(&got)["error"].clone();
     assert_eq!(cooldown["type"], "rate_limit_error", "{}", got.text);
     assert_eq!(cooldown["code"], "model_cooldown", "{}", got.text);
@@ -310,7 +306,8 @@ async fn par_http2_messages_errors_keep_the_claude_shape() {
 
     let got = post(&service, "/v1/messages", &request("MODE_429", true)).await;
     assert_eq!(got.status, 429, "{}", got.text);
-    assert_eq!(got.header("retry-after"), "", "{}", got.text);
+    let wait: u64 = got.header("retry-after").parse().unwrap();
+    assert!(wait >= 30, "{wait}");
     let error = claude_error(&got, "rate_limit_error");
     assert_eq!(error["error"]["message"], "slow down", "{}", got.text);
 }
