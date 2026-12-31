@@ -13,25 +13,42 @@ use crate::json::{self as gj, Kind};
 use ck_config::gostr::GoStr;
 use std::borrow::Cow;
 
+mod parked;
+pub(crate) use parked::{Upload, configuration_update, text, utf8};
+
 /// The Codex backend's rules on a Responses `upload`.
-pub(crate) fn require(mut raw: Vec<u8>) -> Vec<u8> {
-    set_required_bool(&mut raw, "store", false);
-    if !matches!(gj::get(&raw, "parallel_tool_calls").kind, Kind::True | Kind::False) {
-        gj::set_bool(&mut raw, "parallel_tool_calls", true);
-    }
-    set_required_include(&mut raw);
-    delete_fields(&mut raw, &["max_completion_tokens", "temperature", "top_p"]);
-    service_tier(&mut raw);
-    delete_fields(&mut raw, &["truncation", "prompt_cache_retention", "user"]);
-    normalize(raw)
+pub(crate) fn require(upload: &mut Upload) {
+    upload.top(|mut raw| {
+        set_required_bool(&mut raw, "store", false);
+        if !matches!(gj::get(&raw, "parallel_tool_calls").kind, Kind::True | Kind::False) {
+            gj::set_bool(&mut raw, "parallel_tool_calls", true);
+        }
+        set_required_include(&mut raw);
+        delete_fields(&mut raw, &["max_completion_tokens", "temperature", "top_p"]);
+        service_tier(&mut raw);
+        delete_fields(&mut raw, &["truncation", "prompt_cache_retention", "user"]);
+        raw
+    });
+    normalize_input_and_tools(upload);
 }
 
 /// Shared input/tool normalization without changing generation controls.
-pub(crate) fn normalize(mut raw: Vec<u8>) -> Vec<u8> {
-    raw = strip_cache_breakpoints(raw);
-    delete_fields(&mut raw, &["context_management"]);
-    raw = system_role_to_developer(raw);
-    normalize_builtin_tools(raw)
+pub(crate) fn normalize(raw: Vec<u8>) -> Vec<u8> {
+    let mut upload = Upload::park(raw);
+    normalize_input_and_tools(&mut upload);
+    upload.join()
+}
+
+fn normalize_input_and_tools(upload: &mut Upload) {
+    if upload.mentions("\"prompt_cache_breakpoint\"") {
+        upload.items(strip_cache_breakpoints);
+    }
+    upload.top(|mut raw| {
+        delete_fields(&mut raw, &["context_management"]);
+        raw
+    });
+    upload.items(system_role_to_developer);
+    upload.top(normalize_builtin_tools);
 }
 
 fn set_required_bool(raw: &mut Vec<u8>, path: &str, value: bool) {
@@ -122,9 +139,6 @@ fn rebuild_input(mut raw: Vec<u8>, mut edit: impl FnMut(&gj::Res<'_>, &mut Cow<'
 }
 
 fn strip_cache_breakpoints(raw: Vec<u8>) -> Vec<u8> {
-    if !raw.windows(25).any(|w| w == b"\"prompt_cache_breakpoint\"") {
-        return raw;
-    }
     rebuild_input(raw, |item, item_raw| {
         let mut changed = false;
         for path in ["content", "output"] {
@@ -160,10 +174,13 @@ fn strip_cache_breakpoints(raw: Vec<u8>) -> Vec<u8> {
 
 /// The ChatGPT Codex backend takes inline audio as an `audio_url` data URL, not as the
 /// nested `input_audio` object of the Responses request.
-pub(crate) fn audio_as_data_url(raw: Vec<u8>) -> Vec<u8> {
-    if !raw.windows(13).any(|w| w == b"\"input_audio\"") {
-        return raw;
+pub(crate) fn audio_as_data_url(upload: &mut Upload) {
+    if upload.mentions("\"input_audio\"") {
+        upload.items(input_audio_as_data_url);
     }
+}
+
+fn input_audio_as_data_url(raw: Vec<u8>) -> Vec<u8> {
     rebuild_input(raw, |item, item_raw| {
         let content = item.get("content");
         if !content.is_array() {

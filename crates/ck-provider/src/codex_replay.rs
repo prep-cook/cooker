@@ -316,39 +316,39 @@ impl Scope {
         !self.model.trim().is_empty() && !self.session.trim().is_empty()
     }
 
-    /// The scope of an upstream `body` for `session`, owned by `owner`; `model` is the
-    /// upstream model, used when the body names none.
-    pub(crate) fn of(model: &str, body: &[u8], session: &str, owner: &str) -> Self {
+    /// The scope of an upstream request for `session`, owned by `owner`: `body` holds its
+    /// `model` and `input` its items. `model` is the upstream model, used when the body
+    /// names none.
+    pub(crate) fn of(model: &str, body: &[u8], input: &[u8], session: &str, owner: &str) -> Self {
+        let session = session.trim();
+        // No turn is cached or replayed without a session, so there is nothing to hash.
+        if session.is_empty() {
+            return Self::default();
+        }
         let mut named = text(&gj::get(body, "model"));
         if named.is_empty() {
             named = crate::thinking::parse_suffix(model).model_name;
         }
-        let items = gj::get(body, "input").array();
-        let session = session.trim();
+        let items = gj::get(input, "input").array();
         Self {
             model: named,
-            session: if session.is_empty() {
-                String::new()
-            } else {
-                format!("{owner}\0{session}")
-            },
+            session: format!("{owner}\0{session}"),
             request_fingerprint: prefix_fingerprint(&items, items.len()),
         }
     }
 }
 
-/// Inserts the cached turns of `scope` into `body`. The scope is returned for caching and
-/// clearing.
-pub(crate) fn insert(cache: &Cache, scope: Scope, body: String) -> (String, Scope) {
+/// Inserts the cached turns of `scope` into the `input` of `body`.
+pub(crate) fn insert(cache: &Cache, scope: &Scope, body: Vec<u8>) -> Vec<u8> {
     if !scope.valid() {
-        return (body, scope);
+        return body;
     }
     let Some(items) = cache.get(&scope.model, &scope.session) else {
-        return (body, scope);
+        return body;
     };
-    match insert_turns(body.as_bytes(), &items).and_then(|b| String::from_utf8(b).ok()) {
-        Some(updated) => (updated, scope),
-        None => (body, scope),
+    match insert_turns(&body, &items).filter(|updated| std::str::from_utf8(updated).is_ok()) {
+        Some(updated) => updated,
+        None => body,
     }
 }
 

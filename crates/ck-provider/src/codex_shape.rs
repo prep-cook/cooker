@@ -12,10 +12,11 @@ use std::borrow::Cow;
 use crate::codex_json::{delete, set_bool_if_different, set_raw, set_str, set_str_if_different};
 use crate::codex_replay;
 use crate::codex_request::{
-    Call, Finalizer, Settings, Shaped, View, base_model, ensure_image_tool, ensure_web_search_for_history,
-    explicit_instructions, is_lite, normalize_parallel_tool_calls, normalize_tool_schemas, provider_session_uuid,
-    sanitize_reasoning, siwc_body,
+    Call, Finalizer, Settings, Shaped, View, base_model, declares_web_search, ensure_image_tool,
+    ensure_web_search_for_history, explicit_instructions, is_lite, normalize_parallel_tool_calls,
+    normalize_tool_schemas, provider_session_uuid, sanitize_reasoning, siwc_body,
 };
+use crate::codex_upload::{Upload, configuration_update, text};
 
 /// What the Codex body rules read besides the body they shape. The executor (`codex_exec`)
 /// takes it from its attempt and request handle, with the facts of its own encoded upload,
@@ -116,7 +117,7 @@ pub(crate) fn shape_body(
     view: &View<'_>,
     settings: &Settings,
     call: Call,
-    body: String,
+    mut body: Upload,
     original: Vec<u8>,
 ) -> Shaped {
     let model = base_model(inbound.model);
@@ -125,58 +126,85 @@ pub(crate) fn shape_body(
     let headers = inbound.headers;
     // Sign in with ChatGPT deletes the cap, except on WebSocket turns ([`siwc_body`]).
     let drops_cap = view.siwc && call != Call::Websocket;
-    let mut body = call_rules(body, call, model, drops_cap);
+    body.top(text(|body| call_rules(body, call, model, drops_cap)));
     // Go runs this before the instructions default, except on compact: an appended
     // `tools` key lands before or after an appended `instructions` key accordingly.
     if call != Call::Compact {
-        body = ensure_web_search_for_history(body, headers);
+        web_search_history(&mut body, headers);
     }
     if view.siwc {
         // WebSocket turns get theirs after the prompt cache key ([`siwc_request_body`]).
         if call != Call::Websocket {
             let explicit = inbound.explicit_instructions();
             let keep_effort = crate::thinking::has_thinking_suffix(inbound.model);
-            body = siwc_body(body, call, explicit, keep_effort);
+            siwc_rules(&mut body, call, explicit, keep_effort);
         }
     } else if !inbound.native() {
-        let mut bytes = body.into_bytes();
-        crate::wire_codex_client::normalize_codex_instructions(&mut bytes);
-        body = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        body.top(|mut body| {
+            crate::wire_codex_client::normalize_codex_instructions(&mut body);
+            body
+        });
     }
     if call == Call::Compact {
-        body = ensure_web_search_for_history(body, headers);
+        web_search_history(&mut body, headers);
     }
     if call != Call::Compact && settings.image_generation && !view.siwc && !view.api_key {
-        body = ensure_image_tool(body, model, view, headers);
+        body.top(text(|body| ensure_image_tool(body, model, view, headers)));
     }
-    body = sanitize_reasoning(body, is_compat);
-    body = if call == Call::Websocket {
-        if is_lite(&body, headers) {
+    let stored = crate::json::get(body.others(), "store").bool();
+    body.items(text(|body| sanitize_reasoning(body, is_compat, !stored)));
+    body.top(text(|body| {
+        let body = if call != Call::Websocket {
+            normalize_parallel_tool_calls(body, headers)
+        } else if is_lite(&body, headers) {
             set_bool_if_different(body, "parallel_tool_calls", false)
         } else {
             body
-        }
-    } else {
-        normalize_parallel_tool_calls(body, headers)
-    };
-    let mut body = normalize_tool_schemas(body);
+        };
+        normalize_tool_schemas(body)
+    }));
     if takes_audio_url(view.siwc, view.api_key, view.base_url) {
-        let audio = crate::codex_upload::audio_as_data_url(body.into_bytes());
-        body = String::from_utf8(audio).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        crate::codex_upload::audio_as_data_url(&mut body);
     }
-    let (body, optimized) = crate::codex_client::optimize_for_auth(
-        headers,
-        body.into_bytes(),
-        &settings.client,
-        is_compat,
-        crate::codex_client::tools_prepared(inbound.request_path),
-    );
-    let body = String::from_utf8(body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let optimized = optimize_client(&mut body, inbound, settings, is_compat);
     Shaped {
         body,
         optimized,
         finalize: Finalizer { call, original },
     }
+}
+
+/// [`ensure_web_search_for_history`], which only a replayed search call in `input` moves, and
+/// only while the tool is missing.
+fn web_search_history(body: &mut Upload, headers: &HeaderMap) {
+    let missing = !declares_web_search(body.others()) && body.parks_item(|kind| kind.str().trim() == "web_search_call");
+    body.whole_if(missing, text(|body| ensure_web_search_for_history(body, headers)));
+}
+
+/// [`siwc_body`], which reads `input` for its `configuration_update` items.
+pub(crate) fn siwc_rules(body: &mut Upload, call: Call, explicit_instructions: bool, keep_effort: bool) {
+    let updates = body.parks_item(configuration_update);
+    body.whole_if(
+        updates,
+        text(|body| siwc_body(body, call, explicit_instructions, keep_effort)),
+    );
+}
+
+/// [`crate::codex_client::optimize_for_auth`]; `true` when it renamed the namespace. Only an
+/// official multi-agent client, a compat model or a delegated subagent has it read `input`.
+fn optimize_client(body: &mut Upload, inbound: &Inbound<'_>, settings: &Settings, is_compat: bool) -> bool {
+    let (headers, client) = (inbound.headers, &settings.client);
+    let reads_input = is_compat
+        || (client.orphan_delegation && headers.contains_key("x-openai-subagent"))
+        || crate::wire_codex_client::multi_agent_client(headers, client.optimize_multi_agent_v2);
+    let prepared = crate::codex_client::tools_prepared(inbound.request_path);
+    let mut optimized = false;
+    body.whole_if(reads_input, |body| {
+        let (body, renamed) = crate::codex_client::optimize_for_auth(headers, body, client, is_compat, prepared);
+        optimized = renamed;
+        body
+    });
+    optimized
 }
 
 fn takes_audio_url(siwc: bool, api_key: bool, base_url: &str) -> bool {
@@ -459,9 +487,10 @@ mod tests {
                             derived_session: None,
                             principal: "test",
                         };
-                        let shaped =
-                            shape_body(&inbound, &view, &settings, call, body.clone(), body.as_bytes().to_vec());
-                        let sent = shaped.finalize.finish(&inbound, &settings, shaped.body).unwrap();
+                        let upload = super::Upload::park(body.clone().into_bytes());
+                        let shaped = shape_body(&inbound, &view, &settings, call, upload, body.as_bytes().to_vec());
+                        let sent = crate::codex_upload::utf8(shaped.body.join());
+                        let sent = shaped.finalize.finish(&inbound, &settings, sent).unwrap();
                         let sent: Value = serde_json::from_str(&sent).unwrap();
                         let want = if with_tool && matches!(mode, "false" | "passthrough") {
                             &client_tool

@@ -30,7 +30,12 @@ use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Call, Settings, View};
 use crate::codex_response::SCANNER_MAX_LINE;
 use crate::codex_shape::{self, ClientBody, ClientFacts, Inbound};
+use crate::codex_upload::{Upload, configuration_update, text, utf8};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
+
+#[cfg(test)]
+#[path = "codex_exec_bytes_tests.rs"]
+mod bytes_tests;
 
 /// The capability key of Codex credentials.
 pub const DESTINATION: &str = "codex";
@@ -103,7 +108,7 @@ impl Execute for CodexExecutor {
         }
         crate::codex_siwc::require_token(attempt.credential)?;
         let stream = streaming(request.validated().view().document).map_err(encoding)?;
-        let upload = encode(&request.validated(), streams.request, true)?;
+        let upload = Upload::park(encode(&request.validated(), streams.request, true)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let call = if stream { Call::Stream } else { Call::NonStream };
         let scratch = streams.response.allocator();
@@ -127,7 +132,7 @@ impl Execute for CodexExecutor {
         streams: Streams<'_>,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         crate::codex_siwc::require_token(attempt.credential)?;
-        let upload = encode(&request.validated(), streams.request, false)?;
+        let upload = Upload::park(encode(&request.validated(), streams.request, false)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let ingress = Ingress::new(
             streams.response,
@@ -162,7 +167,7 @@ impl CodexExecutor {
     pub(crate) async fn generate_http(
         &self,
         shape: &Shape<'_>,
-        upload: Vec<u8>,
+        upload: Upload,
         call: Call,
         scratch: Writer,
         ingress: CodexIngress,
@@ -347,7 +352,9 @@ pub(crate) struct Shape<'r> {
 }
 
 impl<'r> Shape<'r> {
-    pub(crate) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, upload: &[u8]) -> Result<Self, ExecError> {
+    pub(crate) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, upload: &Upload) -> Result<Self, ExecError> {
+        // Every fact is a member other than `input`.
+        let upload = upload.others();
         let requested = rawjson::get(&String::from_utf8_lossy(upload), "model")
             .str()
             .trim()
@@ -393,7 +400,12 @@ impl<'r> Shape<'r> {
     }
 
     /// The model suffix's thinking on `body`, already in `target`'s protocol and edited in place.
-    fn think(&self, body: Vec<u8>, target: Format) -> Result<String, ExecError> {
+    fn think(&self, upload: &mut Upload, target: Format) -> Result<(), ExecError> {
+        let updates = upload.parks_item(configuration_update);
+        upload.try_whole_if(updates, |body| self.thought(body, target))
+    }
+
+    fn thought(&self, body: Vec<u8>, target: Format) -> Result<Vec<u8>, ExecError> {
         let caps = self
             .attempt
             .resolved_model
@@ -413,8 +425,14 @@ impl<'r> Shape<'r> {
             body,
         )
         .map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))?;
-        String::from_utf8(thought)
-            .map_err(|_| ExecError::local(400, FailureScope::Request, "request body is not valid UTF-8 JSON"))
+        match std::str::from_utf8(&thought) {
+            Ok(_) => Ok(thought),
+            Err(_) => Err(ExecError::local(
+                400,
+                FailureScope::Request,
+                "request body is not valid UTF-8 JSON",
+            )),
+        }
     }
 
     /// A `/responses` body: Go's stream and non-stream rules, the replay, the prompt cache
@@ -423,45 +441,47 @@ impl<'r> Shape<'r> {
     /// expanded history, so `previous_response_id` goes.
     pub(crate) fn generate(
         &self,
-        upload: Vec<u8>,
+        mut upload: Upload,
         view: &View<'_>,
         settings: &Settings,
         call: Call,
         replay: &Arc<crate::codex_replay::Cache>,
     ) -> Result<Shaped<'r>, ExecError> {
-        let body = crate::codex_upload::require(upload);
-        let baseline = settings.payload.baseline("", &body).unwrap_or_default();
-        let mut thought = self.think(body, Format::Codex)?;
+        crate::codex_upload::require(&mut upload);
+        let baseline = baseline(&mut upload, settings);
+        self.think(&mut upload, Format::Codex)?;
         if call == Call::Websocket {
-            thought = crate::codex_json::delete(thought, "previous_response_id");
+            upload.top(text(|body| crate::codex_json::delete(body, "previous_response_id")));
         }
         let inbound = self.inbound();
-        let shaped = codex_shape::shape_body(&inbound, view, settings, call, thought, baseline);
-        let (body, scope) = if self.source == Format::Claude {
+        let mut shaped = codex_shape::shape_body(&inbound, view, settings, call, upload, baseline);
+        let mut scope = Scope::default();
+        if self.source == Format::Claude {
             let client = &self.request.client;
-            let session = codex_shape::replay_session(shaped.body.as_bytes(), client.headers, client.execution_session);
+            let body = shaped.body.others();
+            let session = codex_shape::replay_session(body, client.headers, client.execution_session);
             let owner = codex_shape::replay_owner(&client.caller.principal, &self.attempt.credential.id);
-            let scope = Scope::of(self.attempt.model, shaped.body.as_bytes(), &session, &owner);
-            crate::codex_replay::insert(replay, scope, shaped.body)
-        } else {
-            (shaped.body, Scope::default())
-        };
+            scope = Scope::of(self.attempt.model, body, shaped.body.input(), &session, &owner);
+            shaped
+                .body
+                .items(|body| crate::codex_replay::insert(replay, &scope, body));
+        }
         self.finish(
             view,
             &inbound,
             settings,
             &shaped.finalize,
-            body,
+            shaped.body,
             (shaped.optimized, scope),
         )
     }
 
     /// A `/responses/compact` body: the upload is already the Responses request compact sends.
-    fn compact(&self, upload: Vec<u8>, view: &View<'_>, settings: &Settings) -> Result<Shaped<'r>, ExecError> {
-        let baseline = settings.payload.baseline("", &upload).unwrap_or_default();
-        let thought = self.think(upload, Format::OpenAIResponse)?;
+    fn compact(&self, mut upload: Upload, view: &View<'_>, settings: &Settings) -> Result<Shaped<'r>, ExecError> {
+        let baseline = baseline(&mut upload, settings);
+        self.think(&mut upload, Format::OpenAIResponse)?;
         let inbound = self.inbound();
-        let shaped = codex_shape::shape_body(&inbound, view, settings, Call::Compact, thought, baseline);
+        let shaped = codex_shape::shape_body(&inbound, view, settings, Call::Compact, upload, baseline);
         self.finish(
             view,
             &inbound,
@@ -480,20 +500,26 @@ impl<'r> Shape<'r> {
         inbound: &Inbound<'_>,
         settings: &Settings,
         finalize: &request::Finalizer,
-        body: String,
+        mut upload: Upload,
         (optimized, scope): (bool, Scope),
     ) -> Result<Shaped<'r>, ExecError> {
-        let (body, cache) = codex_shape::prompt_cache_for(inbound, body);
-        let mut body = request::sanitize_input_ids(body);
+        let mut cache = None;
+        upload.top(text(|body| {
+            let (body, key) = codex_shape::prompt_cache_for(inbound, body);
+            cache = key;
+            body
+        }));
+        upload.items(text(request::sanitize_input_ids));
         if finalize.call == Call::Websocket && view.siwc {
-            body = request::siwc_body(
-                body,
+            codex_shape::siwc_rules(
+                &mut upload,
                 Call::Websocket,
                 inbound.explicit_instructions(),
                 crate::thinking::has_thinking_suffix(self.attempt.model),
             );
         }
-        let text = finalize.finish(inbound, settings, body)?;
+        // The payload rules may name any path, so they get the whole request.
+        let text = finalize.finish(inbound, settings, utf8(upload.join()))?;
         Ok(Shaped {
             text,
             headers: self.request.client.headers,
@@ -503,6 +529,16 @@ impl<'r> Shape<'r> {
             scope,
         })
     }
+}
+
+/// What the payload `default` rules check, read from the whole request; empty without one.
+fn baseline(upload: &mut Upload, settings: &Settings) -> Vec<u8> {
+    let mut baseline = None;
+    upload.whole_if(settings.payload.has_defaults(), |body| {
+        baseline = settings.payload.baseline("", &body);
+        body
+    });
+    baseline.unwrap_or_default()
 }
 
 /// The upload request egress encodes for this destination, as one body.

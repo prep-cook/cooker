@@ -86,17 +86,10 @@ pub(crate) fn ensure_web_search_for_history(body: String, headers: &HeaderMap) -
     if !has_call {
         return body;
     }
-    let tools = gj::get(body.as_bytes(), "tools");
-    if tools.is_array()
-        && tools.array().iter().any(|t| {
-            matches!(
-                t.get("type").str().trim(),
-                "web_search" | "web_search_preview" | "web_search_preview_2025_03_11"
-            )
-        })
-    {
+    if declares_web_search(body.as_bytes()) {
         return body;
     }
+    let tools = gj::get(body.as_bytes(), "tools");
     if is_lite(&body, headers) {
         let items = input.array();
         let kept: Vec<&[u8]> = items.iter().filter(|i| !is_call(i)).map(|i| i.raw()).collect();
@@ -108,6 +101,18 @@ pub(crate) fn ensure_web_search_for_history(body: String, headers: &HeaderMap) -
         return set_raw(body, "tools", r#"[{"type":"web_search"}]"#);
     }
     set_raw(body, "tools.-1", r#"{"type":"web_search"}"#)
+}
+
+/// Whether `tools` already holds a web search tool.
+pub(crate) fn declares_web_search(body: &[u8]) -> bool {
+    let tools = crate::json::get(body, "tools");
+    tools.is_array()
+        && tools.array().iter().any(|t| {
+            matches!(
+                t.get("type").str().trim(),
+                "web_search" | "web_search_preview" | "web_search_preview_2025_03_11"
+            )
+        })
 }
 
 pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, headers: &HeaderMap) -> String {
@@ -158,13 +163,13 @@ pub(crate) fn normalize_parallel_tool_calls(body: String, headers: &HeaderMap) -
 
 /// `sanitizeOpenAIResponsesReasoningEncryptedContentWithCompat`. Compat models
 /// (third-party Responses upstreams) keep reasoning `content` and orphan ids; invalid
-/// `encrypted_content` is dropped either way.
-pub(crate) fn sanitize_reasoning(body: String, is_compat: bool) -> String {
+/// `encrypted_content` is dropped either way. `strip_orphan_ids` says the request is not
+/// stored; `body` need only hold `input`.
+pub(crate) fn sanitize_reasoning(body: String, is_compat: bool, strip_orphan_ids: bool) -> String {
     let input = rawjson::get(&body, "input");
     if input.kind() != Kind::Array {
         return body;
     }
-    let strip_orphan_ids = !rawjson::get(&body, "store").bool();
     let items = input.array();
     let next: Vec<Cow<'_, str>> = items
         .iter()
