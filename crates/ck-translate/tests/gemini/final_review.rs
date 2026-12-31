@@ -168,10 +168,12 @@ fn usage_updates_keep_one_snapshot() {
 #[test]
 fn create_time_becomes_unix_seconds() {
     for (time, seconds) in [
-        ("2026-11-15T00:00:00Z", 1_794_700_800),
-        ("2026-11-15T00:00:00.123456789+01:30", 1_794_695_400),
-        ("2025-02-31T00:00:00Z", 0),
+        ("2026-11-15T00:00:00Z", Some(1_794_700_800)),
+        ("2026-11-15T00:00:00.123456789+01:30", Some(1_794_695_400)),
+        // No such day: the answer gets the time it started.
+        ("2025-02-31T00:00:00Z", None),
     ] {
+        let started = super::created::now();
         let body = json!({"createTime":time,"candidates":[{"finishReason":"STOP"}]});
         let (out, canonical) = response(
             &serde_json::to_vec(&body).unwrap(),
@@ -183,16 +185,20 @@ fn create_time_becomes_unix_seconds() {
             .iter()
             .find(|v| v["x_ck"]["source"]["timestamp"].is_string())
             .unwrap();
-        assert_eq!(start["created"], seconds, "{start}");
+        let created = start["created"].as_u64().unwrap();
+        match seconds {
+            Some(seconds) => assert_eq!(created, seconds, "{start}"),
+            None => assert!((started..=super::created::now()).contains(&created), "{start}"),
+        }
         let synthetic = start["x_ck"]["synthetic"]
             .as_array()
             .is_some_and(|s| s.contains(&json!("created")));
-        assert_eq!(synthetic, seconds == 0, "{start}");
+        assert_eq!(synthetic, seconds.is_none(), "{start}");
         assert!(
             canonical
                 .iter()
                 .filter(|v| v.get("created").is_some())
-                .all(|v| v["created"] == seconds)
+                .all(|v| v["created"] == created)
         );
         assert_eq!(serde_json::from_slice::<Value>(&out).unwrap()["createTime"], time);
     }

@@ -31,6 +31,7 @@ impl State {
         }
         self.started = true;
         let protocol = self.wire.protocol();
+        let now = crate::codec::unix_now();
         self.emitter.emit(
             owner,
             Kind::ResponseStart,
@@ -42,7 +43,7 @@ impl State {
                         doc.unsigned(node)?;
                         doc.write(node, e)
                     }
-                    None => e.bytes(b"0"),
+                    None => e.unsigned(now),
                 }
             },
             |e| {

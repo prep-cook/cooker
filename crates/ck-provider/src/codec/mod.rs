@@ -333,6 +333,14 @@ impl Capability for ClientCapability {
     }
 }
 
+/// The creation time of an answer whose source names none, so that clients do not read the
+/// epoch. Read it once per answer and outside encoder closures, which run more than once.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// Safe client message for an upstream deadline, without the operator's deadline details.
 pub fn upstream_timeout_message(status: u64) -> Option<&'static str> {
     (status == 504).then_some("Upstream timed out")

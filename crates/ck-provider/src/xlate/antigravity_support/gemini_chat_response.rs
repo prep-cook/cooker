@@ -18,7 +18,8 @@ pub(crate) fn function_call_id(name: &[u8]) -> Vec<u8> {
 }
 
 /// Model, creation time, response ID and usage shared by every choice of a chunk.
-/// `created` keeps the last parsed `createTime` when the current one does not parse.
+/// `created` keeps the last parsed `createTime` when the current one does not parse, and is
+/// the present time when none ever did.
 pub(crate) fn base(raw: &[u8], template: &[u8], created: &mut i64) -> Vec<u8> {
     let mut out = template.to_vec();
     let version = gj::get(raw, "modelVersion");
@@ -30,6 +31,9 @@ pub(crate) fn base(raw: &[u8], template: &[u8], created: &mut i64) -> Vec<u8> {
         && let Some(t) = common::parse_rfc3339_unix(&create_time.bytes())
     {
         *created = t;
+    }
+    if *created == 0 {
+        *created = common::now_unix();
     }
     gj::set_int(&mut out, "created", *created);
     let id = gj::get(raw, "responseId");

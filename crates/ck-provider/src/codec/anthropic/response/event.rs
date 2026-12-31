@@ -148,7 +148,7 @@ impl State {
         }
         // A leading heartbeat may have created synthetic identity; replace it with supplied metadata.
         let refreshed = self.base.is_some();
-        if refreshed {
+        if let Some(old) = &self.base {
             if self.blocks.iter().any(|b| b.open) || self.finished {
                 return Err(Error::Schema);
             }
@@ -157,7 +157,8 @@ impl State {
                 string_or(doc, message, "id", self.identity.stream_id.as_str(), e)?;
                 e.bytes(b",\"model\":")?;
                 string_or(doc, message, "model", "", e)?;
-                e.bytes(b",\"created\":0}")
+                member(old, old.root(), "created", e)?;
+                e.bytes(b"}")
             })?);
         } else {
             self.start(owner, Some((doc, message)))?;

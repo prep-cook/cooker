@@ -1,6 +1,6 @@
 //! A streamed answer's text and thought parts reach every client in one block each.
 
-use super::{bytes, identity, semantic::Mapped};
+use super::{bytes, created, identity, semantic::Mapped};
 use ck_provider::codec::{
     self, BodyMode, Operation, ResponseEgress, ResponseIngress,
     event::{Direction, LocalId},
@@ -37,7 +37,7 @@ fn feed(egress: &mut impl ResponseEgress, writer: &mut Writer, reader: &mut ck_s
 }
 
 /// Runs `chunks` of one upstream through a client's egress; a `cut` upstream ends early.
-fn run<I: ResponseIngress>(
+pub(super) fn run<I: ResponseIngress>(
     client: Client,
     mode: BodyMode,
     ingress: impl FnOnce(&mut Mapped) -> I,
@@ -159,8 +159,10 @@ fn check(client: Client, mode: BodyMode, name: &str, expected: &str) {
     } else {
         streamed()
     };
+    let started = created::now();
     let got = joined(&upstream(client, mode, &chunks, false));
-    assert_eq!(got, expected, "{name}");
+    // The recordings hold 0 where the answer's time goes.
+    assert_eq!(created::timeless(&got, started), expected, "{name}");
 }
 
 #[test]

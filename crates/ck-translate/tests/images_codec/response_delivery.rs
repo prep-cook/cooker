@@ -2,6 +2,10 @@
 
 use super::*;
 
+fn now() -> u64 {
+    ck_provider::codec::unix_now()
+}
+
 #[test]
 fn streaming_clients_get_created_and_revised_prompt_from_buffered_and_streamed_results() {
     let data = image(40);
@@ -34,7 +38,8 @@ fn streaming_clients_get_created_and_revised_prompt_from_buffered_and_streamed_r
             "L15: created and revised prompt reach emulated completed events"
         );
     }
-    // No creation time at the source: the synthetic zero is written, as buffered JSON does.
+    // No creation time at the source: the time the answer started is written.
+    let started = now();
     let result = run(
         Wire::Xai,
         BodyMode::Buffered,
@@ -43,11 +48,14 @@ fn streaming_clients_get_created_and_revised_prompt_from_buffered_and_streamed_r
         Format::GenerationEvents,
         Delivery::Base64,
     );
+    let events = sse_events(&result.client);
+    let created = events[0].1["created_at"].as_u64().unwrap();
+    assert!((started..=now()).contains(&created), "{created}");
     assert_eq!(
-        sse_events(&result.client),
+        events,
         vec![(
             "image_generation.completed".to_owned(),
-            json!({"type":"image_generation.completed","created_at":0,"revised_prompt":"r","b64_json":"AAEC"})
+            json!({"type":"image_generation.completed","created_at":created,"revised_prompt":"r","b64_json":"AAEC"})
         )]
     );
     for chunk in [streamed.len(), 1] {
@@ -131,6 +139,18 @@ fn buffered_and_event_results_carry_the_same_image_bytes() {
     assert_eq!(count(&from_events.canonical, "x_ck.media.end"), 1);
 }
 
+/// An OpenAI image event stream answered to a client that takes one JSON body.
+fn streamed_json(input: &[u8], chunk: usize) -> Run {
+    run(
+        Wire::OpenAi,
+        BodyMode::Streaming,
+        input,
+        chunk,
+        Format::Json,
+        Delivery::Base64,
+    )
+}
+
 #[test]
 fn urls_stay_urls_and_unknown_events_never_reach_the_client() {
     let url = serde_json::to_vec(&json!({"created":1,"data":[{"url":"https://example.invalid/a.png"}]})).unwrap();
@@ -151,30 +171,17 @@ fn urls_stay_urls_and_unknown_events_never_reach_the_client() {
         json!({"type":"image_generation.future","x":1}),
         json!({"type":"image_generation.completed","b64_json":"AAEC"}),
     ]);
-    let result = run(
-        Wire::OpenAi,
-        BodyMode::Streaming,
-        &events,
-        6,
-        Format::Json,
-        Delivery::Base64,
-    );
+    let result = streamed_json(&events, 6);
     result.ingress.unwrap();
     result.egress.unwrap();
     assert_eq!(count(&result.canonical, "x_ck.opaque"), 1);
+    let started = now();
     // `{name?, format, value}`, with the source's SSE fields in `X.source.sse`; text and
     // non-object data are opaque too, and a client never sees them.
     let wire = b"id: 7\nevent: image_generation.future\ndata: {\"type\":\"image_generation.future\",\"x\":1}\n\n\
         event: ping\ndata: hello\n\ndata: [1,2]\n\n\
         event: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"AAEC\"}\n\n";
-    let result = run(
-        Wire::OpenAi,
-        BodyMode::Streaming,
-        wire,
-        5,
-        Format::Json,
-        Delivery::Base64,
-    );
+    let result = streamed_json(wire, 5);
     result.ingress.as_ref().unwrap();
     result.egress.as_ref().unwrap();
     let opaque: Vec<Value> = records(&result.canonical)
@@ -196,18 +203,14 @@ fn urls_stay_urls_and_unknown_events_never_reach_the_client() {
         (&opaque[2]["format"], &opaque[2]["value"]),
         (&json!("json"), &json!([1, 2]))
     );
-    assert_eq!(client_json(&result), json!({"created":0,"data":[{"b64_json":"AAEC"}]}));
+    let body = client_json(&result);
+    let created = body["created"].as_u64().unwrap();
+    assert!(created >= started && created <= now(), "{created}");
+    assert_eq!(body, json!({"created":created,"data":[{"b64_json":"AAEC"}]}));
     // Each event the client grammar cannot hold is reported without its content.
     assert_eq!(result.dropped, vec!["an event without an Images form"; 3]);
     assert_eq!(
-        client_json(&run(
-            Wire::OpenAi,
-            BodyMode::Streaming,
-            &events,
-            6,
-            Format::Json,
-            Delivery::Base64
-        ))["data"],
+        client_json(&streamed_json(&events, 6))["data"],
         json!([{"b64_json":"AAEC"}])
     );
 }

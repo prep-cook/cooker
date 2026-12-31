@@ -196,6 +196,7 @@ impl State {
             None => None,
         };
         let previous = self.base.as_ref();
+        let now = crate::codec::unix_now();
         let base = super::super::mapped(owner, |e| {
             for ((canonical, node), fallback) in ["id", "model"]
                 .into_iter()
@@ -218,7 +219,7 @@ impl State {
             match (time, previous) {
                 (Some(time), _) => e.unsigned(time)?,
                 (None, Some(base)) => base.write(base.required(base.root(), "created")?, e)?,
-                (None, None) => e.bytes(b"0")?,
+                (None, None) => e.unsigned(now)?,
             }
             e.bytes(b"}")
         })?;

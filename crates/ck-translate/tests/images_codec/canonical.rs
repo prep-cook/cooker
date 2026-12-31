@@ -20,9 +20,12 @@ pub(super) fn assert_client_delivery() {
     for (label, wire, mode, body, delivery, expected) in cases {
         let mut whole: Option<(Vec<u8>, Vec<u8>)> = None;
         for chunk in [body.len(), 1] {
-            let result = run(wire, mode, &body, chunk, Format::Json, delivery);
+            let started = ck_provider::codec::unix_now();
+            let mut result = run(wire, mode, &body, chunk, Format::Json, delivery);
             result.ingress.as_ref().unwrap_or_else(|e| panic!("{label}: {e}"));
             result.egress.as_ref().unwrap_or_else(|e| panic!("{label}: {e}"));
+            result.canonical = timeless(&result.canonical, started);
+            result.client = timeless(&result.client, started);
             assert_eq!(client_json(&result), expected, "{label}");
             match &whole {
                 None => whole = Some((result.canonical, result.client)),
@@ -441,8 +444,10 @@ pub(super) fn assert_xai_storage_members() {
     let xai =
         br#"{"data":[{"b64_json":"AAEC","mime_type":"image/png","file_output":{"file_id":"f1"},"storage_error":null},
         {"url":"https://x/b.png","mime_type":"image/webp","storage_error":"upload failed"}],"future":1}"#;
-    let result = run(Wire::Xai, BodyMode::Buffered, xai, 7, Format::Json, Delivery::Base64);
+    let started = ck_provider::codec::unix_now();
+    let mut result = run(Wire::Xai, BodyMode::Buffered, xai, 7, Format::Json, Delivery::Base64);
     result.egress.as_ref().unwrap();
+    result.client = timeless(&result.client, started);
     assert_eq!(
         client_json(&result),
         json!({"created":0,"future":1,"data":[

@@ -104,18 +104,29 @@ fn canonical(raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Replays one fixture; returns its mismatches.
-fn check(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<String> {
-    let mut expected: Vec<Vec<u8>> = f["outputs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|o| o.as_array().unwrap().iter().map(|c| field(c, bytes)))
-        .collect();
-    if let Some(refusal) = f["request_error"].as_str() {
-        expected = vec![format!("REFUSED:{refusal}").into_bytes()];
+/// Go writes `"created":0` for an answer without a creation time; Rust writes the present
+/// time. Checks that shape and puts the 0 back, so the rest is compared exactly.
+fn present_times(outputs: &mut [Vec<u8>], start: i64, end: i64) -> Vec<String> {
+    let mut errors = vec![];
+    for out in outputs {
+        let Ok(text) = std::str::from_utf8(out) else {
+            continue;
+        };
+        if text.contains(r#""created":0,"#) {
+            errors.push(format!("no creation time: {text}"));
+        }
+        let mut text = text.to_owned();
+        for time in start..=end {
+            text = text.replace(&format!(r#""created":{time},"#), r#""created":0,"#);
+        }
+        *out = text.into_bytes();
     }
-    let dynamics: Vec<Dyn> = f["dynamic"]
+    errors
+}
+
+/// The members of a fixture's output that differ from run to run.
+fn dynamics(f: &Value) -> Vec<Dyn> {
+    f["dynamic"]
         .as_array()
         .map(|d| {
             d.iter()
@@ -128,7 +139,21 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<String
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Replays one fixture; returns its mismatches.
+fn check(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<String> {
+    let mut expected: Vec<Vec<u8>> = f["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|o| o.as_array().unwrap().iter().map(|c| field(c, bytes)))
+        .collect();
+    if let Some(refusal) = f["request_error"].as_str() {
+        expected = vec![format!("REFUSED:{refusal}").into_bytes()];
+    }
+    let dynamics = dynamics(f);
     // Mismatches found while running (chunk counts, error states).
     let mut early: Vec<String> = vec![];
     let start = now();
@@ -205,6 +230,9 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<String
     let mut errors = early;
     errors.extend(normalize(&mut actual, &dynamics, Some((start, end))));
     normalize(&mut expected, &dynamics, None);
+    if client == Format::OpenAI {
+        errors.extend(present_times(&mut actual, start, end));
+    }
     if actual != expected {
         let show = |v: &Vec<Vec<u8>>| {
             v.iter()

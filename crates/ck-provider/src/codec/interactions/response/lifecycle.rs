@@ -263,6 +263,7 @@ impl State {
         }
         let previous = self.base.take();
         let stream_id = self.identity.stream_id;
+        let now = crate::codec::unix_now();
         let base = mapped(owner, |e| {
             for ((canonical, node), fallback) in ["id", "model", "environment_id"].into_iter().zip(supplied).zip([
                 Some(stream_id.as_str()),
@@ -286,7 +287,12 @@ impl State {
                     (None, None, None) => {}
                 }
             }
-            e.bytes(b",\"created\":0}")
+            e.bytes(b",\"created\":")?;
+            match &previous {
+                Some(base) => base.write(base.required(base.root(), "created")?, e)?,
+                None => e.unsigned(now)?,
+            }
+            e.bytes(b"}")
         })?;
         for (synthetic, node) in self.synthetic.iter_mut().zip(supplied) {
             *synthetic &= node.is_none();

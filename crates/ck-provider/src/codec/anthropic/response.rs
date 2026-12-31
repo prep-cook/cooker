@@ -241,6 +241,7 @@ impl State {
             Some((d, n)) => d.member(n, "id")?.is_none(),
             None => true,
         };
+        let created = codec::unix_now();
         let base = mapped(owner, |e| {
             e.bytes(b"{\"id\":")?;
             if let Some((d, n)) = doc {
@@ -256,7 +257,9 @@ impl State {
             } else {
                 e.string("")?;
             }
-            e.bytes(b",\"created\":0}")
+            e.bytes(b",\"created\":")?;
+            e.unsigned(created)?;
+            e.bytes(b"}")
         })?;
         self.emitter.emit(
             owner,

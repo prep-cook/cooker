@@ -2,6 +2,8 @@
 mod blocks;
 #[path = "gemini/clients.rs"]
 mod clients;
+#[path = "gemini/created.rs"]
+mod created;
 #[path = "gemini/final_review.rs"]
 mod final_review;
 #[path = "gemini/finish.rs"]
