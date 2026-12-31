@@ -25,6 +25,7 @@ import json
 import re
 import sys
 import tarfile
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -56,11 +57,15 @@ def read_lock(text):
 
 def download(lock):
     url = f"https://github.com/{lock['repository']}/releases/download/{lock['tag']}/{lock['asset']}"
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            return response.read()
-    except OSError as error:
-        raise CannotRun(f"{url}: {error}")
+    for pause in (2, 10, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except OSError as error:
+            # A 5xx or a broken connection may pass; a 4xx says the lock is wrong.
+            if pause is None or getattr(error, "code", 500) < 500:
+                raise CannotRun(f"{url}: {error}")
+        time.sleep(pause)
 
 
 def sha256(data):
