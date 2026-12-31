@@ -104,6 +104,30 @@ impl AnyValue {
     }
 }
 
+/// The items of an array that [`valid`] accepted, as borrowed raw slices; anything but an
+/// array has none.
+pub fn array_items(json: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut i = if json.starts_with(b"[") { 1 } else { json.len() };
+    let ends_scalar = |c: &u8| matches!(c, b',' | b']') || c.is_ascii_whitespace();
+    std::iter::from_fn(move || {
+        while json.get(i).is_some_and(|c| *c == b',' || c.is_ascii_whitespace()) {
+            i += 1;
+        }
+        let start = i;
+        i = match *json.get(i)? {
+            b']' => return None,
+            b'{' | b'[' => parse_squash(json, i).1,
+            b'"' => parse_string(json, i + 1).1,
+            _ => i + json[i..].iter().position(ends_scalar).unwrap_or(json.len() - i),
+        };
+        Some(&json[start..i])
+    })
+}
+
+fn number_byte(c: u8) -> bool {
+    matches!(c, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+}
+
 // ---------------------------------------------------------------------------------------
 // Go's `any` model (encoding/json decode then marshal)
 
@@ -186,6 +210,35 @@ impl GoValue {
         Self::decode(text, |raw| json_float(parse_float(raw)))
     }
 
+    /// Whether [`Self::parse_f64`] accepts `doc`, text that [`valid`] accepted: at most
+    /// 10,000 containers open at once and every number within float64. Builds nothing.
+    pub fn unmarshals(doc: &[u8]) -> bool {
+        let (mut depth, mut i) = (0usize, 0);
+        while let Some(&c) = doc.get(i) {
+            match c {
+                b'"' => {
+                    i = parse_string(doc, i + 1).0;
+                    continue;
+                }
+                b'{' | b'[' if depth == 10_000 => return false,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                b'-' | b'0'..=b'9' => {
+                    let rest = &doc[i..];
+                    let end = rest.iter().position(|&c| !number_byte(c)).unwrap_or(rest.len());
+                    if !parse_float(&rest[..end]).is_finite() {
+                        return false;
+                    }
+                    i += end;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// One pass over a document [`std_valid`] accepted, containers on an explicit stack:
     /// independent of the native stack, and O(n log n) at worst, from the `BTreeMap`
     /// insert per object member.
@@ -266,7 +319,7 @@ impl GoValue {
                 }
                 _ => {
                     let start = i;
-                    while i < d.len() && matches!(d[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    while i < d.len() && number_byte(d[i]) {
                         i += 1;
                     }
                     Self::Number(number(&d[start..i])?)

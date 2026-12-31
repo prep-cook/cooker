@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "transcript_tests.rs"]
+mod tests;
+
 pub(super) type Object = BTreeMap<String, GoValue>;
 
 pub(super) struct Part {
@@ -162,20 +166,29 @@ pub(super) type Root = (Vec<String>, Vec<Part>);
 /// A JSON null to borrow (`GoValue` implements `Drop`, so `&GoValue::Null` is not promoted).
 static NULL: GoValue = GoValue::Null;
 
-pub(super) fn array(value: Option<&GoValue>) -> &[GoValue] {
-    match value {
-        Some(GoValue::Array(items)) => items,
-        _ => &[],
-    }
+/// The first of `keys` the root has, decoded.
+pub(super) fn member(root: &Index<'_>, keys: &[&str]) -> Option<GoValue> {
+    keys.iter().find_map(|k| root.member(k)).and_then(GoValue::parse_f64)
 }
 
-pub(super) fn messages_root(body: &Object, top_level_system: bool) -> Root {
+/// The items of an array member, each decoded when the walk reaches it, so that the walk
+/// ends with the item that answers. Anything but an array has none.
+fn items(raw: Option<&[u8]>) -> impl Iterator<Item = GoValue> {
+    json::array_items(raw.unwrap_or_default()).filter_map(GoValue::parse_f64)
+}
+
+/// The parts of an input that is one string.
+fn string_input(raw: &[u8]) -> Vec<Part> {
+    GoValue::parse_f64(raw).map(|value| parts(&value)).unwrap_or_default()
+}
+
+pub(super) fn messages_root(body: &Index<'_>, top_level_system: bool) -> Root {
     let mut instructions = Vec::new();
-    if top_level_system && let Some(system) = body.get("system") {
-        append_instruction(&mut instructions, system);
+    if top_level_system && let Some(system) = member(body, &["system"]) {
+        append_instruction(&mut instructions, &system);
     }
-    for message in array(body.get("messages")) {
-        let GoValue::Object(message) = message else {
+    for message in items(body.member("messages")) {
+        let GoValue::Object(message) = &message else {
             continue;
         };
         let content = message.get("content").unwrap_or(&NULL);
@@ -193,53 +206,48 @@ pub(super) fn messages_root(body: &Object, top_level_system: bool) -> Root {
     (instructions, Vec::new())
 }
 
-pub(super) fn responses_root(body: &Object) -> Root {
+pub(super) fn responses_root(body: &Index<'_>) -> Root {
     let mut instructions = Vec::new();
-    if let Some(value) = body.get("instructions") {
-        append_instruction(&mut instructions, value);
+    if let Some(value) = member(body, &["instructions"]) {
+        append_instruction(&mut instructions, &value);
     }
-    match body.get("input") {
-        None => (instructions, Vec::new()),
-        Some(input @ GoValue::String(_)) => (instructions, parts(input)),
-        Some(input) => {
-            for item in array(Some(input)) {
-                let GoValue::Object(item) = item else {
-                    continue;
-                };
-                let content = item.get("content").unwrap_or(&NULL);
-                match lower(item.get("role")).as_str() {
-                    "system" | "developer" => append_instruction(&mut instructions, content),
-                    "user" => {
-                        let user = parts(content);
-                        if !user.is_empty() {
-                            return (instructions, user);
-                        }
-                    }
-                    _ => {}
+    let input = body.member("input");
+    if let Some(input) = input.filter(|input| input.starts_with(b"\"")) {
+        return (instructions, string_input(input));
+    }
+    for item in items(input) {
+        let GoValue::Object(item) = &item else {
+            continue;
+        };
+        let content = item.get("content").unwrap_or(&NULL);
+        match lower(item.get("role")).as_str() {
+            "system" | "developer" => append_instruction(&mut instructions, content),
+            "user" => {
+                let user = parts(content);
+                if !user.is_empty() {
+                    return (instructions, user);
                 }
             }
-            (instructions, Vec::new())
+            _ => {}
         }
     }
+    (instructions, Vec::new())
 }
 
-pub(super) fn gemini_root(body: &Object) -> Root {
-    let body = match body.get("request") {
-        Some(GoValue::Object(request)) => request,
-        _ => body,
-    };
+/// `body` is the `request` envelope when there is one.
+pub(super) fn gemini_root(body: &Index<'_>) -> Root {
     let mut instructions = Vec::new();
-    if let Some(value) = first_field(body, &["systemInstruction", "system_instruction"]) {
-        append_instruction(&mut instructions, content_value(value));
+    if let Some(value) = member(body, &["systemInstruction", "system_instruction"]) {
+        append_instruction(&mut instructions, content_value(&value));
     }
-    for content in array(body.get("contents")) {
-        let GoValue::Object(object) = content else {
+    for content in items(body.member("contents")) {
+        let GoValue::Object(object) = &content else {
             continue;
         };
         if lower(object.get("role")) != "user" {
             continue;
         }
-        let user = parts(content_value(content));
+        let user = parts(content_value(&content));
         if !user.is_empty() {
             return (instructions, user);
         }
@@ -247,18 +255,25 @@ pub(super) fn gemini_root(body: &Object) -> Root {
     (instructions, Vec::new())
 }
 
-pub(super) fn interactions_root(body: &Object) -> Root {
+pub(super) fn interactions_root(body: &Index<'_>) -> Root {
     let mut instructions = Vec::new();
-    if let Some(value) = first_field(body, &["system_instruction", "systemInstruction"]) {
-        append_instruction(&mut instructions, content_value(value));
+    if let Some(value) = member(body, &["system_instruction", "systemInstruction"]) {
+        append_instruction(&mut instructions, content_value(&value));
     }
-    let Some(input) = body.get("input") else {
+    let Some(input) = body.member("input") else {
         return (instructions, Vec::new());
     };
-    if let GoValue::String(_) = input {
-        return (instructions, parts(input));
+    if input.starts_with(b"\"") {
+        return (instructions, string_input(input));
     }
-    for entry in flatten_interaction_entries(input) {
+    // An input that is not an array is its own only entry.
+    let single = (!input.starts_with(b"[")).then_some(input);
+    let entries = single
+        .into_iter()
+        .chain(json::array_items(input))
+        .filter_map(GoValue::parse_f64)
+        .flat_map(|value| flatten_interaction_entries(&value));
+    for entry in entries {
         let step = match &entry {
             GoValue::String(_) => return (instructions, parts(&entry)),
             GoValue::Object(step) => step,

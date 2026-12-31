@@ -27,40 +27,58 @@ pub(super) fn derive_unnamed(
     if has_standalone_session_signal(headers, body) {
         return None;
     }
-    Some(derive_id(format, body.json, caller_scope)).filter(|id| !id.is_empty())
+    Some(root_id(format, body, caller_scope)).filter(|id| !id.is_empty())
 }
 
 /// Go `DeriveID`: a stable identity from the leading instructions and the first
 /// complete user input, scoped to the caller. Empty when there is no user input.
 pub fn derive_id(format: Format, payload: &[u8], caller_scope: &str) -> String {
-    if payload.is_empty() {
+    root_id(format, &Body::new(payload), caller_scope)
+}
+
+/// [`derive_id`] of a body already read. Only the members it needs are decoded, and of the
+/// conversation only the items up to the first user input.
+fn root_id(format: Format, body: &Body<'_>, caller_scope: &str) -> String {
+    // Go `json.Unmarshal` into `map[string]any` has members only for an object it accepts
+    // whole. `Body` indexed a valid object; Go's depth and number limits are left to check.
+    let Some(root) = body.index.as_ref().filter(|_| GoValue::unmarshals(body.json)) else {
         return String::new();
-    }
-    // Go `json.Unmarshal` into `map[string]any`: a JSON null decodes to an empty map.
-    let body = match GoValue::parse_f64(payload) {
-        Some(GoValue::Null) => Object::new(),
-        Some(value) => match value.into_object() {
-            Ok(body) => body,
-            Err(_) => return String::new(),
-        },
-        None => return String::new(),
     };
-    let resource = if matches!(format, Format::Gemini | Format::Antigravity) {
-        let request = match body.get("request") {
-            Some(GoValue::Object(request)) => request,
-            _ => &body,
-        };
-        string_field(request, &["cachedContent", "cached_content"])
-    } else {
-        String::new()
+    // A Gemini request may sit in a `request` envelope.
+    let gemini = matches!(format, Format::Gemini | Format::Antigravity);
+    let envelope;
+    let root = match root.member("request").filter(|r| gemini && r.starts_with(b"{")) {
+        None => root,
+        Some(request) => match root.object("request") {
+            Some(index) => index,
+            None => {
+                envelope = Index::new(request, &[]);
+                &envelope
+            }
+        },
+    };
+    let resource = match member(root, &["cachedContent", "cached_content"]) {
+        Some(GoValue::String(ref name)) if gemini => name.trim().to_owned(),
+        _ => String::new(),
     };
     let (instructions, user) = match format {
-        Format::Gemini | Format::Antigravity => gemini_root(&body),
-        Format::Interactions => interactions_root(&body),
-        Format::OpenAIResponse | Format::Codex => responses_root(&body),
-        Format::Claude => messages_root(&body, true),
-        Format::OpenAI => messages_root(&body, false),
+        Format::Gemini | Format::Antigravity => gemini_root(root),
+        Format::Interactions => interactions_root(root),
+        Format::OpenAIResponse | Format::Codex => responses_root(root),
+        Format::Claude => messages_root(root, true),
+        Format::OpenAI => messages_root(root, false),
     };
+    hash_root(format, caller_scope, &instructions, &user, &resource)
+}
+
+/// The identity of what was read; empty without a user input.
+pub(super) fn hash_root(
+    format: Format,
+    caller_scope: &str,
+    instructions: &[String],
+    user: &[Part],
+    resource: &str,
+) -> String {
     if user.is_empty() {
         return String::new();
     }
@@ -98,7 +116,7 @@ pub fn derive_id(format: Format, payload: &[u8], caller_scope: &str) -> String {
     out.push(b']');
     if !resource.is_empty() {
         out.extend_from_slice(b",\"resource\":");
-        string(&mut out, &resource);
+        string(&mut out, resource);
     }
     out.push(b'}');
     format!("ctx:v1:{}", hex(&Sha256::digest(&out)))

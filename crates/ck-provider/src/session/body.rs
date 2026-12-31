@@ -17,18 +17,18 @@ pub(super) struct Body<'a> {
     claude: OnceCell<(String, String, String)>,
 }
 
-/// The values of one object's [`INDEXED_KEYS`] members, borrowed from the body: `None` while
-/// a key is absent, `Some(None)` for a duplicate key (gjson tries each in turn, so those
-/// lookups scan). Other members are skipped. The members that are themselves asked for many
-/// keys have their own index.
+/// The values of one object's [`INDEXED_KEYS`] members, borrowed from the body: the last
+/// value of each key and whether the key appears again. gjson tries each duplicate in turn,
+/// so its lookups of one scan; a decoded map keeps the last. Other members are skipped. The
+/// members that are themselves asked for many keys have their own index.
 pub(super) struct Index<'a> {
-    values: [Option<Option<&'a [u8]>>; INDEXED_KEYS.len()],
+    values: [Option<(&'a [u8], bool)>; INDEXED_KEYS.len()],
     objects: Vec<(&'static str, Index<'a>)>,
 }
 
 /// The keys session extraction looks up, at the root and one level down. A key missing
 /// here only means that lookup scans as gjson does.
-pub(super) const INDEXED_KEYS: [&str; 59] = [
+pub(super) const INDEXED_KEYS: [&str; 65] = [
     "actionID",
     "actionId",
     "action_id",
@@ -48,6 +48,9 @@ pub(super) const INDEXED_KEYS: [&str; 59] = [
     "fork_source",
     "forked_from_id",
     "forked_from_thread_id",
+    "input",
+    "instructions",
+    "messages",
     "metadata",
     "parentActionID",
     "parentActionId",
@@ -82,6 +85,9 @@ pub(super) const INDEXED_KEYS: [&str; 59] = [
     "sessionId",
     "session_id",
     "subagent_id",
+    "system",
+    "systemInstruction",
+    "system_instruction",
     "taskID",
     "taskId",
     "task_id",
@@ -106,7 +112,7 @@ fn plain_path(path: &str) -> bool {
 
 impl<'a> Index<'a> {
     /// Indexes a valid JSON object and its members named in `inner`.
-    fn new(object: &'a [u8], inner: &[&'static str]) -> Self {
+    pub(super) fn new(object: &'a [u8], inner: &[&'static str]) -> Self {
         let mut values = [None; INDEXED_KEYS.len()];
         json::object_members(object, |key, escaped, value| {
             // gjson compares decoded keys.
@@ -116,14 +122,14 @@ impl<'a> Index<'a> {
                 Cow::Borrowed(key)
             };
             if let Some(at) = key_at(&key) {
-                values[at] = Some(if values[at].is_some() { None } else { Some(value) });
+                values[at] = Some((value, values[at].is_some()));
             }
             true
         });
         let objects = inner
             .iter()
             .filter_map(|&name| {
-                let value = values[key_at(name.as_bytes())?].flatten()?;
+                let (value, _) = values[key_at(name.as_bytes())?].filter(|(_, again)| !again)?;
                 let below: &[&str] = if name == "request" {
                     &["metadata", "extra_body"]
                 } else {
@@ -135,8 +141,15 @@ impl<'a> Index<'a> {
         Self { values, objects }
     }
 
-    fn object(&self, name: &str) -> Option<&Index<'a>> {
+    /// The index of the member `name`, when it is an object that appears once.
+    pub(super) fn object(&self, name: &str) -> Option<&Index<'a>> {
         self.objects.iter().find(|(n, _)| *n == name).map(|(_, index)| index)
+    }
+
+    /// The raw value a decoded map holds for `key`, one of the [`INDEXED_KEYS`].
+    pub(super) fn member(&self, key: &str) -> Option<&'a [u8]> {
+        debug_assert!(key_at(key.as_bytes()).is_some(), "{key}");
+        self.values[key_at(key.as_bytes())?].map(|(value, _)| value)
     }
 
     /// gjson's answer for a plain path below this object, or `None` when only a scan can
@@ -145,7 +158,8 @@ impl<'a> Index<'a> {
         let (first, rest) = path.split_once('.').map_or((path, None), |(f, r)| (f, Some(r)));
         let value = match self.values[key_at(first.as_bytes())?] {
             None => return Some(Res::default()),
-            Some(value) => value?,
+            Some((_, true)) => return None,
+            Some((value, false)) => value,
         };
         let Some(rest) = rest else {
             return Some(json::parse(value));
