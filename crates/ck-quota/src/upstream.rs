@@ -323,7 +323,7 @@ impl Upstream {
         inner.state.probes.clear();
     }
 
-    /// Keeps only the cooldowns, probes and rejected tokens of `ids`.
+    /// Keeps only the cooldowns, probes, rejected tokens and reset marks of `ids`.
     pub fn reconcile(&self, ids: &[&str]) {
         self.lock().state.reconcile(ids);
     }
@@ -339,8 +339,9 @@ impl Upstream {
         self.lock().state.cooldowns_of(id, now)
     }
 
-    /// Clears one credential's cooldowns and `soonest-reset` probes. Returns the models that
-    /// had a cooldown of their own: a credential-wide one has no model to name.
+    /// Clears one credential's cooldowns and `soonest-reset` probes; a usage limit that
+    /// answers a request already sent does not cool it again. Returns the models that had a
+    /// cooldown of their own: a credential-wide one has no model to name.
     pub fn reset_cooldowns(&self, id: &str) -> Vec<String> {
         self.lock().state.reset_cooldowns(id)
     }

@@ -8,7 +8,8 @@ impl State {
     /// lease was picked at ([`Self::reserve_probe`]): a bounded window or probe
     /// reservation newer than that is not answered by it. `seq` is its dispatch stamp
     /// ([`Self::dispatch`], 0 when unknown): a success leaves alone a live cooldown that
-    /// a failure recorded after the dispatch.
+    /// a failure recorded after the dispatch, and a usage limit that answers a dispatch
+    /// from before the credential's last reset records nothing.
     #[allow(clippy::too_many_arguments)]
     pub fn record_dispatched(
         &mut self,
@@ -21,6 +22,16 @@ impl State {
         now: Instant,
     ) {
         let model = canonical_model(model);
+        // Such a limit is the one the reset lifted. Other failures speak of the sign-in or
+        // the upstream's health, which a reset does not change.
+        let outcome = match outcome {
+            Observed::Failure(error)
+                if plain_429(error) && seq > 0 && self.resets.get(cid).is_some_and(|&last| seq <= last) =>
+            {
+                &Observed::Neutral
+            }
+            _ => outcome,
+        };
         self.apply(cid, model, outcome, policy, picked, seq, now);
         // The failing key gets the dispatch watermark; a credential-wide 429 also stamps
         // the credential and every sibling. A credential-level failure stamps the
