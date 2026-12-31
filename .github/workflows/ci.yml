@@ -1,10 +1,11 @@
 # Every check is a stage of the Dockerfile, and each job builds one of them with
 # `docker buildx build --target <stage>`, the same command as locally:
-# fmt/clippy, the crate dependency directions, THIRD-PARTY-NOTICES, the Rust size caps and
-# actionlint with the script tests (check, one job each, so one red gate does not hide
-# another), the workspace tests in two shards (test) and the image's smoke test (image). The
-# requirements job builds the requirements stage (REQUIREMENTS.md against the rule files) on
-# every run, whatever changed.
+# fmt/clippy, the crate dependency directions and duplicate versions, THIRD-PARTY-NOTICES,
+# the Rust size caps and actionlint with the script tests (check, one job each, so one red
+# gate does not hide another), the workspace tests with the heap budgets in two shards (test)
+# and the image's smoke test with its size and idle budgets (image). The requirements job
+# builds the requirements stage (REQUIREMENTS.md against the rule files) on every run,
+# whatever changed.
 # Every push to master, every manual run and every release tag (release.yml
 # calls this workflow) runs all of them. A pull request
 # runs the lanes its changed paths can affect (.github/scripts/ci-lanes.py, which lists the
@@ -179,7 +180,8 @@ jobs:
           printf '%s\n' "$COUNTS_2" > counts-2.json
           python3 .github/scripts/test-counts.py total counts-1.json counts-2.json
 
-  # The image is built and started once. Nothing is tagged outside the runner or pushed.
+  # The image is built and started once, and its binary is held to the size and idle budgets
+  # of bench/budgets.txt. Nothing is tagged outside the runner or pushed.
   image:
     name: image smoke test
     needs: changes
@@ -220,6 +222,17 @@ jobs:
           timeout --kill-after=5s 10s docker run --rm --name cooker-build-info --network none cooker:ci > "$RUNNER_TEMP/build-info.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/build-info.log"
           python3 -I .github/scripts/release.py startup "$EXPECTED_COMMIT" "$status" < "$RUNNER_TEMP/build-info.log"
+      - name: Binary of the image
+        run: |
+          container=$(docker create cooker:ci)
+          docker cp "$container:/usr/local/bin/cooker" "$RUNNER_TEMP/cooker"
+          docker rm "$container" > /dev/null
+      - name: Size budgets
+        run: bench/gate.sh size x86_64-unknown-linux-gnu "$RUNNER_TEMP/cooker"
+      - name: Idle budgets, 1 credential
+        run: bench/gate.sh idle linux "$RUNNER_TEMP/cooker" 1
+      - name: Idle budgets, 2000 credentials
+        run: bench/gate.sh idle linux "$RUNNER_TEMP/cooker" 2000
 
   ci-ok:
     needs: [changes, requirements, check, test, test-counts, image]

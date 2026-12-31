@@ -120,6 +120,13 @@ class Paths(unittest.TestCase):
         self.assertEqual(lanes("bench/stream/gate.py"), {"test"})
         self.assertEqual(lanes("bench/stream-gate.sh"), {"test"})
 
+    def test_budget_gates_reach_every_job_that_runs_them(self):
+        for path in ("bench/gate.sh", "bench/idle.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(lanes(path), {"check", "image"})
+        # The heap test compiles the ceilings in.
+        self.assertEqual(lanes("bench/budgets.txt"), RUST)
+
     def test_rust_anywhere_runs_the_size_gate(self):
         # tools/check-rust-size.py in the rust-size stage measures every Rust file.
         self.assertEqual(lanes("tools/login-harness/src/main.rs"), {"check"})

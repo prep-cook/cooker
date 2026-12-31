@@ -19,7 +19,7 @@ parent, the base branch tip: exactly what merging would change.
 Lanes and the jobs they run, building the Dockerfile stages of the same names:
   check      fmt-clippy, crate-deps, notices, rust-size, scripts
   test       the two test shards and the test counts
-  image      the image (runtime stage) and its smoke test
+  image      the image (runtime stage), its smoke test and its size and idle budgets
 """
 import json
 import os
@@ -77,6 +77,10 @@ RULES = (
     # The gates' own scripts and the size ratchet.
     (r"tools/(check-rust-size\.py|rust-size-ratchet\.txt|check-crate-deps\.py|changelog\.py|test_[^/]+\.py)",
      frozenset({"check"})),
+    # The budget gates: the crate-deps stage and the image job run them.
+    (r"bench/(gate|idle)\.sh", frozenset({"check", "image"})),
+    # Their ceilings, which the heap test also compiles in.
+    (r"bench/budgets\.txt", RUST),
     # bench/stream is its own workspace; test shard 2 runs its gate's self-test.
     (r"bench/.*", frozenset({"test"})),
 )

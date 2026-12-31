@@ -7,7 +7,7 @@
 #   notices       the licenses of the shipped Rust, C, dashboard and catalog inputs
 #   requirements  the requirements check (REQUIREMENTS.md) and its tests
 #   fmt-clippy    fmt and clippy over all targets, plus a check of the login harness
-#   crate-deps    the crate dependency directions
+#   crate-deps    the crate dependency directions and the duplicate crate versions
 #   rust-size     the Rust file and function length caps
 #   scripts       actionlint and the script tests
 #   check         all of the above
@@ -15,8 +15,8 @@
 #   release-binary  export the same binary as the runtime image
 #   runtime       the image (the default target)
 #
-# The size and idle gates are not part of this build: bench/gate.sh runs against
-# bench/budgets.txt by hand.
+# The size and idle gates are not part of this build: ci.yml runs bench/gate.sh on the
+# image's binary, against bench/budgets.txt.
 #
 # A failing gate fails its RUN, and so the build. Each heredoc names bash and sets -euo pipefail
 # itself: podman runs a heredoc without a shebang under /bin/sh, ignoring SHELL. On small machines pass
@@ -141,9 +141,15 @@ cargo check --locked --manifest-path tools/login-harness/Cargo.toml --target-dir
 touch /tmp/fmt-clippy-ok
 EOF
 
+# `gate.sh deps` runs cargo tree, which unpacks the fetched crates: into a cache mount of
+# this stage's own, so the sources stay out of its layers.
 FROM fetch AS crate-deps
 COPY --chown=builder:builder . .
-RUN --network=none python3 -I tools/check-crate-deps.py && touch /tmp/crate-deps-ok
+RUN --network=none \
+    --mount=type=cache,id=cooker-cargo-src-deps,target=/usr/local/cargo/registry/src,uid=1000,gid=1000 \
+    python3 -I tools/check-crate-deps.py \
+ && CARGO_NET_OFFLINE=true bash bench/gate.sh deps x86_64-unknown-linux-gnu \
+ && touch /tmp/crate-deps-ok
 
 FROM base AS rust-size
 COPY --chown=builder:builder . .

@@ -17,7 +17,7 @@ cargo test --workspace --locked --features ck-server/media-relay
 cargo check --locked --manifest-path tools/login-harness/Cargo.toml --target-dir target
 ```
 
-CI runs every check as a stage of the [`Dockerfile`](Dockerfile). With Docker alone, run the same stages locally: `docker buildx build --target check .` runs format and clippy (`fmt-clippy`), the crate dependency directions (`crate-deps`), notices, the Rust file and function caps (`rust-size`), actionlint and the script tests (`scripts`) and the requirements check (`requirements`), each also a target of its own; `--target test` runs the tests with no network; `--target dashboard` fetches and checks the pinned dashboard package.
+CI runs every check as a stage of the [`Dockerfile`](Dockerfile). With Docker alone, run the same stages locally: `docker buildx build --target check .` runs format and clippy (`fmt-clippy`), the crate dependency directions and duplicate crate versions (`crate-deps`), notices, the Rust file and function caps (`rust-size`), actionlint and the script tests (`scripts`) and the requirements check (`requirements`), each also a target of its own; `--target test` runs the tests with no network; `--target dashboard` fetches and checks the pinned dashboard package.
 
 cooker builds with Rust 1.89 or newer. Some tests use newer standard library functions, so run them with Rust 1.99, the version in the `Dockerfile`.
 
@@ -29,7 +29,9 @@ Image builds accept `--build-arg CK_COMMIT=<commit-sha>` and `--build-arg CK_BUI
 
 ### Performance budgets
 
-The size and idle gates (`bench/gate.sh`, `bench/budgets.txt`) and the load scripts (`bench/run.sh`, `bench/messages.sh`, `bench/soak.sh`) are run by hand; CI does not gate on them, and the thresholds wait for an owner's decision. The numbers in [REQUIREMENTS.md](REQUIREMENTS.md) were measured on the earlier code base. Run the ignored [request heap budget test](REQUIREMENTS.md#numbers) by hand.
+CI fails a change that exceeds a ceiling in [`bench/budgets.txt`](bench/budgets.txt). The `image` job runs `bench/gate.sh size` and `bench/gate.sh idle` on the image's binary, the `crate-deps` stage runs `bench/gate.sh deps`, and the tests hold each request to its heap budget (`crates/ck-server/tests/alloc_budget.rs`). Find the cause of a breach first; a ceiling is raised only when a change needs it, with a maintainer's approval.
+
+To check your own build, run `bench/gate.sh size x86_64-unknown-linux-gnu <binary>` and `bench/gate.sh idle linux <binary> 1`. The load scripts (`bench/run.sh`, `bench/messages.sh`, `bench/soak.sh`) are run by hand.
 
 The dashboard lives in [prep-cook/gnocchi](https://github.com/prep-cook/gnocchi). `dashboard.lock` pins the package that cooker embeds, and `python3 -I tools/dashboard.py` downloads, checks and unpacks it into `dashboard/`. To take a new version, change every field of the lock in one pull request; take `sha256` from the release asset and run `gh attestation verify <asset> --repo prep-cook/gnocchi`.
 
