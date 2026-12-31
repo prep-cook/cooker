@@ -89,7 +89,19 @@ impl Run<'_> {
             None => rebuild(&rt.streams, self.upload, self.call.protocol.operation())
                 .map_err(|error| Unsent::Stop(codec_stop(error)))?,
         };
+        let mut rewritten = false;
         if self.call.protocol.format() == Format::OpenAIResponse {
+            if credential.provider == ck_provider::gemini_exec::PROVIDER {
+                rewritten = ck_provider::gemini_exec::prepare_compaction(
+                    &mut self.upload.0.allocator(),
+                    &mut owned.document,
+                    self.call.protocol.operation(),
+                )
+                .map_err(|error| match error {
+                    codec::Error::Storage(_) => Unsent::Stop(codec_stop(error)),
+                    _ => Unsent::Skip(skip(&error)),
+                })?;
+            }
             self.withhold_foreign(&mut owned, credential)
                 .map_err(|error| match error {
                     codec::Error::Storage(_) => Unsent::Stop(codec_stop(error)),
@@ -110,7 +122,10 @@ impl Run<'_> {
             .fence(|view| rt.executors.refence_client(&attempt, view, &self.call.body))
             .map_err(|refusal| {
                 let (error, owned) = *refusal;
-                self.owned = Some(owned);
+                // An incompatible attempt must not change the next candidate's history.
+                if !rewritten {
+                    self.owned = Some(owned);
+                }
                 match error {
                     codec::Error::Unsupported
                     | codec::Error::UnsupportedParameter(_)

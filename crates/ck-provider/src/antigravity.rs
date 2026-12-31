@@ -5,7 +5,7 @@
 //! requests in the Antigravity envelope (`antigravity_request`). Gemini-family models
 //! answer `generateContent`; Claude, Gemini 3 Pro and Gemini 3.1 Flash Image models are
 //! always streamed and merged for non-stream clients. Responses compaction is served
-//! locally from a summary turn (`antigravity_compaction`).
+//! locally from a summary turn (`responses_compaction`).
 //!
 //! Credential preparation (`antigravity_auth`) gives requests a project ID and an
 //! access token valid for at least five more minutes, so the executor never refreshes
@@ -31,7 +31,6 @@ use futures_util::StreamExt;
 use http::HeaderMap;
 
 use crate::antigravity_auth as auth;
-use crate::antigravity_compaction as compaction;
 use crate::antigravity_credits as credits;
 use crate::antigravity_models as models;
 use crate::antigravity_replay as replay;
@@ -41,6 +40,7 @@ use crate::gemini::{self, Output};
 use crate::gemini_stream as sse;
 use crate::payload_barrier::Barrier;
 use crate::proxy::{self, GoClients, GoHeaders, Hooks, Proxy, Upstream};
+use crate::responses_compaction as compaction;
 
 mod compact_count;
 mod execute;

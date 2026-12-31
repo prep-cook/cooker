@@ -29,6 +29,7 @@ pub use tools::Server;
 /// The document is the ingress's own parse and lives only for the call, so an observer adds
 /// no stream storage of its own.
 pub type Completed = Box<dyn FnMut(&Document, usize) + Send>;
+type FinalUsage = Box<dyn FnOnce(&mut Emitter, &mut Writer) -> Result<()> + Send>;
 /// Confirms a native reference on the first data event. `None` means it was not `response.created`.
 type Opening = Box<dyn FnOnce(Option<(&Document, usize)>) -> bool + Send>;
 
@@ -82,6 +83,7 @@ impl Ingress {
                 next_media: 0,
                 audio: None,
                 completed: None,
+                final_usage: None,
                 opening: None,
                 private_reference: false,
                 xai: false,
@@ -111,6 +113,12 @@ impl Ingress {
     /// Some executors shape the upload after constructing the ingress.
     pub(crate) fn sent_tools(&mut self, request: &[u8]) {
         self.state.image_tool = crate::codec::images::response::usage::sent_tool(request);
+    }
+
+    /// A synthesized response can report usage from the actual upstream's protocol.
+    pub(in crate::codec) fn with_final_usage(mut self, publish: FinalUsage) -> Self {
+        self.state.final_usage = Some(publish);
+        self
     }
 
     /// Observes the validated terminal response document without another parse or body copy.
@@ -296,6 +304,7 @@ struct State {
     next_media: u64,
     audio: Option<super::audio::Ingress>,
     completed: Option<Completed>,
+    final_usage: Option<FinalUsage>,
     opening: Option<Opening>,
     private_reference: bool,
     xai: bool,

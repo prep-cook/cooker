@@ -53,6 +53,9 @@ impl State {
             }
             return Err(error);
         }
+        if let Some(publish) = self.final_usage.take() {
+            publish(&mut self.emitter, owner)?;
+        }
         if let Some(usage) = self.reported_usage(doc, root)? {
             self.usage.update(owner, doc, usage)?;
         }
