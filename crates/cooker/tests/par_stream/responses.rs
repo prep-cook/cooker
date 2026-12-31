@@ -88,7 +88,8 @@ fn unsupported_stored_turn_members_are_refused_before_dispatch() {
 
 #[test]
 fn compact_answers_in_the_request_whatever_background_says() {
-    let compaction = json!({"id":"r","object":"response.compaction","output":[],
+    // Named, or each answer would carry the second it was given in.
+    let compaction = json!({"id":"r","object":"response.compaction","created_at":1_700_000_000,"output":[],
         "usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}})
     .to_string();
     let mock = Mock::start(vec![Reply::Json(200, compaction.clone()), Reply::Json(200, compaction)]);
@@ -106,6 +107,7 @@ fn compact_answers_in_the_request_whatever_background_says() {
         body.as_object_mut().unwrap().remove("id");
         body
     };
+    assert_eq!(plain.json()["created_at"], 1_700_000_000);
     assert_eq!(without(&answer), without(&plain));
 }
 
