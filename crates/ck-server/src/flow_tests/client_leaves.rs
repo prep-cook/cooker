@@ -414,10 +414,7 @@ async fn metered(label: &str, case: &Case, stream: bool, begun: bool, then: Then
 #[tokio::test]
 async fn a_departed_metered_client_is_charged_the_usage_reported_after_it_left() {
     let whole = Case {
-        ending: concat!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: 228\r\n\r\n",
-            r#"{"id":"c","object":"chat.completion","created":1,"model":"up-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#,
-        ),
+        ending: failed::WHOLE_CHAT,
         ..CHAT
     };
     for (name, case, begun) in [
@@ -592,5 +589,7 @@ async fn a_client_that_leaves_ends_its_judge() {
     server.abort();
 }
 
+#[path = "client_leaves/failed.rs"]
+mod failed;
 #[path = "client_leaves/idle.rs"]
 mod idle;
