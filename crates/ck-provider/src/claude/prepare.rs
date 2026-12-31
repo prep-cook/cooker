@@ -248,26 +248,23 @@ impl<'a> Ctx<'a> {
     fn cache_policy(
         &self,
         headers: &http::HeaderMap,
-        mut body: String,
+        body: String,
         explicit: bool,
         confirmed: bool,
         cloaked: bool,
         probe: bool,
     ) -> (String, bool) {
-        // `shouldEnsureCacheControl`. The cache rewrites change only the caller's cost, so
-        // they apply to every request.
-        let cpa_owns_cache = !explicit && !confirmed && (cloaked || cloak::count_cache_controls(&body) == 0);
-        if cpa_owns_cache {
-            body = cloak::ensure_cache_control(body);
-        }
-        if !confirmed {
-            body = cloak::finish_cache(body);
-        }
+        let (body, cpa_owns_cache) = if confirmed {
+            (body, false)
+        } else {
+            cloak::place_cache(body, explicit, cloaked)
+        };
         // `prompt_cache_options` is the gateway's own member, never Anthropic's.
         let body = cloak::strip_prompt_cache_options(body);
-        let subagent = signals::subagent(headers, &body);
-        let subagent_1h = subagent && signals::subagent_requests_1h(headers, &body);
-        let default_hour = cpa_owns_cache && self.cli_profile && (!subagent || subagent_1h) && !probe;
+        let default_hour = cpa_owns_cache
+            && self.cli_profile
+            && !probe
+            && (!signals::subagent(headers, &body) || signals::subagent_requests_1h(headers, &body));
         (body, default_hour)
     }
 

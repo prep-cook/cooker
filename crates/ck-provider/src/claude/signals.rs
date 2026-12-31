@@ -156,6 +156,33 @@ pub(crate) fn subagent(headers: &HeaderMap, body: &str) -> bool {
     }
 }
 
+/// Read the top-level fields together so looking for a missing field never scans
+/// the entire message history again.
+pub(super) fn cache_fields(body: &str) -> [rawjson::Value<'_>; 5] {
+    let mut fields: [rawjson::Value; 5] = Default::default();
+    rawjson::parse(body).each(|key, value| {
+        let i = match key.str() {
+            "tools" => 0,
+            "system" => 1,
+            "messages" => 2,
+            "cache_control" => 3,
+            "thread" => 4,
+            _ => return true,
+        };
+        fields[i] = value;
+        true
+    });
+    fields
+}
+
+/// Borrow each message without formatting array indices or checking UTF-8 again.
+pub(super) fn message_slices(messages: &str) -> impl Iterator<Item = &str> {
+    crate::json::array_items(messages.as_bytes()).map(move |item| {
+        let start = item.as_ptr() as usize - messages.as_ptr() as usize;
+        &messages[start..start + item.len()]
+    })
+}
+
 /// Cache-control evaluation order: tools, system, messages, then the root (empty path)
 /// (`forEachClaudeCacheControlBlock`): its path and its raw JSON. One pass over `body`,
 /// like Go's ForEach; looking each path up again would rescan the body per block.
@@ -166,8 +193,8 @@ pub(crate) fn blocks(body: &str) -> Vec<(String, Cow<'_, str>)> {
         None => Cow::Owned(item.json().to_owned()),
     };
     let mut out = Vec::new();
-    for section in ["tools", "system"] {
-        let v = rawjson::get(body, section);
+    let [tools, system, messages, root, _] = cache_fields(body);
+    for (section, v) in [("tools", tools), ("system", system)] {
         if v.kind() == gjson::Kind::Array {
             out.extend(
                 v.array()
@@ -177,22 +204,17 @@ pub(crate) fn blocks(body: &str) -> Vec<(String, Cow<'_, str>)> {
             );
         }
     }
-    let messages = rawjson::get(body, "messages");
-    if messages.kind() == gjson::Kind::Array {
-        for (m, message) in messages.array().iter().enumerate() {
-            let content = message.get("content");
-            if content.kind() == gjson::Kind::Array {
-                out.extend(
-                    content
-                        .array()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| (format!("messages.{m}.content.{i}"), raw(item))),
-                );
-            }
-        }
+    for (m, message) in message_slices(messages.json()).enumerate() {
+        let content = rawjson::get(message, "content");
+        out.extend(
+            content
+                .items()
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("messages.{m}.content.{i}"), raw(item))),
+        );
     }
-    if super::cloak::valid_cache_control(&rawjson::get(body, "cache_control")) {
+    if super::cloak::valid_cache_control(&root) {
         out.push((String::new(), Cow::Borrowed(body)));
     }
     out

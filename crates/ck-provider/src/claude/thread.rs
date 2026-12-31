@@ -110,14 +110,6 @@ impl Thread {
     }
 }
 
-/// A non-null `thread` field, which takes one of the request's four breakpoints.
-pub(crate) fn present(body: &str) -> bool {
-    may_contain(body, &["\"thread\""]) && {
-        let thread = rawjson::get(body, "thread");
-        thread.exists() && thread.kind() != gjson::Kind::Null
-    }
-}
-
 /// `newClaudeThreadNotFoundError`: request-scoped, so no credential is cooled or
 /// rotated for it.
 fn not_found() -> ExecError {
@@ -178,6 +170,5 @@ mod tests {
         ] {
             assert!(lookup(body).is_some(), "{body}");
         }
-        assert!(present(r#"{"t\u0068read":{}}"#) && !present(r#"{"thread":null}"#));
     }
 }
