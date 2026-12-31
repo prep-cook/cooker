@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
 from pathlib import Path
 
 import dashboard
@@ -118,11 +119,25 @@ class Package(unittest.TestCase):
             self.assertEqual(self.run_tool(archive, "--out", str(self.out))[0], 0)
         self.assertEqual(set(urls), {"https://github.com/o/r/releases/download/v1.2.3/p.tar.gz"})
 
+    def download(self, *answers):
+        """Exit code, errors and the pauses taken when GitHub gives these answers in turn."""
+        archive = package()
+        answers = [io.BytesIO(archive) if answer == "package" else answer for answer in answers]
+        with (unittest.mock.patch.object(dashboard.urllib.request, "urlopen", side_effect=answers),
+              unittest.mock.patch.object(dashboard.time, "sleep") as sleep):
+            code, errors = self.run_tool(archive, "--out", str(self.out))
+        return code, errors, [call.args[0] for call in sleep.call_args_list]
+
     def test_failed_download_writes_nothing(self):
-        with unittest.mock.patch.object(dashboard.urllib.request, "urlopen", side_effect=OSError("offline")):
-            code, errors = self.run_tool(package(), "--out", str(self.out))
-        self.assertEqual((code, self.out.exists()), (2, False))
+        code, errors, pauses = self.download(*[OSError("offline")] * 3)
+        self.assertEqual((code, self.out.exists(), pauses), (2, False, [2, 10]))
         self.assertIn("offline", errors)
+
+    def test_asks_again_after_a_server_error_only(self):
+        def refusal(code):
+            return urllib.error.HTTPError("https://github.com", code, "refused", {}, None)
+        self.assertEqual(self.download(refusal(404))[::2], (2, []))
+        self.assertEqual(self.download(refusal(503), refusal(504), "package")[::2], (0, [2, 10]))
 
     def test_keeps_a_directory_that_is_not_empty(self):
         self.out.mkdir()
