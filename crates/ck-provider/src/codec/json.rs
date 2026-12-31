@@ -7,13 +7,11 @@ pub(super) use slot::{Link, Range, capacity};
 pub use decode::{Decoded, string_is};
 pub use decode::{StringDecoder, Utf8};
 
-use std::{
-    collections::HashMap,
-    hash::{BuildHasher, Hasher},
-};
+use std::hash::{BuildHasher, Hasher};
 
 use super::{
     Error, Result,
+    chat::request::index::Index,
     document::{Digest, Name, NameHash, Text, Value},
     source::{Source, Span},
 };
@@ -96,6 +94,7 @@ struct Frame {
 struct Key {
     span: Span,
     parent: usize,
+    hash: u64,
     retained: Option<Name>,
     previous: Option<usize>,
 }
@@ -118,10 +117,9 @@ pub(crate) type KeepMember = fn(&Source, Option<Span>, Span) -> Result<bool>;
 pub struct Scanner {
     nodes: Vec<Slot>,
     frames: Vec<Frame>,
+    /// Open objects' keys in input order. The innermost object's keys form a suffix.
     keys: Vec<Key>,
-    /// The places in `keys` of the members of the objects still open, in input order.
-    open: Vec<usize>,
-    key_heads: HashMap<(usize, u64), usize>,
+    key_heads: Index<(usize, u64), usize>,
     hash: std::collections::hash_map::RandomState,
     mode: Mode,
     keep: Option<KeepMember>,
@@ -141,8 +139,7 @@ impl Scanner {
             nodes: Vec::new(),
             frames: Vec::new(),
             keys: Vec::new(),
-            open: Vec::new(),
-            key_heads: HashMap::new(),
+            key_heads: Index::new(),
             hash: Default::default(),
             mode: Mode::Idle,
             keep: None,
@@ -231,23 +228,11 @@ impl Scanner {
         }
     }
 
-    pub fn key_is(&self, doc: &super::document::Document, span: Span, text: &str) -> Result<bool> {
-        if let Ok(index) = self.keys.binary_search_by_key(&span.start, |key| key.span.start)
-            && let Some(name) = self.keys[index].retained
-        {
-            return doc.name_is(name, text);
-        }
-        string_is(doc.input(), span, text)
-    }
-
     pub(crate) fn needs_key(&self, span: Span) -> bool {
         self.keys
             .binary_search_by_key(&span.start, |key| key.span.start)
             .ok()
-            .is_some_and(|index| {
-                let key = &self.keys[index];
-                key.retained.is_none() && self.frames.iter().any(|frame| frame.node == key.parent)
-            })
+            .is_some_and(|index| self.keys[index].retained.is_none())
     }
 
     pub fn raw_floor(&self) -> u64 {
@@ -255,9 +240,8 @@ impl Scanner {
             Mode::String { start, key: true, .. } | Mode::Atom { start } => start,
             _ => self.offset,
         };
-        // Closed objects' keys left the list, so the cost does not grow with every key seen.
-        let unbound = self.open.iter().find(|&&key| self.keys[key].retained.is_none());
-        unbound.map_or(floor, |&key| floor.min(self.keys[key].span.start))
+        let unbound = self.keys.iter().find(|key| key.retained.is_none());
+        unbound.map_or(floor, |key| floor.min(key.span.start))
     }
 
     fn scan(&mut self, source: &Source, document: Option<&super::document::Document>) -> Result<()> {
@@ -338,7 +322,7 @@ impl Scanner {
                 let node = frame.node;
                 self.nodes[node].span.end = at + 1;
                 self.frames.pop();
-                while self.open.pop_if(|&mut key| self.keys[key].parent == node).is_some() {}
+                self.close_keys(node);
             }
             b',' => {
                 let frame = self.frames.last_mut().ok_or(Error::Json)?;
@@ -369,6 +353,15 @@ impl Scanner {
             _ => self.start_value(at, byte, expect)?,
         }
         Ok(())
+    }
+
+    fn close_keys(&mut self, node: usize) {
+        while let Some(key) = self.keys.pop_if(|key| key.parent == node) {
+            // A collision chain belongs to one object. Remove its head just once.
+            if key.previous.is_none() {
+                self.key_heads.remove(&(node, key.hash));
+            }
+        }
     }
 
     /// Open the value that `byte` begins at `at`: a container, a string or an atom.
@@ -461,11 +454,11 @@ impl Scanner {
             cursor = self.keys[index].previous;
         }
         self.reserve(0, 0, 1)?;
-        self.key_heads.insert(key, self.keys.len());
-        self.open.push(self.keys.len());
+        self.key_heads.insert(&mut self.metadata, key, self.keys.len())?;
         self.keys.push(Key {
             span,
             parent,
+            hash: key.1,
             retained: None,
             previous,
         });

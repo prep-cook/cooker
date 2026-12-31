@@ -18,6 +18,10 @@ impl<K: Eq + Hash, V> Index<K, V> {
         }
     }
 
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn get(&self, key: &K) -> Option<&V> {
         self.map.get(key)
     }

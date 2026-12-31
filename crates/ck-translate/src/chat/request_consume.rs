@@ -30,15 +30,6 @@ impl Alias {
         }
     }
 
-    fn of_key(scanner: &json::Scanner, doc: &Document, key: codec::source::Span) -> Result<Option<Self>> {
-        for alias in Self::ALL {
-            if scanner.key_is(doc, key, alias.name())? {
-                return Ok(Some(alias));
-            }
-        }
-        Ok(None)
-    }
-
     fn of_name(doc: &Document, name: Name) -> Result<Option<Self>> {
         for alias in Self::ALL {
             if doc.name_is(name, alias.name())? {
@@ -71,11 +62,10 @@ impl Ingress {
             let Some(index) = next else { break };
             let wire = scanner.pending_node(self.document.input(), index)?;
             let key = wire.key.ok_or(Error::Schema)?;
-            let done = if self.messages.as_ref().is_some_and(|m| m.wire == index)
-                || scanner.key_is(&self.document, key, "messages")?
-            {
+            let name = self.field_name(index, wire)?;
+            let done = if self.document.name_is(name, "messages")? {
                 self.consume_messages_field(owner, index, wire, key)?
-            } else if let Some(done) = self.consume_open_field(owner, index, wire, key)? {
+            } else if let Some(done) = self.consume_open_field(owner, index, wire, name)? {
                 done
             } else {
                 self.consume_completed_field(owner, index, key)?
@@ -86,6 +76,24 @@ impl Ingress {
             self.last_field = Some(index);
         }
         Ok(())
+    }
+
+    // A resumed field may have released its input before the scanner closed the root.
+    fn field_name(&self, index: usize, wire: json::Node) -> Result<Name> {
+        let node = if let Some(messages) = &self.messages
+            && messages.wire == index
+        {
+            messages.node
+        } else if let Some(string) = &self.string
+            && string.wire == index
+        {
+            string.node
+        } else if let Some(tree) = self.trees.get(index).and_then(|s| *s) {
+            tree.node
+        } else {
+            return wire.name(0).ok_or(Error::Schema);
+        };
+        self.document.node(node)?.name.ok_or(Error::Schema)
     }
 
     fn start(&mut self, owner: &mut Writer) -> Result<()> {
@@ -157,36 +165,20 @@ impl Ingress {
         owner: &mut Writer,
         index: usize,
         wire: json::Node,
-        key: codec::source::Span,
+        name: Name,
     ) -> Result<Option<bool>> {
-        let scanner = self.scanner.as_ref().ok_or(Error::Closed)?;
+        if Alias::of_name(&self.document, name)?.is_some() {
+            return Ok(None);
+        }
         if self.string.as_ref().is_some_and(|s| s.wire == index)
-            || (wire.kind == json::Kind::String
-                && wire.span.end == 0
-                && wire.validated_end - wire.span.start > 1024
-                && Alias::of_key(scanner, &self.document, key)?.is_none())
+            || (wire.kind == json::Kind::String && wire.span.end == 0 && wire.validated_end - wire.span.start > 1024)
         {
-            let name = self
-                .string
-                .as_ref()
-                .map(|s| self.document.node(s.node).map(|n| n.name))
-                .transpose()?
-                .flatten()
-                .or(wire.name(0))
-                .ok_or(Error::Schema)?;
             let path = [Some(Component::Name(name))];
             return Ok(Some(
                 self.stream_string(owner, index, self.document.root(), &path, true)?.1,
             ));
         }
-        if Alias::of_key(scanner, &self.document, key)?.is_none()
-            && (wire.span.end == 0 || self.trees.get(index).is_some_and(Option::is_some))
-        {
-            let name = if let Some(state) = self.trees.get(index).and_then(|s| *s) {
-                self.document.node(state.node)?.name.ok_or(Error::Schema)?
-            } else {
-                wire.name(0).ok_or(Error::Schema)?
-            };
+        if wire.span.end == 0 || self.trees.get(index).is_some_and(Option::is_some) {
             let mut path = [None; 128];
             path[0] = Some(Component::Name(name));
             return Ok(Some(self.consume_tree(

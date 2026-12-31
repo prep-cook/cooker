@@ -101,8 +101,7 @@ impl Scanner {
         self.validate_source(source)?;
         self.frames = Vec::new();
         self.keys = Vec::new();
-        self.open = Vec::new();
-        self.key_heads = Default::default();
+        self.key_heads = super::Index::new();
         self.charge_capacity()
     }
 
@@ -113,14 +112,15 @@ impl Scanner {
         if (n, f, k) == (self.nodes.capacity(), self.frames.capacity(), self.keys.capacity()) {
             return Ok(());
         }
-        charge(&mut self.metadata, bytes(n, f, k)?)?;
+        let bytes = self.bytes(n, f, k)?;
+        charge(&mut self.metadata, bytes)?;
         let result = self.grow(n, f, k);
         self.charge_capacity()?;
         result
     }
 
     fn charge_capacity(&mut self) -> Result<()> {
-        let held = bytes(self.nodes.capacity(), self.frames.capacity(), self.keys.capacity())?;
+        let held = self.bytes(self.nodes.capacity(), self.frames.capacity(), self.keys.capacity())?;
         charge(&mut self.metadata, held)
     }
 
@@ -139,22 +139,18 @@ impl Scanner {
             self.keys
                 .try_reserve_exact(k - self.keys.len())
                 .map_err(|_| Error::Limit)?;
-            self.key_heads
-                .try_reserve(k - self.key_heads.len())
-                .map_err(|_| Error::Limit)?;
-            self.open
-                .try_reserve_exact(k - self.open.len())
-                .map_err(|_| Error::Limit)?;
         }
         Ok(())
     }
-}
 
-fn bytes(nodes: usize, frames: usize, keys: usize) -> Result<usize> {
-    // Four buckets per key cover spare hash slots, control bytes and the open-key stack.
-    nodes
-        .checked_mul(size_of::<Slot>())
-        .and_then(|v| v.checked_add(frames.checked_mul(size_of::<Frame>())?))
-        .and_then(|v| v.checked_add(keys.checked_mul(size_of::<Key>() + 4 * 32)?))
-        .ok_or(Error::Limit)
+    fn bytes(&self, nodes: usize, frames: usize, keys: usize) -> Result<usize> {
+        // Index charges the map separately on this permit: 8/7 of the requested capacity
+        // rounded up to a power of two, 24 bytes per pair plus one control byte per bucket.
+        nodes
+            .checked_mul(size_of::<Slot>())
+            .and_then(|v| v.checked_add(frames.checked_mul(size_of::<Frame>())?))
+            .and_then(|v| v.checked_add(keys.checked_mul(size_of::<Key>())?))
+            .and_then(|v| v.checked_add(self.key_heads.bytes()))
+            .ok_or(Error::Limit)
+    }
 }

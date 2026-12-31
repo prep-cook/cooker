@@ -14,6 +14,7 @@ fn the_raw_floor_follows_the_unbound_keys_of_open_objects() {
         source.push_bytes(owner, body)?;
         let mut scanner = Scanner::new(owner, body.len() as u64)?;
         scanner.advance(&source)?;
+        assert_eq!(scanner.keys.len(), 3);
         assert_eq!(scanner.raw_floor(), key(b'a').start);
         scanner.bind_key(key(b'a'), Name::Static("a"));
         assert_eq!(scanner.raw_floor(), key(b'c').start);
@@ -22,6 +23,40 @@ fn the_raw_floor_follows_the_unbound_keys_of_open_objects() {
         // The keys left unbound, `b` and `e`, are of closed objects.
         scanner.bind_key(key(b'd'), Name::Static("d"));
         assert_eq!(scanner.raw_floor(), body.len() as u64);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn closing_a_wide_object_removes_only_its_own_keys() {
+    with_document(&serde_json::json!({}), |_, owner| {
+        let mut body = String::from(r#"{"outer":{ "#);
+        for i in 0..4096 {
+            body.push_str(&format!(r#""{i}":0,"#));
+        }
+        body.push_str(r#""outer":1"#);
+        let mut source = Source::new(owner)?;
+        source.push_bytes(owner, body.as_bytes())?;
+        let mut scanner = Scanner::new(owner, 100_000)?;
+        scanner.advance(&source)?;
+        assert_eq!(scanner.keys.len(), 4098);
+        assert_eq!(
+            scanner.metadata.bytes(),
+            scanner.nodes.capacity() * size_of::<Slot>()
+                + scanner.frames.capacity() * size_of::<Frame>()
+                + scanner.keys.capacity() * size_of::<Key>()
+                + scanner.key_heads.bytes()
+        );
+        let inner = scanner.keys.last().unwrap();
+        let head = (inner.parent, inner.hash);
+        assert!(scanner.key_heads.contains_key(&head));
+        source.push_bytes(owner, b"},")?;
+        scanner.advance(&source)?;
+        assert_eq!(scanner.keys.len(), 1);
+        assert!(!scanner.key_heads.contains_key(&head));
+        source.push_bytes(owner, br#""out\u0065r":2}"#)?;
+        assert!(matches!(scanner.finish(&source), Err(Error::DuplicateKey)));
         Ok(())
     })
     .unwrap();

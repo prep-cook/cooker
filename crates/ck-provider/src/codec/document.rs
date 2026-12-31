@@ -99,10 +99,16 @@ impl Document {
         self.sources[0].id()
     }
     pub fn parse(owner: &mut Writer, source: Source, max_bytes: u64) -> Result<Self> {
+        Self::parse_with_spare(owner, source, max_bytes, 0)
+    }
+
+    pub(crate) fn parse_with_spare(owner: &mut Writer, source: Source, max_bytes: u64, spare: usize) -> Result<Self> {
         source.check_owner(owner)?;
         let mut scanner = json::Scanner::new(owner, max_bytes)?;
         scanner.finish(&source)?;
-        Self::from_scanned(owner, source, scanner)
+        let mut doc = Self::empty(owner)?;
+        doc.import(source, scanner, spare)?;
+        Ok(doc)
     }
 
     /// [`Self::parse`] for JSON this gateway wrote: canonical records and egress scratch. A
@@ -123,14 +129,14 @@ impl Document {
         }
         let mut scanner = json::Scanner::new(owner, max_bytes)?;
         scanner.finish(&source)?;
-        doc.import(source, scanner)?;
+        doc.import(source, scanner, 0)?;
         Ok(doc)
     }
 
     pub fn from_scanned(owner: &mut Writer, source: Source, scanner: json::Scanner) -> Result<Self> {
         source.check_owner(owner)?;
         let mut doc = Self::empty(owner)?;
-        doc.import(source, scanner)?;
+        doc.import(source, scanner, 0)?;
         Ok(doc)
     }
 
@@ -287,12 +293,12 @@ impl Document {
         self.ids.get(index.0 as usize).ok_or(Error::Position)
     }
 
-    fn import(&mut self, source: Source, mut scanner: json::Scanner) -> Result<usize> {
+    fn import(&mut self, source: Source, mut scanner: json::Scanner, spare: usize) -> Result<usize> {
         scanner.prepare_import(&source)?;
         if source.stream_id() != self.stream_id() {
             return Err(Error::Position);
         }
-        self.reserve_import(scanner.nodes().len())?;
+        self.reserve_import(scanner.nodes().len().checked_add(spare).ok_or(Error::Limit)?)?;
         let part = self.sources.len();
         let base = self.nodes.len();
         for slot in scanner.nodes() {
@@ -314,7 +320,7 @@ impl Document {
         source.push_scratch(lease)?;
         let mut scanner = json::Scanner::new(owner, source.len())?;
         scanner.finish(&source)?;
-        self.import(source, scanner)
+        self.import(source, scanner, 0)
     }
 
     pub fn absorb(&mut self, mut other: Document) -> Result<usize> {
@@ -538,4 +544,32 @@ impl Document {
             _ => Err(Error::Schema),
         }
     }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub fn with_one_mb_conversation(limit: usize, run: impl FnOnce(&[u8], &ck_stream::Store, &mut Writer)) {
+    let mut body = String::from(r#"{"model":"m","messages":["#);
+    for i in 0..4096 {
+        if i != 0 {
+            body.push(',');
+        }
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        body.push_str(&format!(r#"{{"role":"{role}","content":"{}"}}"#, "x".repeat(210)));
+    }
+    body.push_str("]}");
+    body.push_str(&" ".repeat(1_000_000 - body.len()));
+    let directory = std::env::temp_dir().join(format!("ck-index-{}", uuid::Uuid::new_v4()));
+    let mut config = ck_stream::Config::new(directory.clone());
+    config.pool_bytes = Some(1024 * ck_stream::FRAME_BYTES);
+    config.max_event_bytes = ck_stream::FRAME_BYTES;
+    config.max_metadata_bytes = limit;
+    config.header_slots = 4;
+    config.workers = 1;
+    let mut store =
+        ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
+    let mut writer = store.create().unwrap();
+    run(body.as_bytes(), &store, &mut writer);
+    drop(writer);
+    store.shutdown().unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
 }

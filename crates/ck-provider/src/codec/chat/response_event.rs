@@ -70,7 +70,8 @@ impl State {
             return Ok(());
         }
         let length = data.len();
-        let mut doc = Document::parse(owner, data, length)?;
+        // A reasoning alias needs a fragment list and its first piece before publication.
+        let mut doc = Document::parse_with_spare(owner, data, length, 2)?;
         if error_event || self.reports_error(&doc)? {
             return self.upstream_error(owner, &doc);
         }
