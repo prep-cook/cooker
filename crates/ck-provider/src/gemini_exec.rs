@@ -7,6 +7,10 @@
 //! uses the no-alt wire, the count envelope, and the payload rules last. `gemini-interactions` credentials generate
 //! through `gemini_interactions_exec` and count here.
 
+mod compaction;
+
+pub use compaction::prepare_compaction;
+
 use std::time::Duration;
 
 use crate::antigravity_auth::parse_retry_delay;
@@ -48,6 +52,7 @@ impl Execute for GeminiExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Upstream<Ingress>, ExecError> {
+        let summary = compaction::is_summary(request.validated().view().document).map_err(encoding)?;
         let stream = match request.gemini_wire {
             GeminiWire::ForcedAliasNoAlt => request
                 .client
@@ -57,11 +62,11 @@ impl Execute for GeminiExecutor {
         };
         let egress = Egress {
             destination: DESTINATION,
-            upstream_stream: stream,
+            upstream_stream: stream && !summary,
         };
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
         let call = Call::new(attempt, request, PROVIDER, wire::model_name)?;
-        let body = call.generate(upload)?;
+        let body = call.generate_with_summary(upload, summary)?;
         let mode = if stream {
             BodyMode::Streaming
         } else {
@@ -71,12 +76,16 @@ impl Execute for GeminiExecutor {
             streams.response,
             attempt.identity,
             Operation::Generate,
-            mode,
+            if summary { BodyMode::Buffered } else { mode },
             MAX_LINE as u64,
         )
-        .map_err(encoding)?
-        .with_tools(ClientTools::of(request.validated().view().document).map_err(encoding)?);
-        let method = if stream {
+        .map_err(encoding)?;
+        let ingress = if summary {
+            ingress.with_summary(call.base_model.clone(), mode)
+        } else {
+            ingress.with_tools(ClientTools::of(request.validated().view().document).map_err(encoding)?)
+        };
+        let method = if stream && !summary {
             Method::StreamGenerate
         } else {
             Method::Generate
@@ -269,6 +278,16 @@ impl<'r> Call<'r> {
 
     /// A generation body: the suffix's thinking, the upstream model, then the payload rules.
     pub(crate) fn generate(&self, upload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
+        self.generate_with_summary(upload, false)
+    }
+
+    fn generate_with_summary(&self, upload: Vec<u8>, summary: bool) -> Result<Vec<u8>, ExecError> {
+        let mut upload = upload;
+        let declarations = if summary {
+            compaction::disable_tools(&mut upload)
+        } else {
+            None
+        };
         let baseline = self.baseline("", &upload);
         let mut body = self.thinking(&self.attempt.credential.provider, upload)?;
         if self.request.gemini_wire == GeminiWire::ForcedAliasNoAlt {
@@ -276,8 +295,18 @@ impl<'r> Call<'r> {
         } else if gj::get(&body, "model").exists() {
             self.name_model(&mut body, "model");
         }
-        ask_server_tool_invocations(&mut body);
-        self.rules("", baseline.as_deref().unwrap_or_default(), body)
+        if !summary {
+            ask_server_tool_invocations(&mut body);
+        }
+        let body = self.rules("", baseline.as_deref().unwrap_or_default(), body)?;
+        if summary && !compaction::tools_disabled(&body, declarations.as_deref()) {
+            return Err(ExecError::local(
+                400,
+                FailureScope::Request,
+                "Compaction requires disabled tools",
+            ));
+        }
+        Ok(body)
     }
 
     /// A `countTokens` body, shaped in generation's order: the upstream model, then the

@@ -1,5 +1,6 @@
 mod candidate;
 mod part;
+mod summary;
 mod usage;
 
 use super::Table;
@@ -42,6 +43,7 @@ pub struct Ingress {
     framing: Framing,
     last_array: Option<usize>,
     state: State,
+    summary: Option<summary::Summary>,
     closed: bool,
 }
 /// `google.rpc.Code` names and the HTTP status each stands for.
@@ -206,6 +208,7 @@ impl Ingress {
                 terminal: false,
                 synthetic: [true; 2],
             },
+            summary: None,
             closed: false,
         })
     }
@@ -228,6 +231,12 @@ impl Ingress {
     /// Turns calls of the functions that stand for `tools` back into the client's calls.
     pub(crate) fn with_tools(mut self, tools: ClientTools) -> Self {
         self.state.tools = tools;
+        self
+    }
+
+    /// A local summary still consumes the upstream's buffered Gemini body.
+    pub(crate) fn with_summary(mut self, model: String, mode: BodyMode) -> Self {
+        self.summary = Some(summary::Summary { model, mode });
         self
     }
 
@@ -324,6 +333,9 @@ impl codec::ResponseIngress for Ingress {
                         self.source.take().ok_or(Error::Closed)?,
                         self.json.take().ok_or(Error::Closed)?,
                     )?;
+                    if let Some(summary) = self.summary.take() {
+                        return summary.finish(owner, &mut self.state, &doc);
+                    }
                     self.state.body(owner, &doc)?;
                 }
             }

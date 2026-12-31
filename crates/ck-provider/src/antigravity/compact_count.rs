@@ -33,7 +33,7 @@ impl AntigravityExecutor {
             compaction::summary_text(&payload).map_err(|e| compaction::statusless(format!("extract summary: {e}")))?;
         let capsule = compaction::seal(&text, &model)
             .map_err(|e| compaction::statusless(format!("seal compaction capsule: {e}")))?;
-        let usage = compaction::summary_usage(&payload);
+        let usage = Some(compaction::summary_usage(&payload));
         let mut headers = answer.headers;
         if !stream {
             return Ok(ExecResponse {

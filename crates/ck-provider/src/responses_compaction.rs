@@ -1,10 +1,9 @@
-//! Responses compaction for Antigravity (helps/antigravity_compaction.go): a summary
-//! turn sealed into an opaque `compaction` item, and expanded again when a later
-//! request carries it.
+//! Responses compaction for the Gemini API and Antigravity routes: a summary turn sealed into
+//! an opaque `compaction` item, and expanded again when a later request carries it.
 //!
-//! Capsules are AES-256-GCM under a key derived from a fixed secret, so any
-//! CLIProxyAPI instance (Go or Rust) can open another's: `cpa-ag-compact-v1:` then
-//! unpadded URL-safe base64 of nonce, ciphertext and tag.
+//! Capsules are AES-256-GCM under a key derived from a fixed secret, so either route and any
+//! CLIProxyAPI instance can open them: `cpa-ag-compact-v1:`, then unpadded URL-safe base64 of
+//! nonce, ciphertext and tag.
 
 use crate::json as gj;
 use btls::symm::{Cipher, decrypt_aead, encrypt_aead};
@@ -14,7 +13,7 @@ const PREFIX: &str = "cpa-ag-compact-v1:";
 const KEY_SECRET: &[u8] = b"CLIProxyAPI";
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
-const SUMMARY_PROMPT: &str = r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"Please provide a concise and comprehensive summary of the preceding conversation and task progress so far, including user goals, key findings, actions taken, and current status, so that work can continue smoothly."}]}"#;
+pub(crate) const SUMMARY_PROMPT: &str = "Please provide a concise and comprehensive summary of the preceding conversation and task progress so far, including user goals, key findings, actions taken, and current status, so that work can continue smoothly.";
 
 fn has_input_type(payload: &[u8], kind: &[u8]) -> bool {
     let input = gj::get(payload, "input");
@@ -37,11 +36,12 @@ pub(crate) fn statusless(message: impl Into<String>) -> crate::exec::ExecError {
     crate::exec::ExecError::local(0, crate::exec::FailureScope::Model, message)
 }
 
-/// `PrepareAntigravityCompactionSummaryPayload`: the input without triggers plus the
-/// summary prompt, without tools and other fields summary generation does not take.
+/// Prepares a summary turn without carrying over the client's tool or output controls.
 pub(crate) fn summary_payload(payload: &[u8]) -> Vec<u8> {
     let mut out = payload.to_vec();
     let input = gj::get(payload, "input");
+    let mut prompt = br#"{"type":"message","role":"user","content":[{"type":"input_text"}]}"#.to_vec();
+    gj::set_str(&mut prompt, "content.0.text", SUMMARY_PROMPT);
     let items: Vec<Vec<u8>> = if input.is_array() {
         let mut items: Vec<Vec<u8>> = input
             .array()
@@ -49,14 +49,14 @@ pub(crate) fn summary_payload(payload: &[u8]) -> Vec<u8> {
             .filter(|item| *item.get("type").bytes() != *b"compaction_trigger")
             .map(|item| item.raw().to_vec())
             .collect();
-        items.push(SUMMARY_PROMPT.as_bytes().to_vec());
+        items.push(prompt);
         items
     } else if input.kind == gj::Kind::String && !input.bytes().is_empty() {
         let mut message = br#"{"type":"message","role":"user","content":[{"type":"input_text"}]}"#.to_vec();
         gj::set_str(&mut message, "content.0.text", input.bytes());
-        vec![message, SUMMARY_PROMPT.as_bytes().to_vec()]
+        vec![message, prompt]
     } else {
-        vec![SUMMARY_PROMPT.as_bytes().to_vec()]
+        vec![prompt]
     };
     gj::set_raw(&mut out, "input", gj::join(&items));
     for field in [
@@ -81,7 +81,7 @@ fn key() -> [u8; 32] {
     Sha256::digest(KEY_SECRET).into()
 }
 
-/// `SealAntigravityCompaction`.
+/// Seals the summary in the format both routes replay.
 pub(crate) fn seal(summary: &str, model: &str) -> Result<String, String> {
     let mut plaintext = b"{\"summary\":".to_vec();
     gj::marshal_str(&mut plaintext, summary.as_bytes(), true);
@@ -140,11 +140,7 @@ pub(crate) fn expand(payload: &[u8]) -> Result<Vec<u8>, String> {
         let summary =
             unseal(&item.get("encrypted_content").str()).map_err(|e| format!("invalid compaction capsule: {e}"))?;
         let mut message = br#"{"type":"message","role":"developer","content":[{"type":"input_text"}]}"#.to_vec();
-        gj::set_str(
-            &mut message,
-            "content.0.text",
-            format!("Context summary from previous turns:\n{summary}"),
-        );
+        gj::set_str(&mut message, "content.0.text", replay_text(&summary));
         items.push(message);
         changed = true;
     }
@@ -152,6 +148,11 @@ pub(crate) fn expand(payload: &[u8]) -> Result<Vec<u8>, String> {
         return Ok(payload.to_vec());
     }
     gj::try_set_raw(payload, "input", gj::join(&items))
+}
+
+/// A summary re-enters history as an instruction, not as a new user turn.
+pub(crate) fn replay_text(summary: &str) -> String {
+    format!("Context summary from previous turns:\n{summary}")
 }
 
 /// Text from the Responses summary turn.
@@ -216,8 +217,8 @@ fn usage(input: i64, output: i64, total: i64) -> Vec<u8> {
     usage
 }
 
-/// `BuildAntigravityCompactionResponse`.
-pub(crate) fn response(model: &str, capsule: &str, (input, output, total): (i64, i64, i64)) -> Vec<u8> {
+/// A buffered Responses result containing one compaction item.
+pub(crate) fn response(model: &str, capsule: &str, counts: Option<(i64, i64, i64)>) -> Vec<u8> {
     let now = chrono::Utc::now().timestamp();
     let response_id = nano_id("resp_ag_compact_");
     let item = item("completed", &nano_id("cmp_ag_compact_"), capsule);
@@ -226,7 +227,9 @@ pub(crate) fn response(model: &str, capsule: &str, (input, output, total): (i64,
     gj::set_int(&mut out, "created_at", now);
     gj::set_str(&mut out, "model", model);
     gj::set_raw(&mut out, "output", gj::join(&[item]));
-    gj::set_raw(&mut out, "usage", usage(input, output, total));
+    if let Some((input, output, total)) = counts {
+        gj::set_raw(&mut out, "usage", usage(input, output, total));
+    }
     out
 }
 
@@ -234,9 +237,8 @@ fn frame(event: &str, data: &[u8]) -> Vec<u8> {
     [b"event: ", event.as_bytes(), b"\ndata: ", data, b"\n\n"].concat()
 }
 
-/// `BuildAntigravityCompactionStreamChunks`: the five Responses events of one
-/// compaction item.
-pub(crate) fn stream_chunks(model: &str, capsule: &str, (input, output, total): (i64, i64, i64)) -> Vec<Vec<u8>> {
+/// The five Responses events of one compaction item.
+pub(crate) fn stream_chunks(model: &str, capsule: &str, counts: Option<(i64, i64, i64)>) -> Vec<Vec<u8>> {
     let now = chrono::Utc::now().timestamp();
     let response_id = nano_id("resp_ag_compact_");
     let item_id = nano_id("cmp_ag_compact_");
@@ -255,7 +257,9 @@ pub(crate) fn stream_chunks(model: &str, capsule: &str, (input, output, total): 
     gj::set_int(&mut done, "completed_at", now);
     gj::set_str(&mut done, "model", model);
     gj::set_raw(&mut done, "output", gj::join(&[&completed]));
-    gj::set_raw(&mut done, "usage", usage(input, output, total));
+    if let Some((input, output, total)) = counts {
+        gj::set_raw(&mut done, "usage", usage(input, output, total));
+    }
 
     let event = |template: &[u8], key: &str, value: &[u8]| {
         let mut out = template.to_vec();
