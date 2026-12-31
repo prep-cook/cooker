@@ -51,43 +51,52 @@ fn ids_are_charged_and_survive_absorb() {
 
 #[test]
 fn one_mb_conversation_metadata() {
-    let mut body = String::from(r#"{"messages":["#);
-    for i in 0..4096 {
-        if i != 0 {
-            body.push(',');
+    // The scan peaked at 3,317,744 bytes. The peak now comes during import (2,369,688),
+    // when the scanned slots and the document overlap. The quota bounds both phases.
+    super::with_one_mb_conversation(2_370_000, |body, store, writer| {
+        let mut source = Source::new(writer).unwrap();
+        source.push_bytes(writer, body).unwrap();
+        let mut scanner = json::Scanner::new(writer, source.len()).unwrap();
+        scanner.finish(&source).unwrap();
+        assert!(store.used_metadata_bytes() <= 1_000_000);
+        let doc = Document::from_scanned(writer, source, scanner).unwrap();
+        assert_eq!(doc.nodes.len(), 12_291);
+        assert_eq!(doc.nodes.capacity(), doc.nodes.len());
+        assert!(store.used_metadata_bytes() <= 1_400_000);
+    });
+}
+
+#[test]
+fn one_mb_conversation_pending_metadata() {
+    // Peak with both indexes live: 5,401,824 bytes with all names, 3,078,296 with open names.
+    super::with_one_mb_conversation(3_080_000, |body, store, writer| {
+        let mut pending = super::pending::Pending::new(writer, body.len() as u64).unwrap();
+        let mut peak = 0;
+        for chunk in body.chunks(64 * 1024) {
+            pending.advance(writer, chunk).unwrap();
+            peak = peak.max(store.used_metadata_bytes());
         }
-        let role = if i % 2 == 0 { "user" } else { "assistant" };
-        body.push_str(&format!(r#"{{"role":"{role}","content":"{}"}}"#, "x".repeat(210)));
-    }
-    body.push_str("]}");
-    body.push_str(&" ".repeat(1_000_000 - body.len()));
-    let directory = std::env::temp_dir().join(format!("ck-index-{}", uuid::Uuid::new_v4()));
-    let mut config = ck_stream::Config::new(directory.clone());
-    config.pool_bytes = Some(512 * ck_stream::FRAME_BYTES);
-    config.max_event_bytes = ck_stream::FRAME_BYTES;
-    // Both indexes held together charged 8,807,752 bytes, 3,826,568 after import.
-    // The quota also catches temporary overlap that neither snapshot would see.
-    config.max_metadata_bytes = 4_000_000;
-    config.header_slots = 4;
-    config.workers = 1;
-    let mut store =
-        ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
-    let mut writer = store.create().unwrap();
-    let before = store.used_metadata_bytes();
-    let mut source = Source::new(&mut writer).unwrap();
-    source.push_bytes(&mut writer, body.as_bytes()).unwrap();
-    let mut scanner = json::Scanner::new(&mut writer, source.len()).unwrap();
-    scanner.finish(&source).unwrap();
-    let peak = store.used_metadata_bytes() - before;
-    let doc = Document::from_scanned(&mut writer, source, scanner).unwrap();
-    assert_eq!(doc.nodes.len(), 12_290);
-    assert_eq!(doc.nodes.capacity(), doc.nodes.len());
-    let retained = store.used_metadata_bytes() - before;
-    drop((doc, writer));
-    store.shutdown().unwrap();
-    std::fs::remove_dir_all(directory).unwrap();
-    assert!(peak <= 3_500_000, "{peak}");
-    assert!(retained <= 1_400_000, "{retained}");
+        pending.finish().unwrap();
+        peak = peak.max(store.used_metadata_bytes());
+        assert!(peak <= 3_078_296, "{peak}");
+    });
+}
+
+#[test]
+fn parsed_event_charges_spare_nodes_before_editing() {
+    crate::codec::chat::request::scale_tests::with_document(&serde_json::json!({}), |_, owner| {
+        let mut source = Source::new(owner)?;
+        source.push_bytes(owner, br#"{"reasoning":"text"}"#)?;
+        let mut doc = Document::parse_with_spare(owner, source, 100, 2)?;
+        let bytes = doc.metadata.bytes();
+        assert_eq!(bytes, Document::table_bytes(4, doc.sources.capacity(), 0).unwrap());
+        doc.add(None, Value::Fragments)?;
+        doc.add(None, Value::Null)?;
+        assert_eq!(doc.nodes.capacity(), 4);
+        assert_eq!(doc.metadata.bytes(), bytes);
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -135,7 +144,9 @@ fn absorb_remaps_array_positions_publication_and_origin_lists() {
             assert_eq!(doc.origins(items)?.collect::<Vec<_>>(), [second]);
             let last = doc.node(items)?.last.unwrap();
             assert_eq!(doc.unsigned(last)?, 3);
+            super::CHILD_STEPS.set(0);
             assert_eq!(doc.element_index(items, last)?, 2);
+            assert_eq!(super::CHILD_STEPS.get(), 0);
             doc.detach(items, second)?;
             assert_eq!(doc.element_index(items, last)?, 1);
             assert_eq!(doc.node(second)?.revision, 1);

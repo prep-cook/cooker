@@ -251,7 +251,45 @@ mod tests {
     };
 
     #[test]
+    fn one_mb_conversation_chat_metadata() {
+        // Peak before scanner release: 8,599,440 bytes with all names, 6,275,912 with open names.
+        codec::document::with_one_mb_conversation(6_280_000, |body, store, writer| {
+            let identity = Identity {
+                request_id: LocalId::new("request").unwrap(),
+                stream_id: LocalId::new("stream").unwrap(),
+                attempt: 1,
+                direction: Direction::Request,
+            };
+            let mut ingress = Ingress::new(writer, store, identity, Operation::Generate, body.len() as u64).unwrap();
+            let mut peak = 0;
+            for chunk in body.chunks(64 * 1024) {
+                ingress.advance(writer, chunk).unwrap();
+                peak = peak.max(store.used_metadata_bytes());
+            }
+            ingress.finish(writer, &ChatCapability).unwrap();
+            assert!(ingress.scanner.is_none());
+            peak = peak.max(store.used_metadata_bytes());
+            assert!(peak <= 6_275_912, "{peak}");
+        });
+    }
+
+    #[test]
     fn unfinished_request_retires_raw_positions_before_completion() {
+        retired_string(
+            r#"{"model":"m","messages":[{"role":"user","content":""#,
+            br#""}]}"#,
+            "/messages/0/content",
+        );
+    }
+
+    #[test]
+    fn root_closes_after_streamed_field_names_are_retired() {
+        let prefix = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"#;
+        retired_string(&format!(r#"{prefix}"user":""#), br#""}"#, "/user");
+        retired_string(&format!(r#"{prefix}"metadata":{{"tag":""#), br#""}}"#, "/metadata/tag");
+    }
+
+    fn retired_string(start: &str, end: &[u8], pointer: &str) {
         let directory = std::env::temp_dir().join(format!("ck-request-retirement-{}", uuid::Uuid::new_v4()));
         let mut config = ck_stream::Config::new(directory.clone());
         config.pool_bytes = Some(144 * ck_stream::FRAME_BYTES);
@@ -269,10 +307,7 @@ mod tests {
             direction: Direction::Request,
         };
         let mut ingress = Ingress::new(&mut owner, &store, identity, Operation::Generate, 100_000).unwrap();
-        let prefix = format!(
-            r#"{{"model":"m","messages":[{{"role":"user","content":"{}"#,
-            "a".repeat(8192)
-        );
+        let prefix = format!("{start}{}", "a".repeat(8192));
         ingress.advance(&mut owner, prefix.as_bytes()).unwrap();
         // Held string input is published, and its positions retired, at a flush.
         ingress.flush(&mut owner).unwrap();
@@ -281,7 +316,8 @@ mod tests {
             Err(Error::Position)
         ));
         assert!(u64::from(store.used_frames()) <= owner.committed().frame + 2);
-        for tail in [b"\\uD83D".as_slice(), b"\\uDE80", b"\xc3", b"\xa9", br#""}]}"#] {
+        assert!(ingress.document.input().whole().start >= start.len() as u64);
+        for tail in [b"\\uD83D".as_slice(), b"\\uDE80", b"\xc3", b"\xa9", end] {
             ingress.advance(&mut owner, tail).unwrap();
         }
         let ready = ingress.finish(&mut owner, &ChatCapability).unwrap();
@@ -296,7 +332,7 @@ mod tests {
             bytes.extend_from_slice(output.chunk(bytes.len()).unwrap());
         }
         let output: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(output["messages"][0]["content"], format!("{}🚀é", "a".repeat(8192)));
+        assert_eq!(output.pointer(pointer).unwrap(), &format!("{}🚀é", "a".repeat(8192)));
         drop(ingress);
         store.shutdown().unwrap();
         std::fs::remove_dir(directory).unwrap();
