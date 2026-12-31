@@ -177,3 +177,38 @@ fn apply_patch_failures_reach_the_stream_contract() {
     .unwrap_err();
     assert_eq!(err.0, ck_provider::xlate::APPLY_PATCH_UPSTREAM_ERROR);
 }
+
+#[test]
+fn chat_answers_carry_the_upstream_time_or_one_read_at_the_start() {
+    let ctx = ResponseCtx {
+        model: "m",
+        original_request: b"{}",
+        translated_request: b"{}",
+    };
+    let untimed = &br#"{"response":{"candidates":[{"content":{"parts":[{"text":"x"}]}}]}}"#[..];
+    let timed =
+        &br#"{"response":{"createTime":"2026-01-01T00:00:00Z","candidates":[{"content":{"parts":[{"text":"x"}]}}]}}"#[..];
+    for (body, sent) in [(untimed, None), (timed, Some(1_767_225_600))] {
+        let started = now();
+        let mut stream = stream_translator(Format::OpenAI, ANTIGRAVITY, &ctx).unwrap();
+        let mut frames = stream.event(body).unwrap();
+        frames.extend(stream.event(untimed).unwrap());
+        frames.extend(stream.event(b"[DONE]").unwrap());
+        let buffered = (pair(Format::OpenAI, ANTIGRAVITY).unwrap().non_stream)(&ctx, body).unwrap();
+        let text = String::from_utf8(frames.concat()).unwrap();
+        let times: Vec<i64> = [text.as_str(), std::str::from_utf8(&buffered).unwrap()]
+            .iter()
+            .flat_map(|out| out.split(r#""created":"#).skip(1))
+            .map(|rest| rest.split(',').next().unwrap().parse().unwrap())
+            .collect();
+        // Two content chunks, the closing one and the buffered body.
+        assert_eq!(times.len(), 4, "{text}");
+        assert!(times[..3].iter().all(|&time| time == times[0]), "{times:?}");
+        for time in times {
+            match sent {
+                Some(sent) => assert_eq!(time, sent),
+                None => assert!((started..=now()).contains(&time), "{time}"),
+            }
+        }
+    }
+}

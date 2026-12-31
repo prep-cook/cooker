@@ -2,15 +2,20 @@
 //! gateway's internal stream id, and a buffered body carries a source id that arrived late. A
 //! Chat body from a Responses stream keeps no Responses member.
 
+#[path = "egress_identity/egress.rs"]
+mod egress;
 #[path = "semantic/mod.rs"]
 mod semantic;
+#[path = "egress_identity/stored_time.rs"]
+mod stored_time;
 
 use ck_provider::codec;
 use ck_translate::{anthropic, responses};
 use codec::{
-    BodyMode, Operation, ResponseEgress, ResponseIngress,
+    BodyMode, Operation, ResponseIngress,
     event::{Direction, Identity, LocalId},
 };
+use egress::client_egress;
 use semantic::Mapped;
 use serde_json::{Value, json};
 use std::task::Poll;
@@ -80,25 +85,7 @@ fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: us
     let mut m = Mapped::new();
     let mut ingress = response_ingress(source, &mut m);
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
-    let mut egress: Box<dyn ResponseEgressDyn> = match client {
-        Client::Chat => Box::new(
-            ck_translate::chat::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, true, |_| {})
-                .unwrap(),
-        ),
-        Client::Anthropic => Box::new(
-            anthropic::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, |_| {}).unwrap(),
-        ),
-        Client::Responses => Box::new(
-            responses::egress::Egress::new(
-                &mut m.writer,
-                codec::event::LocalId::new("resp_test").unwrap(),
-                Operation::Generate,
-                mode,
-                |_, _| {},
-            )
-            .unwrap(),
-        ),
-    };
+    let mut egress = client_egress(&mut m, client, mode);
     for chunk in input.chunks(step) {
         ingress(&mut m.writer, Some(chunk));
     }
@@ -160,24 +147,6 @@ fn response_ingress(source: Source, m: &mut Mapped) -> Feed {
                 None => ingress.finish(writer).unwrap(),
             })
         }
-    }
-}
-
-/// Object-safe view of a response egress that appends its output to a buffer.
-trait ResponseEgressDyn {
-    fn advance(&mut self, writer: &mut ck_stream::Writer, lease: ck_stream::Lease, output: &mut Vec<u8>);
-    fn finish(&mut self);
-}
-impl<E: ResponseEgress> ResponseEgressDyn for E {
-    fn advance(&mut self, writer: &mut ck_stream::Writer, lease: ck_stream::Lease, output: &mut Vec<u8>) {
-        ResponseEgress::advance(self, writer, lease, |part| {
-            output.extend_from_slice(&bytes(&part));
-            Ok(())
-        })
-        .unwrap();
-    }
-    fn finish(&mut self) {
-        ResponseEgress::finish(self).unwrap();
     }
 }
 
@@ -514,6 +483,21 @@ fn shown_ids(output: &[u8], mode: BodyMode) -> Vec<Value> {
         .collect()
 }
 
+/// `output`, without its creation times when `input` names none: two runs then read them
+/// separately.
+fn timeless(input: &[u8], output: &[u8]) -> String {
+    if String::from_utf8_lossy(input).contains(r#""created"#) {
+        return String::from_utf8(output.to_vec()).unwrap();
+    }
+    let key = r#""created_at":"#;
+    let parts = std::str::from_utf8(output).unwrap().split(key).enumerate();
+    let parts = parts.map(|(n, part)| match n {
+        0 => part,
+        _ => part.trim_start_matches(|c: char| c.is_ascii_digit()),
+    });
+    parts.collect::<Vec<_>>().join(key)
+}
+
 #[test]
 fn responses_clients_see_only_the_exchange_id() {
     let cases = [
@@ -538,7 +522,11 @@ fn responses_clients_see_only_the_exchange_id() {
             );
             // A source fed one byte per advance gives the same client bytes.
             let bytewise = run_in(source, &input, Client::Responses, mode, 1).output;
-            assert_eq!(bytewise, output, "{case}, {mode:?}");
+            assert_eq!(
+                timeless(&input, &bytewise),
+                timeless(&input, &output),
+                "{case}, {mode:?}"
+            );
         }
     }
 }

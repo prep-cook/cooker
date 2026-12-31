@@ -24,6 +24,19 @@ use edit_forms::{file, form, text};
 use semantic::Mapped;
 use serde_json::{Value, json};
 
+/// Client or canonical bytes with each creation time read since `started` written as 0.
+/// A 0 already there fails: a source without a time gets the present one.
+fn timeless(raw: &[u8], started: u64) -> Vec<u8> {
+    let mut text = String::from_utf8(raw.to_vec()).unwrap();
+    for key in [r#""created":"#, r#""created_at":"#] {
+        assert!(!text.contains(&format!("{key}0")), "{text}");
+        for time in started..=ck_provider::codec::unix_now() {
+            text = text.replace(&format!("{key}{time}"), &format!("{key}0"));
+        }
+    }
+    text.into_bytes()
+}
+
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }

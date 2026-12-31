@@ -167,6 +167,7 @@ fn check_response(
     client: Format,
     (output, streamed, error): &CollectedResponse,
     want_error: Option<&serde_json::Map<String, Value>>,
+    run: std::ops::RangeInclusive<u64>,
 ) {
     let output = output.as_deref();
     // Go's status 0 is an error without a status code (a scanner error); Rust
@@ -193,11 +194,24 @@ fn check_response(
             assert_eq!(got, Some(want), "{name}: retry after");
         }
     }
+    // Go writes 0 for an answer without a creation time; Rust writes the present time.
+    let present = |go: String, got: &str| {
+        if go.contains(r#""created":0,"#) {
+            for rest in got.split(r#""created":"#).skip(1) {
+                let time = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+                assert!(run.contains(&time.parse().unwrap()), "{name}: created {time}");
+            }
+        }
+        go.replace(r#""created":0,"#, r#""created":<unix>,"#)
+    };
     assert_same(
         name,
         "output",
         &answered(output.unwrap_or("<none>")),
-        &answered(&ruled(name, s["output"].as_str().unwrap_or("<none>"))),
+        &present(
+            answered(&ruled(name, s["output"].as_str().unwrap_or("<none>"))),
+            output.unwrap_or_default(),
+        ),
     );
     // The response ingress consumes SSE even when the client asks for JSON.
     let want_stream = client_bytes(client, false, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
@@ -205,7 +219,10 @@ fn check_response(
         name,
         "stream",
         &answered(&String::from_utf8_lossy(streamed)),
-        &answered(&ruled(name, &String::from_utf8_lossy(&want_stream))),
+        &present(
+            answered(&ruled(name, &String::from_utf8_lossy(&want_stream))),
+            &String::from_utf8_lossy(streamed),
+        ),
     );
     let summary = match name {
         "compaction_alt_compact" => Some("The summary."),
@@ -353,9 +370,11 @@ async fn replay_go_scenarios(scenarios: &[Value]) -> usize {
         let captures = Arc::new(Captures::default());
         req.usage = reports.sink().with_capture(captures.sink());
         let client = req.response_format;
+        let start = crate::codec::unix_now();
         let response = execute_and_collect(&executor, &cred, req, &cfg, s["cancel_when_idle"] == true).await;
+        let run = start..=crate::codec::unix_now();
         let want_error = s["error"].as_object();
-        check_response(name, s, client, &response, want_error);
+        check_response(name, s, client, &response, want_error, run);
         let wire = check_request(name, s, &mock, &reports, &cred);
         let mut events = check_capture_events(name, s, wire.as_deref(), &captures, want_error);
         crate::gemini::tests::check_refused_capture(name, s, &mut events);

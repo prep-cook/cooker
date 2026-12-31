@@ -124,8 +124,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let node = doc.absorb(incoming)?;
         let fields = [("model", "model"), ("created", "created_at"), ("status", "status")];
         for (from, to) in fields.into_iter().chain(tier) {
+            // A synthesized creation time is taken too: a replay of the stream then repeats it.
             if let Some(value) = doc.remove(node, from)?
-                && !codec::identity::synthetic(doc, node, from)?
+                && (from == "created" || !codec::identity::synthetic(doc, node, from)?)
             {
                 let target = doc.set(target, to, Value::Null)?;
                 doc.transplant(target, value)?;

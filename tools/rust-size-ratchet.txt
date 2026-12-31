@@ -105,7 +105,7 @@ fn crates/ck-translate/tests/exec_media.rs::media_answers_become_canonical_recor
 fn crates/ck-translate/tests/exec_media.rs::media_failures_publish_no_result 145
 fn crates/ck-translate/tests/exec_media.rs::refused_media_requests_send_nothing 108
 fn crates/ck-translate/tests/exec_xai/socket.rs::upstream_endings_are_attempt_failures_without_a_second_send 122
-fn crates/ck-translate/tests/golden.rs::check 110
+fn crates/ck-translate/tests/golden.rs::check 100
 fn crates/ck-translate/tests/images_codec.rs::image_usage_is_published_once_before_the_images 96
 fn crates/ck-translate/tests/images_codec.rs::incomplete_or_failed_image_responses_end_in_error_never_success 177
 fn crates/ck-translate/tests/realtime_codec.rs::client_messages_pass_unchanged_or_are_refused_with_a_reason 108

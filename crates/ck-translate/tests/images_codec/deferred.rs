@@ -216,7 +216,9 @@ fn assert_deferred_job(row: Case) {
         Box::new(book.clone()),
     )
     .unwrap();
-    let run = run_ingress(mapped, ingress, &raw, raw.len().max(1), Format::Json, Delivery::Base64);
+    let started = ck_provider::codec::unix_now();
+    let mut run = run_ingress(mapped, ingress, &raw, raw.len().max(1), Format::Json, Delivery::Base64);
+    run.client = timeless(&run.client, started);
     let jobs = records(&run.canonical)
         .into_iter()
         .filter(|(name, data)| name == "x_ck.usage" && data["scope"] == "job:img_1")

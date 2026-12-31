@@ -334,6 +334,7 @@ impl State {
 
     fn start(&mut self, owner: &mut Writer, doc: Option<(&Document, usize)>) -> Result<()> {
         let existed = self.base.is_some();
+        let now = codec::unix_now();
         let base = super::mapped(owner, |e| {
             e.bytes(b"{")?;
             for (i, (name, native)) in [("id", "id"), ("model", "model"), ("created", "created_at")]
@@ -352,7 +353,7 @@ impl State {
                 } else if let Some(base) = &self.base {
                     base.write(base.required(base.root(), name)?, e)?;
                 } else if *name == "created" {
-                    e.unsigned(0)?;
+                    e.unsigned(now)?;
                 } else {
                     e.string(if *name == "id" {
                         self.identity.stream_id.as_str()

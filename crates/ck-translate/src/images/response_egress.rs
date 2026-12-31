@@ -279,36 +279,17 @@ impl Egress {
         Ok(())
     }
 
-    /// The creation time of a result: its own, else the response's when the source reported one.
-    fn created<'a>(&'a self, operation: Option<&'a Document>) -> Result<Option<(&'a Document, usize)>> {
-        if let Some(op) = operation
-            && let Some(created) = op.member(op.required(op.root(), "value")?, "created_at")?
-        {
-            return Ok(Some((op, created)));
-        }
-        let Some(start) = &self.start else { return Ok(None) };
-        let created = start.required(start.root(), "created")?;
-        let synthetic = start
-            .member(start.required(start.root(), "x_ck")?, "synthetic")?
-            .map(|list| start.children(list))
-            .transpose()?
-            .into_iter()
-            .flatten()
-            .try_fold(false, |found, item| {
-                Ok::<_, Error>(found || start.string_is(item, "created")?)
-            })?;
-        Ok((!synthetic).then_some((start, created)))
-    }
-
-    /// `"created":` or `"created_at":` and its value; a source without a creation time has none
-    /// to report, so the epoch marks it.
+    /// `"created":` or `"created_at":` and its value: the result's own, else the response's.
     fn write_created(&self, e: &mut Encoder<'_, '_>, name: &str, operation: Option<&Document>) -> Result<()> {
         e.string(name)?;
         e.bytes(b":")?;
-        match self.created(operation)? {
-            Some((doc, created)) => doc.write(created, e),
-            None => e.bytes(b"0"),
+        if let Some(op) = operation
+            && let Some(created) = op.member(op.required(op.root(), "value")?, "created_at")?
+        {
+            return op.write(created, e);
         }
+        let start = self.start.as_ref().ok_or(Error::Schema)?;
+        start.write(start.required(start.root(), "created")?, e)
     }
 
     /// The image's own `data[i]` or event member: URL or base64, optional revised prompt.

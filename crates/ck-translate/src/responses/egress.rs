@@ -69,6 +69,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         if operation == Operation::CountTokens || (operation == Operation::Compact && mode == BodyMode::Streaming) {
             return Err(Error::Unsupported);
         }
+        // A failure can precede the source's start, which otherwise supplies the time.
+        let now = codec::unix_now();
         let document = super::mapped(owner, |e| {
             e.bytes(b"{\"id\":")?;
             e.string(id.as_str())?;
@@ -78,7 +80,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             } else {
                 "response"
             })?;
-            e.bytes(b",\"created_at\":0,\"model\":\"\",\"status\":\"in_progress\",\"output\":[]")?;
+            e.bytes(b",\"created_at\":")?;
+            e.unsigned(now)?;
+            e.bytes(b",\"model\":\"\",\"status\":\"in_progress\",\"output\":[]")?;
             // Members the `Response` schema always carries, at their API defaults; a Responses
             // source's own values replace them by merge.
             if operation != Operation::Compact {

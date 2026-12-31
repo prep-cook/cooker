@@ -303,10 +303,7 @@ impl State {
             }
         }
         let local = self.identity.stream_id;
-        let created = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| Error::Schema)?
-            .as_secs();
+        let created = crate::codec::unix_now();
         let base = mapped_document(owner, |e| {
             e.bytes(b"{")?;
             let mut first = true;

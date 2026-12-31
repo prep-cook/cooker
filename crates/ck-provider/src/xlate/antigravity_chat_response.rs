@@ -5,7 +5,7 @@ use crate::codec::gemini::response::FinishCause;
 use crate::json::{self as gj, Res};
 use crate::xlate::antigravity_gemini::{has_response_payload, restore_names};
 use crate::xlate::antigravity_support::gemini_chat_response;
-use crate::xlate::common::{now_nanos, parse_rfc3339_unix, restore_sanitized_tool_name};
+use crate::xlate::common::{now_nanos, now_unix, parse_rfc3339_unix, restore_sanitized_tool_name};
 use crate::xlate::responses_tools::disambiguated_tool_name_map;
 use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, ResponseCtx};
@@ -185,6 +185,9 @@ impl GoStream for Stream {
             && let Some(created) = parse_rfc3339_unix(&create_time.bytes())
         {
             self.created = created;
+        }
+        if self.created == 0 {
+            self.created = now_unix();
         }
         gj::set_int(&mut t, "created", self.created);
         let id = gj::get(raw, "response.responseId");
