@@ -6,6 +6,26 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.11] - 2027-01-01
+
+### Added
+
+- Codex can compact a long conversation on Gemini API accounts, as it already could on Antigravity accounts. (#177)
+
+### Changed
+
+- Requests of a signed-in Antigravity account name version 2.43.1 or newer; an older version named by the update service is raised to it, so that newer models stay available. (#168)
+- Responses, Claude and Gemini conversations nearly three times as long as before fit within the same request metadata limit. (#173)
+- Longer conversations fit within the same request metadata limit. (#169)
+
+### Fixed
+
+- Claude requests keep the question when it follows a date reminder in the same text block of the first message. (#176)
+- Interactions requests keep Gemini tool calls and results linked even when the client omits some IDs. (#171)
+- An account is now marked for an upstream failure even when the client disconnects before the failed attempt has settled. (#172)
+- HTTP and WebSocket Responses requests now return 413 instead of asking clients to retry when the conversation cannot fit in storage even with no other requests running. (#174)
+- Requests from the Codex extension for VS Code now use the account’s own token instead of the exchanged token that could cause HTTP 401 errors. (#170)
+
 ## [0.1.0-alpha.10] - 2027-01-01
 
 ### Changed
@@ -136,7 +156,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...HEAD
+[0.1.0-alpha.11]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...v0.1.0-alpha.11
 [0.1.0-alpha.10]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...v0.1.0-alpha.10
 [0.1.0-alpha.9]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...v0.1.0-alpha.9
 [0.1.0-alpha.8]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.7...v0.1.0-alpha.8
