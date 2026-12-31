@@ -193,32 +193,27 @@ pub(crate) fn begin(
         let request = found.streams.request();
         let response = &found.streams.response;
         let operation = owned.operation;
-        let expanded = (|| {
-            // Reader slots still draw on the stored exchange's quota. Other
-            // readers can release those slots, unlike the new turn's own tables.
-            let records = |id| {
-                rt.streams.reader(id, 0).map_err(|error| match error {
-                    ck_stream::Error::StorageExhausted => ck_stream::Error::StoreFull,
-                    other => other,
-                })
-            };
-            let mut request_records = records(request.id())?;
-            let mut response_records = records(response.id())?;
-            history::expand(
-                &mut target,
-                identity,
-                owned,
-                Stored {
-                    request: (request, &mut request_records),
-                    response: (response, &mut response_records),
-                    producer: provenance::Producer {
-                        provider: &found.provider,
-                        credential: &found.credential,
+        let expanded = target.expand_from(
+            upload,
+            request,
+            response,
+            |target, request_records, response_records| {
+                history::expand(
+                    target,
+                    identity,
+                    owned,
+                    Stored {
+                        request: (request, request_records),
+                        response: (response, response_records),
+                        producer: provenance::Producer {
+                            provider: &found.provider,
+                            credential: &found.credential,
+                        },
                     },
-                },
-            )?;
-            read(&rt.streams, &mut target, operation)
-        })();
+                )?;
+                read(&rt.streams, target, operation)
+            },
+        );
         match expanded {
             Ok(expanded) => {
                 std::mem::replace(upload, target).finish(ck_stream::Terminal::Gone);

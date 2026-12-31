@@ -233,26 +233,58 @@ fn check_logs(dir: &std::path::Path) {
     assert_eq!(lines, expected);
 }
 
-#[tokio::test]
-async fn oversized_combined_history_is_final() {
-    let upstream = StreamUpstream::start([Reply::sse(WHOLE)]).await;
+async fn send_turn(app: axum::Router, client: Client, turn: Value, expected: u16) -> Value {
+    if matches!(client, Client::Socket) {
+        let mut event = socket(app, vec![turn]).await.pop().unwrap();
+        if expected == 200 {
+            assert_eq!(event["type"], "response.completed", "{event}");
+            return event["response"].take();
+        }
+        assert_eq!(event["status"], expected, "{event}");
+        assert_eq!(
+            event["headers"]["Retry-After"].as_str(),
+            (expected == 503).then_some("1")
+        );
+        return event;
+    }
+    let (status, headers, body) = post(app, RESPONSES, turn).await;
+    assert_eq!(status, expected, "{body}");
+    assert_eq!(
+        headers.get("retry-after").map(|v| v.to_str().unwrap()),
+        (expected == 503).then_some("1")
+    );
+    body
+}
+
+async fn combined_history(client: Client, rounds: usize, expected: u16) {
+    let upstream = StreamUpstream::start([Reply::sse(WHOLE), Reply::sse(WHOLE)]).await;
     let mut cfg = ck_stream::Config::from_environment().unwrap();
     cfg.max_metadata_bytes = 4 << 20;
     cfg.pool_bytes = Some(32 << 20);
-    let rt = crate::testing::runtime_with_streams(&config(&upstream), ck_stream::Store::open(cfg).unwrap()).await;
+    let total = (cfg.max_metadata_bytes * 8).div_ceil(7);
+    let store = ck_stream::Store::with_metadata_budget(cfg, total).unwrap();
+    let rt = crate::testing::runtime_with_streams(&config(&upstream), store).await;
     let app = crate::routes::router(rt.clone());
-    // Leave the same space as a store whose seven-eighths share is 4 MiB.
-    let held = hold_metadata(&rt.streams, (4 << 20) * 8 / 7);
-    let mut turn = history("native", 130, 10);
-    let (status, _, first) = post(app.clone(), RESPONSES, turn.clone()).await;
-    assert_eq!(status, 200, "{first}");
+    let mut turn = history("native", rounds, 10);
+    let first = send_turn(app.clone(), client, turn.clone(), 200).await;
+    assert!(first["id"].is_string());
     turn["previous_response_id"] = first["id"].clone();
-    let (status, headers, result) = post(app, RESPONSES, turn).await;
-    assert_eq!(status, 413, "{result}");
-    assert!(!headers.contains_key("retry-after"));
+    // Leave room for ingress, but not for expansion, then retry without competition.
+    let held = hold_metadata(&rt.streams, if rounds == 90 { 2 << 20 } else { 4 << 20 });
+    send_turn(app.clone(), client, turn.clone(), 503).await;
     assert_eq!(upstream.requests(), 1);
     drop(held);
+    send_turn(app, client, turn, expected).await;
+    assert_eq!(upstream.requests(), if expected == 200 { 2 } else { 1 });
     rt.finish_shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_combined_history_is_final() {
+    for client in [Client::Http, Client::Socket] {
+        combined_history(client, 90, 200).await;
+        combined_history(client, 200, 413).await;
+    }
 }
 
 #[tokio::test]

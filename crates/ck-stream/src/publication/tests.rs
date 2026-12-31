@@ -356,6 +356,48 @@ fn continuation_tables_keep_the_stored_generation_but_charge_the_new_exchange() 
 }
 
 #[test]
+fn continuation_counts_only_inputs_pinned_during_expansion() {
+    let (_dir, store) = small_store();
+    let mut stored = store.create().unwrap();
+    stored.append(b"request").unwrap();
+    let mut response = store.create_dependent(&stored).unwrap();
+    response.append(b"response").unwrap();
+    stored.finish(Terminal::Done);
+    response.finish(Terminal::Done);
+    let mut upload = store.create().unwrap();
+    upload.append(b"next").unwrap();
+    let mut target = store.create().unwrap();
+    let available = store.limits().total_metadata_bytes - store.used_metadata_bytes() - 2 * READER_BYTES;
+    let document = upload.reserve_metadata(64).unwrap();
+    let reader = store.reader(response.id(), 0).unwrap();
+    let mut other = store.create().unwrap();
+    let held = other.reserve_metadata(128).unwrap();
+    let result = target.expand_from(&upload, &stored, &response, |target, _, _| {
+        let mut table = target.reserve_metadata(1)?;
+        drop(document);
+        assert!(matches!(table.resize(available), Err(Error::StoreFull)));
+        std::thread::spawn(move || {
+            drop(held);
+            other.finish(Terminal::Gone);
+        })
+        .join()
+        .unwrap();
+        // The last unrelated reader can still release its slot.
+        assert!(matches!(table.resize(available), Err(Error::StoreFull)));
+        drop(reader);
+        table.resize(available)?;
+        table.resize(available + 1)
+    });
+    assert!(matches!(result, Err(Error::StorageExhausted)));
+    // Once expansion ends, the stored turn can be evicted to make room.
+    target
+        .allocator()
+        .reserve_metadata(available + 2 * READER_BYTES + 1)
+        .unwrap();
+    assert!(stored.stream.is_invalidated());
+}
+
+#[test]
 fn large_usage_event_boundary_including_final_room() {
     let (_dir, store) = small_store();
     let mut writer = store.create().unwrap();
