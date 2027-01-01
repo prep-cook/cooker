@@ -117,26 +117,26 @@ async fn par_http2_an_alias_reaches_upstream_with_the_configured_token_limit() {
     let system =
         r#"{"model":"team/friendly","messages":[{"role":"system","content":"s"},{"role":"user","content":"x"}]}"#;
     let rows = [
-        (String::new(), limited, true, 200, Some(5)),
-        (String::new(), unlimited, true, 400, None),
-        (catalog, unlimited, true, 200, Some(777)),
-        (both.clone(), unlimited, true, 200, Some(777)),
-        (both, unlimited, false, 200, Some(777)),
-        (payload.to_owned(), unlimited, true, 200, Some(16384)),
-        (payload.to_owned(), unlimited, false, 200, Some(16384)),
-        (unless_system.to_owned(), unlimited, false, 200, Some(16384)),
-        (unless_system.to_owned(), system, true, 400, None),
-        (unless_system.to_owned(), system, false, 400, None),
+        (String::new(), limited, true, Some(5)),
+        (String::new(), unlimited, true, None),
+        (catalog, unlimited, true, Some(777)),
+        (both.clone(), unlimited, true, Some(777)),
+        (both, unlimited, false, Some(777)),
+        (payload.to_owned(), unlimited, true, Some(16384)),
+        (payload.to_owned(), unlimited, false, Some(16384)),
+        (unless_system.to_owned(), unlimited, false, Some(16384)),
+        (unless_system.to_owned(), system, true, None),
+        (unless_system.to_owned(), system, false, None),
     ];
     let mut failures = Vec::new();
-    for (config, body, force, status, limit) in rows {
+    for (config, body, force, limit) in rows {
         let up = upstream(|sent, _| answer(&sent.body)).await;
         let service = serve(&format!("{config}{}", friendly(&up.url, UNLISTED, force)), 1000);
         let got = post(&service, "/v1/chat/completions", body).await;
         let sent = up.sent().first().map(|s| s.body.clone());
-        let sent_limit = sent.as_ref().map(|b| b["max_tokens"].clone());
-        let mut wrong = got.status != status || sent_limit != limit.map(Value::from);
-        if status == 200 && got.status == 200 {
+        let sent_limit = sent.as_ref().and_then(|b| b["max_tokens"].as_u64());
+        let mut wrong = got.status != 200 || sent_limit != limit;
+        if got.status == 200 {
             wrong |= sent.as_ref().is_none_or(|b| b["model"] != UNLISTED);
             wrong |= force && got.json()["model"] != "friendly";
         }

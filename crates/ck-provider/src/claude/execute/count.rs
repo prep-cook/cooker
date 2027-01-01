@@ -3,8 +3,7 @@
 use super::*;
 
 impl ClaudeExecutor {
-    /// The upstream count on Anthropic's origin with a key, else the refusal of a destination
-    /// without a token-counting endpoint.
+    /// Counts at the same endpoint that serves Messages.
     pub(crate) async fn count(
         &self,
         attempt: &Attempt<'_>,
@@ -14,7 +13,7 @@ impl ClaudeExecutor {
     ) -> Result<Counted<ClaudeIngress>, ExecError> {
         let mut ctx = context(self, attempt, request, delegation);
         let facts = Facts::of(request.validated().view().document).map_err(encoding)?;
-        if !delegation.count_upstream && (ctx.api_key.trim().is_empty() || !ctx.first_party) {
+        if !delegation.count_upstream && ctx.api_key.trim().is_empty() {
             return Err(crate::pipeline::local_count_refused());
         }
         let compaction = crate::codec::anthropic::compaction::requested(request.validated().view()).unwrap_or(false);
@@ -40,10 +39,21 @@ impl ClaudeExecutor {
         request.validated.release();
         let input = facts.client_input(&request.client, attempt, original, false, compaction);
         let prepared = ctx.prepare_count(&input, body, body).await?;
-        self.count_upstream(&ctx, attempt, request, streams, prepared).await
+        self.count_upstream(&ctx, attempt, request, streams, prepared)
+            .await
+            .map_err(|error| {
+                if !ctx.first_party
+                    && !delegation.count_upstream
+                    && error.upstream
+                    && matches!(error.status, 404 | 405 | 501)
+                {
+                    crate::pipeline::local_count_refused()
+                } else {
+                    error
+                }
+            })
     }
 
-    /// Sends a prepared count to Anthropic's origin.
     async fn count_upstream(
         &self,
         ctx: &Ctx<'_>,

@@ -87,7 +87,7 @@ pub(crate) async fn execute(
     match run.attempt_model(lease, ask, &mut false, &mut false).await {
         Ran::Judged(_, status) => Ok(status),
         Ran::Failed(error, lease, _) => {
-            let (outcome, _) = run.verdict(&lease, upstream, &error);
+            let (outcome, _) = run.verdict(&lease, &error);
             let sent = lease.credential().clone();
             lease.complete(outcome);
             Err((error, sent))

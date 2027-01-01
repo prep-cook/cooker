@@ -1,5 +1,5 @@
 //! The Claude executor under the execution contract, against a local upstream: the bytes each
-//! client protocol puts on the wire, the canonical events every client egress reads, local
+//! client protocol puts on the wire, the canonical events every client egress reads, upstream
 //! counts, the thinking-budget fence, errors around commitment, and the request-side facts.
 
 #[path = "support/attempt_quota.rs"]
@@ -90,23 +90,31 @@ impl Fixture {
         request: &mut Writer,
         body: &[u8],
     ) -> (Result<Started, ExecError>, u64) {
+        self.try_start(ingress, request, body).await.unwrap()
+    }
+
+    async fn try_start<I: RequestIngress>(
+        &self,
+        ingress: &mut I,
+        request: &mut Writer,
+        body: &[u8],
+    ) -> codec::Result<(Result<Started, ExecError>, u64)> {
         for byte in body.chunks(1) {
-            ingress.advance(request, byte).unwrap();
+            ingress.advance(request, byte)?;
         }
         let attempt = self.exchange.attempt();
         let validated = ingress
             .finish(request, &ck_provider::codec::ClientCapability)
-            .and_then(|fenced| self.executors.refence(&attempt, fenced.view()))
-            .unwrap();
+            .and_then(|fenced| self.executors.refence(&attempt, fenced.view()))?;
         let mut handle = self.exchange.request_with(validated, body);
         let response = self.streams.response(request);
         let id = response.id();
-        (
+        Ok((
             self.executors
                 .start(&attempt, &mut handle, request, response, self.streams.readers(id))
                 .await,
             id,
-        )
+        ))
     }
 
     /// An Anthropic client request run to its upstream answer.
@@ -303,20 +311,6 @@ async fn every_client_protocol_reaches_messages() {
     }
 }
 
-/// A count away from Anthropic's origin has no token-counting endpoint: refused, nothing sent
-/// (the local tokenizer is gone).
-#[tokio::test]
-async fn a_count_away_from_anthropic_is_refused_and_sends_nothing() {
-    let upstream = StreamUpstream::start([]).await;
-    let fixture = Fixture::new(&upstream, SONNET);
-    let body =
-        br#"{"model":"m","system":"You are a scientist","messages":[{"role":"user","content":"Hello, Claude"}]}"#;
-    let (started, _, _request) = fixture.anthropic(body, Operation::CountTokens).await;
-    let error = started.err().expect("the count is refused");
-    assert!(ck_provider::pipeline::refused_local_count(&error), "{error:?}");
-    assert_eq!(upstream.requests(), 0);
-}
-
 /// The client fence's verdict for an Anthropic request to `model`; nothing is ever sent.
 async fn verdict(model: &str, body: Value) -> codec::Result<()> {
     native_verdict(model, body, "sk-ant-api03-test").await
@@ -338,8 +332,8 @@ async fn native_verdict(model: &str, body: Value, key: &str) -> codec::Result<()
 /// The fence's verdict for a Chat request, whose client may omit the limit, under the config
 /// `yaml`.
 async fn chat_verdict(yaml: &str, model: &str, body: Value) -> codec::Result<()> {
-    let upstream = StreamUpstream::start([]).await;
-    let mut fixture = Fixture::new(&upstream, model);
+    let key = credential("claude", "https://api.anthropic.com", "sk-ant-api03-test");
+    let mut fixture = Fixture::with(key, "http://127.0.0.1:1", model);
     fixture.exchange.cfg = ck_config::Config::parse(yaml).unwrap();
     let mut request = fixture.streams.request();
     let (store, id, op) = (
@@ -348,9 +342,7 @@ async fn chat_verdict(yaml: &str, model: &str, body: Value) -> codec::Result<()>
         Operation::Generate,
     );
     let mut ingress = ck_translate::chat::request::Ingress::new(&mut request, store, id, op, LIMIT).unwrap();
-    let verdict = fixture.fence(&mut ingress, &mut request, &serde_json::to_vec(&body).unwrap());
-    assert_eq!(upstream.requests(), 0);
-    verdict
+    fixture.fence(&mut ingress, &mut request, &serde_json::to_vec(&body).unwrap())
 }
 
 #[tokio::test]
@@ -544,6 +536,8 @@ mod client_tools;
 mod cloak;
 #[path = "exec_anthropic/compaction.rs"]
 mod compaction;
+#[path = "exec_anthropic/compatible.rs"]
+mod compatible;
 #[path = "exec_anthropic/par_http_oauth.rs"]
 mod par_http_oauth;
 #[path = "exec_anthropic/parity.rs"]

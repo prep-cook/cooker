@@ -114,6 +114,7 @@ impl ClientRequest {
         };
         let capability = AnthropicCapability {
             default_max_tokens: None,
+            allow_missing_max_tokens: false,
             budget: Budget::Unknown,
             count_fragments: false,
             sampling: None,

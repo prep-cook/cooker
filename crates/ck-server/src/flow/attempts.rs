@@ -503,7 +503,7 @@ impl Run<'_> {
                     (error, rejection)
                 }
             };
-            let (outcome, stop) = self.verdict(&lease, upstream, &error);
+            let (outcome, stop) = self.verdict(&lease, &error);
             if matches!(&outcome, Selected::Failure(f) if f.quota_exhausted) {
                 refused.insert(lease.candidate.credential.id.clone());
             }
@@ -560,7 +560,7 @@ impl Run<'_> {
         }
     }
 
-    pub(super) fn verdict(&self, lease: &Lease, upstream: &str, error: &ExecError) -> (Selected, bool) {
+    pub(super) fn verdict(&self, lease: &Lease, error: &ExecError) -> (Selected, bool) {
         let credential = &lease.candidate.credential;
         let action = self.rules.error_action(credential, error);
         let operation = self.call.protocol.operation();
@@ -570,17 +570,12 @@ impl Run<'_> {
             && (self.call.socket.is_none() || self.router_tokens.is_some() || !Executors::upstream_socket(credential))
             && ck_provider::xai_exec::is_compaction_trigger(&self.call.body);
         let compact = (operation == Operation::Compact || trigger).then(|| classify::compact_class(error));
-        let neutral = match (operation, credential.provider.as_str()) {
-            // A bad count request does not show that generation will fail.
-            (Operation::CountTokens, ck_provider::codex_exec::DESTINATION) => error.status == 400,
-            (Operation::CountTokens, ck_provider::xai::PROVIDER) => true,
-            (Operation::CountTokens, _) => {
-                !action.force_cooldown && classify::is_count_endpoint_missing(error, upstream)
-            }
-            _ => !action.force_cooldown && compact == Some(classify::CompactClass::Unsupported),
-        };
-        let select = if neutral { Selected::Neutral } else { Selected::Failure };
-        let outcome = select(candidate::classify(error, credential, &self.rules));
+        let failure = candidate::classify(error, credential, &self.rules);
+        // Counting has its own endpoint and limits: short of a suspended account, its failure
+        // says nothing about generation.
+        let neutral = operation == Operation::CountTokens && !failure.terms_violation
+            || !action.force_cooldown && compact == Some(classify::CompactClass::Unsupported);
+        let outcome = if neutral { Selected::Neutral } else { Selected::Failure }(failure);
         let stop =
             if lease.job_submitted || self.private || self.call.protocol.is_deferred() || self.call.job_pin.is_some() {
                 // A sent job operation must not be replayed against another target.

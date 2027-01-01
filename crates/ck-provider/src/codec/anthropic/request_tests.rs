@@ -45,6 +45,7 @@ fn encode_for(input: Value, policy: Budget, web_search: bool) -> Result<Value> {
         let media = Registry::new(owner)?;
         let capability = AnthropicCapability {
             default_max_tokens: Some(8192),
+            allow_missing_max_tokens: false,
             budget: policy,
             count_fragments: false,
             sampling: None,

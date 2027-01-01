@@ -34,7 +34,7 @@ fn validate(view: RequestView<'_>, policy: &AnthropicCapability, client: bool) -
     let doc = view.document;
     let root = doc.root();
     let enabled = policy.sampling.is_some();
-    let messages = parameters(doc, root, view.operation, policy.default_max_tokens)?;
+    let messages = parameters(doc, root, view.operation, policy)?;
     request_parameters::validate(doc, root, enabled)?;
     output(doc, root, enabled, client)?;
     doc.with_table(|index| {
@@ -84,7 +84,7 @@ fn roles(
     Ok(())
 }
 /// Checks the top-level generation parameters and returns the messages array.
-fn parameters(doc: &Document, root: usize, operation: Operation, default_max_tokens: Option<u64>) -> Result<usize> {
+fn parameters(doc: &Document, root: usize, operation: Operation, policy: &AnthropicCapability) -> Result<usize> {
     super::string(doc, doc.required(root, "model")?)?;
     if doc.chars(doc.required(root, "model")?)?.next_scalar()?.is_none() {
         return Err(Error::Schema);
@@ -103,11 +103,11 @@ fn parameters(doc: &Document, root: usize, operation: Operation, default_max_tok
             // An explicit zero pre-warms the prompt cache and generates nothing (Anthropic
             // prompt caching); only a limit the request lacks must be positive.
             Some(max_tokens) => _ = doc.unsigned(max_tokens)?,
-            None => {
-                if completion.or(default_max_tokens).ok_or(Error::MaxTokensRequired)? == 0 {
-                    return Err(Error::Schema);
-                }
-            }
+            None => match completion.or(policy.default_max_tokens) {
+                Some(0) => return Err(Error::Schema),
+                None if !policy.allow_missing_max_tokens => return Err(Error::MaxTokensRequired),
+                _ => {}
+            },
         }
     }
     for key in ["temperature", "top_p"] {

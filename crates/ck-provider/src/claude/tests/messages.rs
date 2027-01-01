@@ -125,7 +125,7 @@ async fn pipeline_reproduces_go_upstream_captures() {
 }
 
 #[tokio::test]
-async fn custom_origin_count_is_refused_without_sending_credentials() {
+async fn count_without_a_key_is_refused_without_sending() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     // A first-party default must not override the credential's custom origin.
@@ -133,10 +133,7 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
     let mut credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/claude.json"),
-        serde_json::json!({"type":"claude","access_token":"sk-ant-oat-fake"})
-            .as_object()
-            .unwrap()
-            .clone(),
+        serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
     )
     .unwrap()
     .unwrap();
@@ -145,7 +142,6 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
         count: true,
         ..ClientRequest::new(r#"{"model":"claude","messages":[{"role":"user","content":"Hello."}]}"#)
     };
-    // No local tokenizer: the destination without a token-counting endpoint refuses.
     let cfg = Config::parse("").unwrap();
     let error = tokio::time::timeout(
         Duration::from_secs(2),

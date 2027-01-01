@@ -226,7 +226,7 @@ async fn other_destinations_refuse_a_compaction_block() {
 /// A streamed compaction and a compaction without a token limit are refused at the fence with
 /// nothing sent.
 #[tokio::test]
-async fn streamed_and_unlimited_compactions_are_refused() {
+async fn streamed_compactions_and_unlimited_first_party_compactions_are_refused() {
     let upstream = StreamUpstream::start([]).await;
     let fixture = Fixture::new(&upstream, SONNET);
     let streamed = br#"{"model":"m","max_output_tokens":4096,"stream":true,"input":"hi"}"#;
@@ -234,9 +234,8 @@ async fn streamed_and_unlimited_compactions_are_refused() {
     let mut ingress = responses_ingress(&fixture, &mut request, Operation::Compact);
     let verdict = fixture.fence(&mut ingress, &mut request, streamed);
     assert!(matches!(verdict, Err(codec::Error::Unsupported)), "{verdict:?}");
-    // A compaction needs `max_tokens` like a generation: a model without a known limit is
-    // skipped.
-    let fixture = Fixture::new(&upstream, "other-model");
+    let key = credential("claude", "https://api.anthropic.com", "sk-ant-api03-test");
+    let fixture = Fixture::with(key, &upstream.url(), "other-model");
     let mut request = fixture.streams.request();
     let mut ingress = responses_ingress(&fixture, &mut request, Operation::Compact);
     let verdict = fixture.fence(&mut ingress, &mut request, br#"{"model":"m","input":"hi"}"#);

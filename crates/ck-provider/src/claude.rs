@@ -187,6 +187,14 @@ impl ClaudeExecutor {
         self.oauth.prepare(credential, &Proxy::effective(credential, cfg)).await
     }
 
+    fn base_url_for<'a>(&'a self, credential: &'a Credential) -> &'a str {
+        credential
+            .attributes
+            .get("base_url")
+            .filter(|s| !s.is_empty())
+            .map_or(&self.base_url, |s| s.trim_end_matches('/'))
+    }
+
     fn native_client(&self, proxy: &Proxy, handshake: Option<std::time::Duration>) -> Result<wreq::Client, ExecError> {
         match &self.native {
             Native::Fixed(client) => Ok(client.clone()),
