@@ -268,10 +268,14 @@ impl Reduction {
         }
         for (canonical, detail, wire) in [
             ("cache_read_tokens", "prompt_tokens_details", "cached_tokens"),
+            ("cache_write_tokens", "prompt_tokens_details", "cache_write_tokens"),
             ("reasoning_tokens", "completion_tokens_details", "reasoning_tokens"),
         ] {
             if !chat && let Some(n) = doc.member(usage, canonical)? {
-                let details = doc.set(value, detail, Value::Object)?;
+                let details = match doc.member(value, detail)? {
+                    Some(details) => details,
+                    None => doc.set(value, detail, Value::Object)?,
+                };
                 doc.set(details, wire, Value::Unsigned(doc.unsigned(n)?))?;
             }
         }

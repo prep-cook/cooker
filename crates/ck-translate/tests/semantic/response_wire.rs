@@ -20,7 +20,10 @@ fn response_choices_tools_and_usage_remain_independent() {
     assert_eq!(calls[1]["function"]["arguments"], "{}");
     assert_eq!(result["usage"]["completion_tokens"], 3);
     assert_eq!(result["usage"]["total_tokens"], 13);
-    assert_eq!(result["usage"]["prompt_tokens_details"]["vendor_ttl"]["300"], 2);
+    assert_eq!(
+        result["usage"]["prompt_tokens_details"],
+        serde_json::json!({"cached_tokens":0,"vendor_ttl":{"300":2}})
+    );
     assert!(
         events
             .iter()
@@ -84,4 +87,81 @@ fn heartbeat_does_not_replace_provider_identity() {
     assert_eq!(value["model"], "provider-model");
     assert_eq!(value["created"], 123);
     assert_eq!(value["choices"][0]["message"]["content"], "hello");
+}
+
+#[test]
+fn translated_chat_reports_cache_writes() {
+    use codec::BodyMode::{Buffered, Streaming};
+    use serde_json::{Value, json};
+
+    for writes in [None, Some(0), Some(7)] {
+        let prompt = 5 + writes.unwrap_or(0);
+        let mut claude = json!({"id":"m","type":"message","role":"assistant","model":"m",
+            "content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,
+            "usage":{"input_tokens":2,"cache_read_input_tokens":3,"output_tokens":1}});
+        let mut responses = json!({"id":"r","object":"response","model":"m","created_at":1,
+            "status":"completed","output":[{"id":"i","type":"message","role":"assistant",
+                "status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],
+            "usage":{"input_tokens":prompt,"output_tokens":1,"total_tokens":prompt+1,
+                "input_tokens_details":{"cached_tokens":3}}});
+        let mut expected = json!({"prompt_tokens":prompt,"completion_tokens":1,"total_tokens":prompt+1,
+            "prompt_tokens_details":{"cached_tokens":3}});
+        if let Some(writes) = writes {
+            claude["usage"]["cache_creation_input_tokens"] = json!(writes);
+            responses["usage"]["input_tokens_details"]["cache_write_tokens"] = json!(writes);
+            expected["prompt_tokens_details"]["cache_write_tokens"] = json!(writes);
+        }
+        for downstream in [Buffered, Streaming] {
+            let (output, _) = response_from(
+                claude.to_string().as_bytes(),
+                downstream,
+                31,
+                true,
+                |_| {},
+                |mapped| {
+                    codec::anthropic::response::Ingress::new(
+                        &mut mapped.writer,
+                        identity(Direction::Response),
+                        Operation::Generate,
+                        Buffered,
+                        1_000_000,
+                    )
+                    .unwrap()
+                },
+            );
+            assert_eq!(client_usage(&output, downstream), expected, "Claude {downstream:?}");
+            let (output, _) = response_from(
+                responses.to_string().as_bytes(),
+                downstream,
+                31,
+                true,
+                |_| {},
+                |mapped| {
+                    codec::responses::response::Ingress::new(
+                        &mut mapped.writer,
+                        identity(Direction::Response),
+                        Operation::Generate,
+                        Buffered,
+                        1_000_000,
+                    )
+                    .unwrap()
+                },
+            );
+            assert_eq!(client_usage(&output, downstream), expected, "Responses {downstream:?}");
+        }
+    }
+
+    fn client_usage(output: &[u8], mode: codec::BodyMode) -> Value {
+        if mode == Buffered {
+            return serde_json::from_slice::<Value>(output).unwrap()["usage"].clone();
+        }
+        std::str::from_utf8(output)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter(|line| *line != "[DONE]")
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find_map(|event| event.get("usage").cloned())
+            .unwrap()
+    }
 }
