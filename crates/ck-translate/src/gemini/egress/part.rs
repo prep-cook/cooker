@@ -34,6 +34,7 @@ impl Egress {
         let web_search = event.member(root, "attributes")?.map_or(Ok(false), |a| {
             super::super::is(&event, a, "type", "web_search_tool_result")
         })?;
+        let chat_thought = thought && event.member(x, "source")?.is_none();
         let mut document = empty_part(owner, thought)?;
         restore_originals(&mut document, event)?;
         // A native part's content arrives with its block; text restamps each held delta.
@@ -47,6 +48,7 @@ impl Egress {
             arguments: None,
             media: None,
             thought,
+            chat_thought,
             web_search,
             support: None,
             streamed_bytes: 0,
@@ -68,6 +70,9 @@ impl Egress {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let block = self.block(&event)?;
+        if self.body.is_none() {
+            self.write_chat_thought_transition(owner, block, output)?;
+        }
         let ends = ends_part(&event)?;
         if self.blocks[block].held {
             if self.segments.is_some() && !self.blocks[block].thought {
@@ -134,7 +139,7 @@ impl Egress {
         self.blocks[block].complete(owner)?;
         let document = std::mem::replace(&mut self.blocks[block].document, empty_part(owner, false)?);
         self.blocks[block].split = true;
-        self.append_part(self.blocks[block].choice, document)
+        self.append_part(self.blocks[block].choice, document, self.blocks[block].chat_thought)
     }
     pub(super) fn tool_start(
         &mut self,
@@ -203,6 +208,7 @@ impl Egress {
             arguments: None,
             media: None,
             thought: false,
+            chat_thought: false,
             web_search: false,
             support: None,
             streamed_bytes: 0,
@@ -306,7 +312,7 @@ impl Egress {
                 self.blocks[other].complete(owner)?;
                 let document = std::mem::replace(&mut self.blocks[other].document, empty_part(owner, false)?);
                 self.blocks[other].split = true;
-                self.append_part(choice, document)?;
+                self.append_part(choice, document, self.blocks[other].chat_thought)?;
             }
         }
         Ok(())
@@ -384,31 +390,18 @@ impl Egress {
             choice,
             document,
             split,
+            chat_thought,
             ..
         } = self.blocks.swap_remove(block);
         let empty = document.node(document.root())?.first.is_none();
         if if empty { split } else { blank(&document)? } {
             return Ok(());
         }
-        self.append_part(choice, document)
-    }
-    /// The parts array of the buffered candidate of `choice`.
-    fn parts(&mut self, choice: u64) -> Result<usize> {
-        let slot = self.choice(choice, false)?;
-        let candidate = self.choices[slot].node.ok_or(Error::Schema)?;
-        let body = self.body.as_ref().ok_or(Error::Schema)?;
-        body.required(body.required(candidate, "content")?, "parts")
-    }
-    /// Appends a part to the buffered candidate of `choice`.
-    fn append_part(&mut self, choice: u64, document: Document) -> Result<()> {
-        let parts = self.parts(choice)?;
-        let body = self.body.as_mut().ok_or(Error::Schema)?;
-        let part = body.absorb(document)?;
-        body.append(parts, part)
+        self.append_part(choice, document, chat_thought)
     }
     /// Takes a streamed part out of its block: it waits behind an open call outside any block
     /// of its choice, or becomes the choice's next record.
-    fn write_part(
+    pub(super) fn write_part(
         &mut self,
         owner: &mut Writer,
         block: usize,
