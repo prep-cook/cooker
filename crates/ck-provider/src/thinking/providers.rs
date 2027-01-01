@@ -1,9 +1,10 @@
 //! Per-provider appliers (internal/thinking/provider/*): write a validated [`Config`]
 //! into the target body's own fields.
 
+use super::validate::allows_none;
 use super::{
     Config, Error, LEVEL_AUTO, LEVEL_HIGH, LEVEL_MAX, LEVEL_NONE, LEVEL_XHIGH, Mode, ModelCaps,
-    convert_budget_to_level, has_level, is_user_defined_model,
+    convert_budget_to_level, is_user_defined_model,
 };
 use super::{is_empty_object, with_bool, with_int, with_str, without};
 use crate::gostr::GoStr;
@@ -474,7 +475,7 @@ fn effort_applier(body: Vec<u8>, config: &Config, info: Option<&ModelCaps>, path
         return Ok(with_str(body, path, &config.level));
     }
     let mut effort = String::new();
-    if config.budget == 0 && (support.zero_allowed || has_level(&support.levels, LEVEL_NONE)) {
+    if config.budget == 0 && allows_none(support, &info.id) {
         effort = LEVEL_NONE.into();
     }
     if effort.is_empty() && !config.level.is_empty() {

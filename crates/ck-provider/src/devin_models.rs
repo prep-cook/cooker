@@ -55,6 +55,7 @@ pub(crate) fn normalize_level(level: &str, budget: i64) -> String {
     let normalized = level.trim().go_lower();
     match normalized.as_str() {
         "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "fast" => return normalized,
+        "ultra" | "persistent" => return "max".into(),
         "none" | "off" | "disabled" => return "none".into(),
         "auto" | "adaptive" => return "high".into(),
         _ => {}
@@ -68,44 +69,13 @@ pub(crate) fn normalize_level(level: &str, budget: i64) -> String {
     }
 }
 
-/// `devinLevelIndex`.
-fn level_index(level: &str) -> Option<usize> {
-    let lower = level.trim().go_lower();
-    ["minimal", "low", "medium", "high", "xhigh", "max"]
-        .iter()
-        .position(|l| *l == lower)
-}
-
-/// `clampEffort`: the requested level if allowed, else the nearest allowed standard
-/// level (ties go to the higher one), else the default.
 fn clamp_effort(requested: &str, allowed: &[String], default: &str) -> String {
-    if requested.is_empty() {
-        return default.to_owned();
+    if requested == "fast" && allowed.iter().any(|effort| effort == "fast") {
+        return "fast".into();
     }
-    let req = requested.trim().go_lower();
-    if let Some(a) = allowed.iter().find(|a| a.trim().go_lower() == req) {
-        return a.clone();
-    }
-    if req == "none" {
-        return default.to_owned();
-    }
-    let Some(req_index) = level_index(&req) else {
-        return default.to_owned();
-    };
-    let mut best = default.to_owned();
-    let (mut best_dist, mut best_index) = (usize::MAX, None);
-    for a in allowed {
-        let Some(index) = level_index(a) else {
-            continue;
-        };
-        let dist = req_index.abs_diff(index);
-        if dist < best_dist || (dist == best_dist && Some(index) > best_index) {
-            best_dist = dist;
-            best.clone_from(a);
-            best_index = Some(index);
-        }
-    }
-    best
+    crate::thinking::wire_level(requested, allowed)
+        .unwrap_or(default)
+        .into()
 }
 
 /// `selectDefaultDevinEffort`.

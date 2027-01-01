@@ -140,3 +140,35 @@ async fn tool_schemas_go_out_without_unique_items() {
     );
     assert_eq!(properties["uniqueItems"], json!({"type": "boolean"}));
 }
+
+#[tokio::test]
+async fn a_response_keeps_the_effort_reported_by_codex() {
+    let reply = sse().replace(
+        r#""model":"gpt-5","output""#,
+        r#""model":"gpt-5","reasoning":{"effort":"medium"},"output""#,
+    );
+    let mock = StreamUpstream::start([Reply::sse(reply)]).await;
+    let mut exchange = Exchange::new(oauth(&mock.url()), "gpt-6.2-sol", "/v1/responses");
+    exchange.streaming = Some(true);
+    let body = br#"{"model":"alias","input":"hi","stream":true,"reasoning":{"effort":"ultra"}}"#;
+    let streams = Streams::new();
+    let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Generate, body, 11).await;
+    let (outcome, _, mut stream) = finish(&streams, started.unwrap(), id).await;
+    outcome.unwrap();
+    assert_eq!(json_body(&mock.captured()[0])["reasoning"]["effort"], "max");
+    let reply = egress(
+        &streams,
+        "responses",
+        &mut stream,
+        id,
+        ck_provider::codec::BodyMode::Streaming,
+    )
+    .await;
+    let completed = reply
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(completed["response"]["reasoning"]["effort"], "medium");
+}

@@ -1,5 +1,23 @@
 use super::*;
 
+fn same_format_request<'a>(
+    model: &'a str,
+    format: &'a str,
+    resolved: Option<Option<&'a ModelCaps>>,
+) -> RequestThinking<'a> {
+    RequestThinking {
+        payload: None,
+        original: None,
+        model,
+        from: format,
+        to: format,
+        provider: format,
+        resolved,
+        has_request_transformer: false,
+        updates_changed: false,
+    }
+}
+
 #[test]
 fn reasoning_levels_snap_to_model_support() {
     for (levels, requested, expected) in [
@@ -33,9 +51,9 @@ fn reasoning_levels_snap_to_model_support() {
         (
             &["high", "xhigh"][..],
             Config::level("ultra"),
-            Err(ErrorCode::UnknownLevel),
+            Ok(Config::level("xhigh")),
         ),
-        (&["high", "xhigh"][..], Config::level(""), Err(ErrorCode::UnknownLevel)),
+        (&["high", "xhigh"][..], Config::level(""), Ok(Config::default())),
         (&[][..], Config::level("minimal"), Ok(Config::level("minimal"))),
         (&["high", "xhigh"][..], Config::none(), Ok(Config::none())),
         (&["high", "xhigh"][..], Config::auto(), Ok(Config::auto())),
@@ -153,8 +171,7 @@ fn gemini_thinking_level_case_follows_the_target_provider() {
             "{level} -> {to}: {out}"
         );
     }
-    // An unknown level is still refused, whatever its case.
-    for level in ["ULTRA", "ultra"] {
+    for (level, expected) in [("ULTRA", Some("high")), ("persistent", Some("high")), ("bogus", None)] {
         let info = levels("openai", &["low", "high"]);
         let source = gemini_body(level);
         let request = RequestThinking {
@@ -168,8 +185,9 @@ fn gemini_thinking_level_case_follows_the_target_provider() {
             has_request_transformer: true,
             updates_changed: false,
         };
-        let err = apply_request_thinking(&request, br#"{"model":"m"}"#.to_vec()).unwrap_err();
-        assert_eq!(err.code, Some(ErrorCode::UnknownLevel), "{level}");
+        let out = apply_request_thinking(&request, br#"{"model":"m"}"#.to_vec()).unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(out["reasoning_effort"].as_str(), expected, "{level}");
     }
 }
 
@@ -200,13 +218,8 @@ fn thinking_off_on_claude_models_that_refuse_disabled() {
         let out = run(
             body.as_bytes().to_vec(),
             Some(b""),
-            model,
-            "claude",
-            "claude",
-            "claude",
-            None,
+            &same_format_request(model, "claude", None),
             SummaryConfig::default(),
-            false,
         )
         .unwrap();
         serde_json::from_slice(&out).unwrap()
@@ -314,13 +327,8 @@ fn thinking_off_falls_back_to_low_regardless_of_catalog_order() {
         let out = run(
             body.as_bytes().to_vec(),
             Some(b""),
-            "claude-opus-5-5",
-            "claude",
-            "claude",
-            "claude",
-            Some(Some(&info)),
+            &same_format_request("claude-opus-5-5", "claude", Some(Some(&info))),
             extract_summary_config(body.as_bytes(), "claude"),
-            false,
         )
         .unwrap();
         let out: Value = serde_json::from_slice(&out).unwrap();
@@ -338,13 +346,8 @@ fn adaptive_only_claude_models_map_budgets_to_effort() {
         let out = run(
             body.as_bytes().to_vec(),
             Some(b""),
-            model,
-            "claude",
-            "claude",
-            "claude",
-            None,
+            &same_format_request(model, "claude", None),
             extract_summary_config(body.as_bytes(), "claude"),
-            false,
         )
         .unwrap();
         serde_json::from_slice(&out).unwrap()
@@ -412,13 +415,8 @@ fn later_models_snap_levels_they_lack() {
             let out = run(
                 body.as_bytes().to_vec(),
                 Some(b""),
-                &suffixed,
-                to,
-                to,
-                to,
-                None,
+                &same_format_request(&suffixed, to, None),
                 extract_summary_config(body.as_bytes(), to),
-                false,
             )
             .unwrap();
             let out: Value = serde_json::from_slice(&out).unwrap();
@@ -432,7 +430,7 @@ fn later_models_snap_levels_they_lack() {
 }
 
 #[test]
-fn copilot_uses_model_default_for_an_unknown_effort() {
+fn responses_use_model_default_for_an_unknown_effort() {
     let caps = ModelCaps {
         thinking: Some(ThinkingSupport {
             levels: vec!["low".into(), "high".into()],
@@ -457,8 +455,33 @@ fn copilot_uses_model_default_for_an_unknown_effort() {
             body.to_vec(),
         )
     };
-    let out: Value = serde_json::from_slice(&apply("copilot").unwrap()).unwrap();
-    assert!(out.pointer("/reasoning/effort").is_none());
-    assert_eq!(out["input"], serde_json::json!([]));
-    assert_eq!(apply("codex").unwrap_err().code, Some(ErrorCode::UnknownLevel));
+    for provider in ["copilot", "codex"] {
+        let out: Value = serde_json::from_slice(&apply(provider).unwrap()).unwrap();
+        assert!(out.pointer("/reasoning/effort").is_none());
+        assert_eq!(out["input"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn codex_native_effort_is_normalized() {
+    for (model, requested, expected) in [
+        ("gpt-6-luna", "none", Some("none")),
+        ("gpt-6.2-sol", "none", Some("low")),
+        ("gpt-6.2-sol", "minimal", Some("low")),
+        ("gpt-6.2-sol", "ultra", Some("max")),
+        ("gpt-6.3-astra", "persistent", Some("max")),
+        ("gpt-6.3-astra", "bogus", None),
+    ] {
+        let body = format!(r#"{{"reasoning":{{"effort":"{requested}","summary":"auto"}},"input":[]}}"#);
+        let out = run(
+            body.into_bytes(),
+            None,
+            &same_format_request(model, "codex", None),
+            SummaryConfig::default(),
+        )
+        .unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(out["reasoning"]["effort"].as_str(), expected, "{model}: {requested}");
+        assert_eq!(out["reasoning"]["summary"], "auto");
+    }
 }

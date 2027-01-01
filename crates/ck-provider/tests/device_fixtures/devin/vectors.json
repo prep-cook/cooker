@@ -2260,7 +2260,7 @@
       "model": "devin/swe-2",
       "level": "xhigh",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "devin/swe-2",
@@ -2272,7 +2272,7 @@
       "model": "devin/swe-2",
       "level": "none",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "devin/swe-2",
@@ -2464,7 +2464,7 @@
       "model": "swe-2",
       "level": "xhigh",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2",
@@ -2476,7 +2476,7 @@
       "model": "swe-2",
       "level": "none",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2",
@@ -2536,103 +2536,103 @@
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "minimal",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "low",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "medium",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "high",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "xhigh",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "max",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "none",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "auto",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "fast",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "bogus",
       "budget": 0,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 1,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 4096,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 4097,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 16384,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 30000,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2(xhigh)",
       "level": "",
       "budget": 40000,
-      "want": "swe-2-max"
+      "want": "swe-2-high"
     },
     {
       "model": "swe-2:low",
@@ -2740,103 +2740,103 @@
       "model": "swe-2(none)",
       "level": "",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "minimal",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "low",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "medium",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "high",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "xhigh",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "max",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "none",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "auto",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "fast",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "bogus",
       "budget": 0,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 1,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 4096,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 4097,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 16384,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 30000,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "swe-2(none)",
       "level": "",
       "budget": 40000,
-      "want": "swe-2-high"
+      "want": "swe-2-medium"
     },
     {
       "model": "claude-haiku-4.5",
@@ -3292,7 +3292,7 @@
       "model": "gemini-3-flash",
       "level": "none",
       "budget": 0,
-      "want": "gemini-3-8-flash-high"
+      "want": "gemini-3-8-flash-low"
     },
     {
       "model": "gemini-3-flash",
@@ -3598,7 +3598,7 @@
       "model": "model-google-gemini-3-0-flash",
       "level": "none",
       "budget": 0,
-      "want": "MODEL_GOOGLE_GEMINI_3_0_FLASH_HIGH"
+      "want": "MODEL_GOOGLE_GEMINI_3_0_FLASH_MINIMAL"
     },
     {
       "model": "model-google-gemini-3-0-flash",
@@ -4492,7 +4492,7 @@
       "model": "glm-5-3",
       "level": "medium",
       "budget": 0,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "glm-5-3",
@@ -4504,7 +4504,7 @@
       "model": "glm-5-3",
       "level": "xhigh",
       "budget": 0,
-      "want": "glm-5-3-max"
+      "want": "glm-5-3-high"
     },
     {
       "model": "glm-5-3",
@@ -4516,7 +4516,7 @@
       "model": "glm-5-3",
       "level": "none",
       "budget": 0,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "glm-5-3",
@@ -4552,13 +4552,13 @@
       "model": "glm-5-3",
       "level": "",
       "budget": 4097,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "glm-5-3",
       "level": "",
       "budget": 16384,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "glm-5-3",
@@ -4720,7 +4720,7 @@
       "model": "grok-4-6",
       "level": "none",
       "budget": 0,
-      "want": "grok-4-6-high"
+      "want": "grok-4-6-low"
     },
     {
       "model": "grok-4-6",
@@ -4810,7 +4810,7 @@
       "model": "deepseek-v4-flash",
       "level": "xhigh",
       "budget": 0,
-      "want": "deepseek-v4-flash-max"
+      "want": "deepseek-v4-flash-high"
     },
     {
       "model": "deepseek-v4-flash",
@@ -4900,7 +4900,7 @@
       "model": "kimi-k3",
       "level": "medium",
       "budget": 0,
-      "want": "kimi-k3-high"
+      "want": "kimi-k3-low"
     },
     {
       "model": "kimi-k3",
@@ -4912,7 +4912,7 @@
       "model": "kimi-k3",
       "level": "xhigh",
       "budget": 0,
-      "want": "kimi-k3-max"
+      "want": "kimi-k3-high"
     },
     {
       "model": "kimi-k3",
@@ -4924,7 +4924,7 @@
       "model": "kimi-k3",
       "level": "none",
       "budget": 0,
-      "want": "kimi-k3-high"
+      "want": "kimi-k3-low"
     },
     {
       "model": "kimi-k3",
@@ -4960,13 +4960,13 @@
       "model": "kimi-k3",
       "level": "",
       "budget": 4097,
-      "want": "kimi-k3-high"
+      "want": "kimi-k3-low"
     },
     {
       "model": "kimi-k3",
       "level": "",
       "budget": 16384,
-      "want": "kimi-k3-high"
+      "want": "kimi-k3-low"
     },
     {
       "model": "kimi-k3",
@@ -5128,7 +5128,7 @@
       "model": "gpt-6-astra",
       "level": "none",
       "budget": 0,
-      "want": "gpt-6-astra-medium"
+      "want": "gpt-6-astra-low"
     },
     {
       "model": "gpt-6-astra",
@@ -5230,7 +5230,7 @@
       "model": "claude-fable-5-1",
       "level": "none",
       "budget": 0,
-      "want": "claude-fable-5-1-medium"
+      "want": "claude-fable-5-1-low"
     },
     {
       "model": "claude-fable-5-1",
@@ -5434,7 +5434,7 @@
       "model": "gemini-3-8-flash",
       "level": "none",
       "budget": 0,
-      "want": "gemini-3-8-flash-high"
+      "want": "gemini-3-8-flash-low"
     },
     {
       "model": "gemini-3-8-flash",
@@ -5512,7 +5512,7 @@
       "model": "Glm-5.3",
       "level": "medium",
       "budget": 0,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "Glm-5.3",
@@ -5524,7 +5524,7 @@
       "model": "Glm-5.3",
       "level": "xhigh",
       "budget": 0,
-      "want": "glm-5-3-max"
+      "want": "glm-5-3-high"
     },
     {
       "model": "Glm-5.3",
@@ -5536,7 +5536,7 @@
       "model": "Glm-5.3",
       "level": "none",
       "budget": 0,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "Glm-5.3",
@@ -5572,13 +5572,13 @@
       "model": "Glm-5.3",
       "level": "",
       "budget": 4097,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "Glm-5.3",
       "level": "",
       "budget": 16384,
-      "want": "glm-5-3-high"
+      "want": "glm-5-3-low"
     },
     {
       "model": "Glm-5.3",

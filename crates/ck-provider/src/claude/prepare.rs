@@ -108,6 +108,14 @@ impl<'a> Ctx<'a> {
         body = set_string_if_different(body, "model", &self.upstream_model);
         if self.legacy_thinking(req) {
             body = self.apply_thinking(req, body)?;
+        } else {
+            body = text(crate::thinking::normalize_wire_efforts(
+                body.into_bytes(),
+                &self.base_model,
+                "claude",
+                "claude",
+                self.resolved.as_ref(),
+            ));
         }
         if self.rebuild_mid_system() {
             body = rebuild_mid_system(&body);
@@ -385,7 +393,14 @@ impl<'a> Ctx<'a> {
             body.into_bytes(),
             &["diagnostics"],
         )?;
-        body = text(edited);
+        body = text(crate::thinking::normalize_after_payload_rules(
+            &self.payload_rules,
+            edited,
+            &self.base_model,
+            "claude",
+            "claude",
+            || self.resolved.as_ref(),
+        ));
         if touched.contains("diagnostics") {
             *diagnostics = session::Continuity::default();
         }

@@ -87,8 +87,9 @@ pub(super) fn body(
             headers: Some(client.headers),
         },
         body,
-    );
-    Ok((body?, turn))
+    )?;
+    let body = thinking::normalize_after_payload_rules(&rules, body, model, format, PROVIDER, || caps.as_ref());
+    Ok((body, turn))
 }
 
 /// The reasoning effort the model takes: the nearest level to the one asked for, and no

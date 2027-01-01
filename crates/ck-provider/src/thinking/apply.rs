@@ -1,19 +1,20 @@
 //! The canonical pipeline (apply.go) and the executor entry point
 //! (executor/helps/model_capabilities.go, helps/thinking.go).
 
-use super::providers::applier;
+use super::providers::{ApplyFn, applier};
 use super::source::SourceReads;
 use super::summary::{
     SummaryConfig, SummaryMode, apply_summary_config_for_model, apply_summary_config_for_provider,
     extract_explicit_summary_config, extract_summary_config, extract_translated_summary_config,
     strip_inferred_claude_summary_activation,
 };
-use super::validate::{is_budget_capable_provider, snap_level, validate_config};
+use super::validate::{is_budget_capable_provider, validate_config, wire_level};
+use super::wire::{find_effort, normalize_native, normalize_updates, strip_effort};
 use super::{
-    Config, Error, LEVEL_AUTO, LEVEL_NONE, Mode, ModelCaps, SuffixResult, convert_budget_to_level,
-    convert_level_to_budget, extract_configuration_update_config, is_responses_format, is_user_defined_model,
-    lookup_model_info, parse_level_suffix, parse_numeric_suffix, parse_special_suffix, parse_suffix,
-    strip_configuration_updates, strip_responses_effort, strip_thinking_config, with_str,
+    Config, Error, LEVEL_AUTO, LEVEL_NONE, Mode, ModelCaps, convert_budget_to_level, convert_level_to_budget,
+    extract_configuration_update_config, is_responses_format, is_user_defined_model, lookup_model_info,
+    parse_level_suffix, parse_numeric_suffix, parse_special_suffix, parse_suffix, strip_configuration_updates,
+    strip_responses_effort, strip_thinking_config, with_str,
 };
 use crate::gostr::GoStr;
 use crate::json;
@@ -62,17 +63,7 @@ pub fn apply_request_thinking(req: &RequestThinking<'_>, body: Vec<u8>) -> Resul
         req.has_request_transformer,
     );
     let source = if payload.is_empty() { req.original } else { req.payload };
-    run(
-        body,
-        source,
-        req.model,
-        req.from,
-        req.to,
-        req.provider,
-        req.resolved,
-        summary,
-        req.updates_changed,
-    )
+    run(body, source, req, summary)
 }
 
 /// `helps.ApplyThinkingWithSourcePayload`.
@@ -99,13 +90,18 @@ pub fn apply_thinking_with_source_payload(
     run(
         body.to_vec(),
         Some(b""),
-        model,
-        from,
-        to,
-        provider,
-        None,
+        &RequestThinking {
+            payload: None,
+            original: None,
+            model,
+            from,
+            to,
+            provider,
+            resolved: None,
+            has_request_transformer,
+            updates_changed: false,
+        },
         summary,
-        false,
     )
 }
 
@@ -147,18 +143,21 @@ pub fn translated_request_summary_config(
 }
 
 /// The thinking pipeline on an owned `body`; `source` is `None` when it is the body itself.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     body: Vec<u8>,
     source: Option<&[u8]>,
-    model: &str,
-    from: &str,
-    to: &str,
-    provider: &str,
-    resolved: Option<Option<&ModelCaps>>,
+    req: &RequestThinking<'_>,
     summary: SummaryConfig,
-    updates_changed: bool,
 ) -> Result<Vec<u8>, Error> {
+    let RequestThinking {
+        model,
+        from,
+        to,
+        provider,
+        resolved,
+        updates_changed,
+        ..
+    } = *req;
     let target = to.trim().go_lower();
     let target = if target == "openai-response" { "codex" } else { &target };
     let mut provider = provider.trim().go_lower();
@@ -168,14 +167,14 @@ pub(super) fn run(
     let from = from.trim().go_lower();
     let from = if from.is_empty() { target } else { &from };
     let suffix = parse_suffix(model);
-    let base = suffix.model_name.clone();
+    let base = &suffix.model_name;
     let resolved_flag = resolved.is_some();
-    let looked_up;
-    let info: Option<&ModelCaps> = match resolved {
+    let caps;
+    let info = match resolved {
         Some(info) => info,
         None => {
-            looked_up = lookup_model_info(&base, &provider);
-            looked_up.as_ref()
+            caps = lookup_model_info(base, &provider);
+            caps.as_ref()
         }
     };
 
@@ -195,162 +194,251 @@ pub(super) fn run(
     }
     let native_responses = response_target && is_responses_format(from) && supports_updates;
 
-    let Some(apply_fn) = apply_fn else {
+    let Some(apply_fn) = apply_fn.filter(|_| !reads.keeps_update) else {
         return Ok(body);
     };
-    if reads.keeps_update {
-        return Ok(body);
-    }
-    if native_responses && !suffix.has_suffix {
-        return Ok(body);
-    }
-    if is_user_defined_model(info) {
-        return apply_user_defined_model(
-            body,
-            info,
-            from,
-            target,
-            &provider,
-            &suffix,
-            reads.config,
-            native_responses,
-            summary,
-        );
-    }
-    let info = info.expect("user-defined handles None");
-    if info.thinking.is_none() {
-        let config = extract_thinking_config(&body, target);
-        if config.is_set() || summary.mode != SummaryMode::Unspecified {
-            return Ok(if response_target {
-                strip_responses_effort(body)
-            } else {
-                strip_thinking_config(body, target)
-            });
+    if native_responses {
+        if !suffix.has_suffix {
+            return Ok(normalize_native(body, target, info));
         }
-        return Ok(body);
+        normalize_updates(&mut body, info);
     }
 
-    let config = if suffix.has_suffix {
-        parse_suffix_to_config(&suffix.raw_suffix)
+    let destination = Destination {
+        info,
+        base,
+        from,
+        target,
+        provider: &provider,
+        apply_fn,
+    };
+    let unknown_suffix =
+        suffix.has_suffix && !suffix.raw_suffix.is_empty() && !parse_suffix_to_config(&suffix.raw_suffix).is_set();
+    let body = destination.finish(body, source, &suffix, reads, native_responses, summary)?;
+    Ok(if unknown_suffix {
+        strip_effort(body, target)
     } else {
-        let mut config = reads.config;
-        if !config.is_set() {
-            config = reads.thinking;
-        }
-        if !config.is_set() {
-            config = extract_thinking_config(&body, target);
-        }
-        config
-    };
+        body
+    })
+}
 
-    if !config.is_set() {
-        if native_responses {
+#[derive(Clone, Copy)]
+struct Destination<'a> {
+    info: Option<&'a ModelCaps>,
+    base: &'a str,
+    from: &'a str,
+    target: &'a str,
+    provider: &'a str,
+    apply_fn: ApplyFn,
+}
+
+impl Destination<'_> {
+    fn finish(
+        self,
+        mut body: Vec<u8>,
+        source: Option<&[u8]>,
+        suffix: &super::SuffixResult,
+        reads: super::source::Read,
+        native_responses: bool,
+        summary: SummaryConfig,
+    ) -> Result<Vec<u8>, Error> {
+        let (info, from, target) = (self.info, self.from, self.target);
+        if target == "openai" && from == target && chat_needs_wire_check(&body) {
+            body = normalize_native(body, target, info);
+            if !suffix.has_suffix {
+                return Ok(self.summarize(body, self.base, summary));
+            }
+        }
+        let user_defined = is_user_defined_model(info);
+        let suffix_config = parse_suffix_to_config(&suffix.raw_suffix);
+        let config = if suffix.has_suffix {
+            suffix_config
+        } else if reads.config.is_set() {
+            reads.config
+        } else if reads.thinking.is_set() {
+            reads.thinking
+        } else {
+            let mut config = extract_thinking_config(&body, if user_defined { from } else { target });
+            if !config.is_set() && from != target && user_defined {
+                config = extract_thinking_config(&body, target);
+            }
+            config
+        };
+        if user_defined {
+            return if matches!(target, "openai" | "codex" | "xai")
+                && explicit_auto(suffix, source.unwrap_or(&body), from)
+            {
+                self.apply_user_defined(body, Config::default(), native_responses, summary)
+                    .map(|body| strip_effort(body, target))
+            } else {
+                self.apply_user_defined(body, config, native_responses, summary)
+            };
+        }
+        let info = info.expect("user-defined handles None");
+        if info.user_defined && config.is_set() && uses_budget(&config, suffix, &body, source, self) {
+            // Declared effort limits do not change how configured models handle token budgets.
+            let caps = ModelCaps {
+                explicit_thinking: false,
+                ..info.clone()
+            };
+            return Destination {
+                info: Some(&caps),
+                ..self
+            }
+            .apply_user_defined(body, config, native_responses, summary);
+        }
+        if info.thinking.is_none() {
+            let config = extract_thinking_config(&body, target);
+            if config.is_set() || summary.mode != SummaryMode::Unspecified {
+                return Ok(if matches!(target, "codex" | "xai") {
+                    strip_responses_effort(body)
+                } else {
+                    strip_thinking_config(body, target)
+                });
+            }
             return Ok(body);
         }
-        if reads.summary_enabled {
-            body = strip_inferred_claude_summary_activation(body, Some(info));
-        }
-        return Ok(apply_summary_config_for_provider(
+        self.apply_registered(
             body,
-            target,
-            &base,
-            &provider,
-            Some(info),
+            config,
+            suffix.has_suffix,
+            native_responses,
+            reads.summary_enabled,
             summary,
-        ));
+        )
     }
-    let requested_off = config.mode == Mode::None || (config.mode == Mode::Budget && config.budget == 0);
-    let validated = match validate_config(config, Some(info), from, target, suffix.has_suffix) {
-        // Copilot uses the model's default when the requested effort cannot be mapped.
-        Err(_) if provider == "copilot" => return Ok(strip_thinking_config(body, target)),
-        result => result?,
-    };
-    let mut applied = apply_fn(body, &validated, Some(info))?;
-    if fully_disabled(&validated) || native_responses {
-        return Ok(applied);
+
+    fn summarize(&self, body: Vec<u8>, model: &str, summary: SummaryConfig) -> Vec<u8> {
+        apply_summary_config_for_provider(body, self.target, model, self.provider, self.info, summary)
     }
-    let mut summary = summary;
-    if target == "claude" && requested_off {
-        // The model cannot turn thinking off, so validation fell back to its lowest
-        // level: drop a stale block_binding and keep the caller's intent of seeing no
-        // thinking, since without an explicit omitted display cloaking would add
-        // progress updates (Go ad9e456d).
-        applied = super::without(applied, "thinking.block_binding");
-        summary = SummaryConfig {
-            mode: SummaryMode::Disabled,
-            ..Default::default()
+
+    fn apply_registered(
+        &self,
+        mut body: Vec<u8>,
+        config: Config,
+        has_suffix: bool,
+        native_responses: bool,
+        summary_enabled: bool,
+        summary: SummaryConfig,
+    ) -> Result<Vec<u8>, Error> {
+        let (info, from, target) = (self.info, self.from, self.target);
+        if !config.is_set() {
+            if native_responses {
+                return Ok(body);
+            }
+            if summary_enabled {
+                body = strip_inferred_claude_summary_activation(body, info);
+            }
+            return Ok(self.summarize(body, self.base, summary));
+        }
+        let requested_off = config.mode == Mode::None || (config.mode == Mode::Budget && config.budget == 0);
+        let validated = match validate_config(config, info, from, target, has_suffix) {
+            // Copilot uses the model's default when the requested effort cannot be mapped.
+            Err(_) if self.provider == "copilot" => return Ok(strip_thinking_config(body, target)),
+            result => result?,
         };
+        if !validated.is_set() {
+            return Ok(strip_effort(body, target));
+        }
+        let mut applied = (self.apply_fn)(body, &validated, info)?;
+        if fully_disabled(&validated) || native_responses {
+            return Ok(applied);
+        }
+        let mut summary = summary;
+        if target == "claude" && requested_off {
+            // The model cannot turn thinking off, so validation fell back to its lowest
+            // level: drop a stale block_binding and keep the caller's intent of seeing no
+            // thinking, since without an explicit omitted display cloaking would add
+            // progress updates (Go ad9e456d).
+            applied = super::without(applied, "thinking.block_binding");
+            summary = SummaryConfig {
+                mode: SummaryMode::Disabled,
+                ..Default::default()
+            };
+        }
+        Ok(self.summarize(applied, self.base, summary))
     }
-    Ok(apply_summary_config_for_provider(
-        applied,
-        target,
-        &base,
-        &provider,
-        Some(info),
-        summary,
-    ))
+
+    fn apply_user_defined(
+        &self,
+        body: Vec<u8>,
+        config: Config,
+        native_responses: bool,
+        summary: SummaryConfig,
+    ) -> Result<Vec<u8>, Error> {
+        let model_id = self.info.map_or(self.base, |i| i.id.as_str());
+        if !config.is_set() {
+            return Ok(self.summarize(body, model_id, summary));
+        }
+        let config = normalize_user_defined_config(config, self.target);
+        if !config.is_set() {
+            return Ok(strip_effort(body, self.target));
+        }
+        let applied = (self.apply_fn)(body, &config, self.info)?;
+        if fully_disabled(&config) || native_responses {
+            return Ok(applied);
+        }
+        Ok(self.summarize(applied, model_id, summary))
+    }
+}
+
+fn chat_needs_wire_check(body: &[u8]) -> bool {
+    json::get(body, "reasoning.effort").kind == json::Kind::String
+        || find_effort(body, "openai", |effort| effort.trim().eq_ignore_ascii_case("auto"))
+}
+
+fn explicit_auto(suffix: &super::SuffixResult, source: &[u8], from: &str) -> bool {
+    if suffix.has_suffix {
+        suffix.raw_suffix.eq_ignore_ascii_case("auto")
+    } else {
+        find_effort(source, from, |effort| effort.trim().eq_ignore_ascii_case("auto"))
+    }
+}
+
+fn uses_budget(
+    config: &Config,
+    suffix: &super::SuffixResult,
+    body: &[u8],
+    source: Option<&[u8]>,
+    dest: Destination<'_>,
+) -> bool {
+    if suffix.has_suffix {
+        return parse_numeric_suffix(&suffix.raw_suffix).is_some() || suffix.raw_suffix == "-1";
+    }
+    config.mode == Mode::Budget
+        || matches!(config.mode, Mode::None | Mode::Auto)
+            && !find_effort(body, dest.target, |_| true)
+            && !find_effort(source.unwrap_or(body), dest.from, |_| true)
 }
 
 fn fully_disabled(config: &Config) -> bool {
     config.mode == Mode::None && config.budget == 0 && config.level.is_empty()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_user_defined_model(
-    body: Vec<u8>,
-    info: Option<&ModelCaps>,
-    from: &str,
-    to: &str,
-    provider: &str,
-    suffix: &SuffixResult,
-    source_config: Config,
-    native_responses: bool,
-    summary: SummaryConfig,
-) -> Result<Vec<u8>, Error> {
-    let model_id = info.map_or(suffix.model_name.as_str(), |i| i.id.as_str()).to_owned();
-    let config = if suffix.has_suffix {
-        let mut config = parse_suffix_to_config(&suffix.raw_suffix);
-        let declared = info.filter(|i| i.explicit_thinking).and_then(|i| i.thinking.as_ref());
-        if let Some(support) = declared.filter(|_| config.mode == Mode::Level) {
-            config.level = snap_level(&config.level, &support.levels);
-        }
-        config
-    } else {
-        let mut config = source_config;
-        if !config.is_set() {
-            config = extract_thinking_config(&body, from);
-        }
-        if !config.is_set() && from != to {
-            config = extract_thinking_config(&body, to);
-        }
-        config
-    };
-    if !config.is_set() {
-        return Ok(apply_summary_config_for_provider(
-            body, to, &model_id, provider, info, summary,
-        ));
-    }
-    let Some(apply_fn) = applier(to) else {
-        return Ok(body);
-    };
-    let config = normalize_user_defined_config(config, to);
-    let applied = apply_fn(body, &config, info)?;
-    if fully_disabled(&config) || native_responses {
-        return Ok(applied);
-    }
-    Ok(apply_summary_config_for_provider(
-        applied, to, &model_id, provider, info, summary,
-    ))
-}
-
-fn normalize_user_defined_config(config: Config, to: &str) -> Config {
-    if config.mode != Mode::Level || to == "claude" || !is_budget_capable_provider(to) {
+fn normalize_user_defined_config(mut config: Config, to: &str) -> Config {
+    if config.mode != Mode::Level {
         return config;
     }
-    match convert_level_to_budget(&config.level) {
-        Some(budget) => Config::budget(budget),
-        None => config,
+    if config.level == LEVEL_AUTO {
+        return if is_budget_capable_provider(to) && to != "claude" {
+            Config::budget(-1)
+        } else {
+            config
+        };
     }
+    let Some(level) = wire_level(&config.level, &[]) else {
+        return Config::default();
+    };
+    if to != "claude"
+        && is_budget_capable_provider(to)
+        && let Some(budget) = convert_level_to_budget(level)
+    {
+        return Config::budget(budget);
+    }
+    if level != config.level {
+        config.level = level.into();
+    }
+    config
 }
 
 /// `HasThinkingSuffix`: the model carries a suffix that parses to a thinking config.

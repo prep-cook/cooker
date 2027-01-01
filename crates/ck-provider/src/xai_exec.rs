@@ -422,7 +422,7 @@ impl<'r> Call<'r> {
     /// The configured payload rules, the last change to the body (Go `finalizePayload`).
     pub(crate) fn rules(&self, protocol: Format, original: &[u8], body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(self.cfg);
-        crate::payload::apply(
+        let body = crate::payload::apply(
             &rules,
             &crate::payload::Request {
                 target_executor: xai::PROVIDER,
@@ -436,7 +436,19 @@ impl<'r> Call<'r> {
                 headers: Some(self.request.client.headers),
             },
             body,
-        )
+        )?;
+        Ok(crate::thinking::normalize_after_payload_rules(
+            &rules,
+            body,
+            self.attempt.model,
+            "xai",
+            xai::PROVIDER,
+            || {
+                self.attempt
+                    .resolved_model
+                    .map(|r| crate::thinking::ModelCaps::from(&r.info))
+            },
+        ))
     }
 
     /// `applyXAIChatHeaders` for generation, `applyXAIHeaders` for a compact.

@@ -222,6 +222,7 @@ fn shape(
         }
     }
     call.rules("", baseline.as_deref().unwrap_or_default(), body)
+        .map(normalize_thinking_level)
 }
 
 impl AiStudioExecutor {

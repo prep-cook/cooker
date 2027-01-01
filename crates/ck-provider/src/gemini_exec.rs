@@ -376,7 +376,7 @@ impl<'r> Call<'r> {
     /// The configured payload rules under `root`, the last change to the body.
     pub(crate) fn rules(&self, root: &str, original: &[u8], body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(self.attempt.cfg);
-        crate::payload::apply(
+        let body = crate::payload::apply(
             &rules,
             &crate::payload::Request {
                 target_executor: self.executor,
@@ -390,7 +390,18 @@ impl<'r> Call<'r> {
                 headers: Some(self.request.client.headers),
             },
             body,
-        )
+        )?;
+        if !root.is_empty() {
+            return Ok(body);
+        }
+        Ok(thinking::normalize_after_payload_rules(
+            &rules,
+            body,
+            &self.base_model,
+            self.protocol,
+            &self.attempt.credential.provider,
+            || self.attempt.resolved_model.map(|r| ModelCaps::from(&r.info)),
+        ))
     }
 }
 

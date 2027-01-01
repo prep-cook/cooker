@@ -350,7 +350,7 @@ async fn a_reasoning_level_is_snapped_and_never_refused() {
     for (model, asked, sent) in [
         (MODEL.to_owned(), Some("xhigh"), json!("high")),
         (MODEL.to_owned(), Some("minimal"), json!("low")),
-        (MODEL.to_owned(), Some("ultra"), Value::Null),
+        (MODEL.to_owned(), Some("ultra"), json!("high")),
         (format!("{MODEL}(low)"), Some("high"), json!("low")),
         (MODEL.to_owned(), None, Value::Null),
     ] {

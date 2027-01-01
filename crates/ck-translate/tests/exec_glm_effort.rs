@@ -37,7 +37,8 @@ async fn glm_effort_snaps_to_supported_levels_before_send() {
         ("glm-5.3", "minimal", Some("low")),
         ("glm-5.3", "medium", Some("low")),
         ("glm-5.3", "xhigh", Some("high")),
-        ("glm-5.3", "ultra", None),
+        ("glm-5.3", "ultra", Some("max")),
+        ("glm-5.3", "bogus", None),
         ("glm-5.3(high)", "medium", Some("high")),
         ("glm-5.3(medium)", "high", Some("low")),
         ("glm-5.3(xhigh)", "low", Some("high")),
@@ -55,13 +56,17 @@ async fn glm_effort_snaps_to_supported_levels_before_send() {
         let body =
             json!({"model":"client-model","messages":[{"role":"user","content":"hi"}],"reasoning_effort":effort});
         let executor = OpenAICompatExecutor::with_client(wreq::Client::new());
-        let result = chat(&executor, &exchange, &body, &configured(model)).await;
-        assert_eq!(result.is_ok(), expected.is_some(), "{model} {effort}: {result:?}");
-        assert_eq!(upstream.requests(), usize::from(expected.is_some()));
-        if let Some(expected) = expected {
-            let sent: Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
-            assert_eq!(sent["reasoning_effort"], expected, "{model}");
-        }
+        chat(&executor, &exchange, &body, &configured(model))
+            .await
+            .unwrap_or_else(|error| panic!("{model} {effort}: {error}"));
+        let captured = upstream.captured();
+        assert_eq!(captured.len(), 1, "{model} {effort}");
+        let sent: Value = serde_json::from_slice(&captured[0].body).unwrap();
+        assert_eq!(
+            sent.get("reasoning_effort"),
+            expected.map(Value::from).as_ref(),
+            "{model} {effort}"
+        );
     }
 }
 

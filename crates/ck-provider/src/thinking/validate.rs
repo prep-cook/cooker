@@ -34,6 +34,22 @@ pub fn validate_config(
         }
         return Ok(config);
     };
+    if config.mode == Mode::Level {
+        match config.level.trim().to_ascii_lowercase().as_str() {
+            LEVEL_NONE => config = Config::none(),
+            LEVEL_AUTO => config = Config::auto(),
+            level => {
+                let Some(level) = wire_level(level, &support.levels) else {
+                    return Ok(Config::default());
+                };
+                if level == LEVEL_NONE {
+                    config = Config::none();
+                } else if level != config.level {
+                    config.level = level.into();
+                }
+            }
+        }
+    }
     let capability = detect_capability(info);
     let family_mismatch = info.is_some_and(|i| {
         let kind = i.kind.trim().go_lower();
@@ -45,13 +61,8 @@ pub fn validate_config(
     let mut budget_from_level = false;
 
     match capability {
-        Capability::BudgetOnly if config.mode == Mode::Level && config.level != LEVEL_AUTO => {
-            let Some(budget) = convert_level_to_budget(&config.level) else {
-                return Err(Error::new(
-                    ErrorCode::UnknownLevel,
-                    format!("unknown level: {}", config.level),
-                ));
-            };
+        Capability::BudgetOnly if config.mode == Mode::Level => {
+            let budget = convert_level_to_budget(&config.level).expect("wire effort has a budget");
             config = Config::budget(budget);
             budget_from_level = true;
         }
@@ -67,25 +78,9 @@ pub fn validate_config(
         _ => {}
     }
 
-    if config.mode == Mode::Level && config.level == LEVEL_NONE {
-        config = Config::none();
-    }
-    if config.mode == Mode::Level && config.level == LEVEL_AUTO {
-        config = Config::auto();
-    }
     if config.mode == Mode::Budget && config.budget == 0 {
         config.mode = Mode::None;
         config.level.clear();
-    }
-
-    if !support.levels.is_empty() && config.mode == Mode::Level && !is_level_supported(&config.level, &support.levels) {
-        if level_index(&config.level).is_none() {
-            return Err(Error::new(
-                ErrorCode::UnknownLevel,
-                format!("unknown level: {}", config.level),
-            ));
-        }
-        config.level = clamp_level(&config.level, info);
     }
 
     if strict_budget && config.mode == Mode::Budget && !budget_from_level {
@@ -110,26 +105,24 @@ pub fn validate_config(
         }
     }
 
+    let can_disable = config.mode == Mode::None && allows_none(support, model);
     if config.mode == Mode::None && to == "claude" {
         config.budget = 0;
         config.level.clear();
         // Adaptive-only Claude models reject thinking off: like other models that
         // cannot be disabled, they fall back to their lowest level (Go ad9e456d). With
         // ZeroAllowed, Budget stays 0 so the applier omits budget_tokens.
-        if !support.zero_allowed
-            && let Some(lowest) = lowest_supported_level(&support.levels)
-        {
+        if !can_disable && let Some(lowest) = lowest_supported_level(&support.levels) {
             config.mode = Mode::Level;
             config.level = lowest.into();
         }
     } else {
-        if matches!(config.mode, Mode::Budget | Mode::Auto | Mode::None) {
+        if matches!(config.mode, Mode::Budget | Mode::Auto) || config.mode == Mode::None && !can_disable {
             config.budget = clamp_budget(config.budget, support);
         }
-        let cannot_disable = !support.zero_allowed && !is_level_supported(LEVEL_NONE, &support.levels);
         if config.mode == Mode::None
             && !support.levels.is_empty()
-            && (config.budget > 0 || cannot_disable)
+            && !can_disable
             && let Some(lowest) = lowest_supported_level(&support.levels)
         {
             config.level = lowest.into();
@@ -156,7 +149,8 @@ fn auto_to_mid_range(mut config: Config, support: &ThinkingSupport) -> Config {
     config
 }
 
-const STANDARD_LEVELS: [&str; 6] = [
+const WIRE_LEVELS: [&str; 7] = [
+    LEVEL_NONE,
     LEVEL_MINIMAL,
     LEVEL_LOW,
     LEVEL_MEDIUM,
@@ -165,7 +159,6 @@ const STANDARD_LEVELS: [&str; 6] = [
     LEVEL_MAX,
 ];
 
-/// `clampLevel`: the nearest supported standard level, the lower on a tie.
 fn clamp_level(level: &str, info: Option<&ModelCaps>) -> String {
     let supported = info
         .and_then(|i| i.thinking.as_ref())
@@ -174,35 +167,49 @@ fn clamp_level(level: &str, info: Option<&ModelCaps>) -> String {
     snap_level(level, supported)
 }
 
-/// The nearest level in `supported` to the standard `level`, the lower on a tie; `level`
-/// itself when it is supported, not a standard level, or `supported` names none.
+/// The nearest supported effort, taking the lower on a tie.
 pub fn snap_level(level: &str, supported: &[String]) -> String {
-    if supported.is_empty() || is_level_supported(level, supported) {
+    if level == LEVEL_AUTO {
         return level.to_owned();
     }
-    let Some(pos) = level_index(level) else {
-        return level.to_owned();
-    };
-    let mut best: Option<(usize, usize)> = None;
-    for s in supported {
-        if let Some(idx) = level_index(s.trim()) {
-            let dist = pos.abs_diff(idx);
-            if best.is_none_or(|(best_idx, best_dist)| dist < best_dist || (dist == best_dist && idx < best_idx)) {
-                best = Some((idx, dist));
-            }
-        }
-    }
-    best.map_or(level.to_owned(), |(idx, _)| STANDARD_LEVELS[idx].to_owned())
+    wire_level(level, supported).unwrap_or(level).to_owned()
 }
 
-/// `lowestSupportedLevel`: the lowest standard effort level in `supported`, ignoring
-/// mode markers such as `none` and `auto`.
+/// Client modes sort above every wire effort, but cannot themselves be sent.
+pub(crate) fn wire_level(level: &str, supported: &[String]) -> Option<&'static str> {
+    let level = level.trim();
+    let pos = if level.go_eq_fold("ultra") {
+        WIRE_LEVELS.len()
+    } else if level.go_eq_fold("persistent") {
+        WIRE_LEVELS.len() + 1
+    } else {
+        level_index(level)?
+    };
+    Some(
+        supported
+            .iter()
+            .filter_map(|s| level_index(s.trim()))
+            // Keep thinking on when the model has a positive level.
+            .min_by_key(|&idx| (pos != 0 && idx == 0, pos.abs_diff(idx), idx))
+            .map_or(WIRE_LEVELS[pos.min(WIRE_LEVELS.len() - 1)], |idx| WIRE_LEVELS[idx]),
+    )
+}
+
+pub(super) fn allows_none(support: &ThinkingSupport, model: &str) -> bool {
+    support.zero_allowed
+        || is_level_supported(LEVEL_NONE, &support.levels)
+        || crate::registry::pinned()
+            .lookup(model)
+            .and_then(|info| info.thinking.as_ref())
+            .is_some_and(|t| t.zero_allowed || is_level_supported(LEVEL_NONE, &t.levels))
+}
+
 fn lowest_supported_level(supported: &[String]) -> Option<&'static str> {
     supported
         .iter()
         .filter_map(|s| level_index(s.trim()))
         .min()
-        .map(|idx| STANDARD_LEVELS[idx])
+        .map(|idx| WIRE_LEVELS[idx])
 }
 
 fn clamp_budget(value: i64, support: &ThinkingSupport) -> i64 {
@@ -230,7 +237,7 @@ pub(crate) fn is_level_supported(level: &str, supported: &[String]) -> bool {
 }
 
 fn level_index(level: &str) -> Option<usize> {
-    STANDARD_LEVELS.iter().position(|l| level.go_eq_fold(l))
+    WIRE_LEVELS.iter().position(|l| level.go_eq_fold(l))
 }
 
 pub(crate) fn is_budget_capable_provider(provider: &str) -> bool {

@@ -195,25 +195,6 @@ pub(crate) fn capability(attempt: &Attempt<'_>) -> AnthropicCapability {
     }
 }
 
-/// Moves `output_config.effort` to the nearest level the model supports (owner ruling
-/// 2026-11-15): the fence passes any client effort, and Messages refuses one
-/// outside the model's levels.
-fn snap_effort(policy: &Budget, mut body: Vec<u8>) -> Vec<u8> {
-    let effort = crate::json::get(&body, "output_config.effort");
-    if effort.kind != crate::json::Kind::String {
-        return body;
-    }
-    let Budget::Supported { support, .. } = policy else {
-        return body;
-    };
-    let effort = effort.str().into_owned();
-    let snapped = crate::thinking::snap_level(&effort, &support.levels);
-    if snapped != effort {
-        crate::json::set_str(&mut body, "output_config.effort", snapped);
-    }
-    body
-}
-
 impl ClaudeExecutor {
     pub(crate) async fn messages(
         &self,

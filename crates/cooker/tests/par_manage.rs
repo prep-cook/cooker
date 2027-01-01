@@ -539,7 +539,7 @@ async fn a_client_effort_suffix_on_a_router_name_reaches_a_model_that_supports_i
 /// A level the target lacks snaps to its nearest one and is never refused.
 #[tokio::test]
 async fn an_unsupported_effort_suffix_on_a_router_name_snaps_to_the_nearest_level() {
-    let (status, body, request) = routed_xhigh("").await;
+    let (status, body, request) = routed_xhigh(", thinking: {levels: [low, medium, high]}").await;
     assert_eq!(status, 200, "{body}");
     let request = request.expect("the target's upstream was called");
     assert_eq!(request["model"], "up-top");

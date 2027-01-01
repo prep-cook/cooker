@@ -29,16 +29,21 @@ pub(crate) fn apply_kimi_thinking(
     request: &RequestThinking<'_>,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, ExecError> {
-    let suffix = parse_suffix(request.model);
-    let supports_effort = effort_model(&suffix.model_name)
-        && (coding(credential) || normalize_upstream_model(&suffix.model_name) != "kimi-for-coding");
-    let to = if request.to == "kimi" && supports_effort {
-        "openai"
-    } else {
-        request.to
-    };
+    let to = thinking_target(credential, request.model, request.to);
     apply_request_thinking(&RequestThinking { to, ..*request }, body)
         .map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))
+}
+
+pub(crate) fn thinking_target<'a>(credential: &Credential, model: &str, to: &'a str) -> &'a str {
+    let (model, _) = crate::thinking::split_suffix(model);
+    if to == "kimi"
+        && effort_model(model)
+        && (coding(credential) || normalize_upstream_model(model) != "kimi-for-coding")
+    {
+        "openai"
+    } else {
+        to
+    }
 }
 
 pub(crate) fn request_nonce(headers: &http::HeaderMap) -> Option<&str> {

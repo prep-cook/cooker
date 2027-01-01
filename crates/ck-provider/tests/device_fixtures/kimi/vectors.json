@@ -145,7 +145,7 @@
     "model": "kimi-custom",
     "from": "openai",
     "to": "kimi",
-    "out": "{\"thinking\":{\"type\":\"enabled\",\"effort\":\"ultra\"}}"
+    "out": "{\"thinking\":{\"type\":\"enabled\",\"effort\":\"max\"}}"
   },
   {
     "fn": "thinking",
@@ -169,8 +169,7 @@
     "model": "kimi-k2.5",
     "from": "openai",
     "to": "kimi",
-    "out": "{\"reasoning_effort\":null}",
-    "err": "unknown level: "
+    "out": "{}"
   },
   {
     "fn": "thinking",
