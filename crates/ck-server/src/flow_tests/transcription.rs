@@ -62,23 +62,18 @@ async fn expect_transcript(response: wreq::Response) {
     assert!(body.contains("Birds fly."), "{body}");
 }
 
-fn check_upload(captured: &Captured, file: &[u8]) {
+/// The fields beside the file when the client names English. xAI refuses `format` without a language.
+const ENGLISH: &[(&str, &[u8])] = &[("language", b"en"), ("format", b"true")];
+
+fn check_upload(captured: &Captured, file: &[u8], hint: &[(&str, &[u8])]) {
     assert_eq!(captured.method, "POST");
     assert_eq!(captured.path, "/v1/stt");
     let content_type = captured.header("content-type").unwrap();
     let boundary = crate::inference::images::multipart_boundary(content_type).unwrap();
     let parts = ck_provider::multipart::parts(&captured.body, &boundary).unwrap();
-    let [language, format, audio] = parts.as_slice() else {
-        panic!("unexpected upstream fields")
-    };
-    assert_eq!(
-        (language.name.as_str(), language.body.as_slice()),
-        ("language", b"en".as_slice())
-    );
-    assert_eq!(
-        (format.name.as_str(), format.body.as_slice()),
-        ("format", b"true".as_slice())
-    );
+    let (audio, fields) = parts.split_last().unwrap();
+    let fields: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.body.as_slice())).collect();
+    assert_eq!(fields, hint);
     assert_eq!(audio.name, "file");
     assert_eq!(audio.filename, "utterance.wav");
     assert_eq!(audio.header("Content-Type"), Some(b"audio/wav".as_slice()));
@@ -121,11 +116,13 @@ async fn transcription_formats_aliases_and_file_order() {
     ] {
         let mut args = vec![
             ("model", model),
-            ("language", "en"),
             ("prompt", "ignored"),
             ("temperature", "0"),
             ("stream", "false"),
         ];
+        if !format.is_empty() {
+            args.push(("language", "en"));
+        }
         if !format.is_empty() {
             args.push(("response_format", format));
         }
@@ -150,8 +147,8 @@ async fn transcription_formats_aliases_and_file_order() {
     }
     let captured = upstream.captured();
     assert_eq!(captured.len(), 5);
-    for item in &captured {
-        check_upload(item, &binary);
+    for (index, item) in captured.iter().enumerate() {
+        check_upload(item, &binary, if index == 0 { &[] } else { ENGLISH });
         assert_eq!(item.header("authorization"), Some("Bearer fixture-speech"));
     }
     server.abort();
@@ -253,8 +250,8 @@ async fn transcription_upstream_error_and_failover() {
         let binary = FILE.repeat(5000);
         let body = fields(&[("model", "grok-stt"), ("language", "en")], Some(&binary));
         expect_transcript(send(addr, KEY, body).await).await;
-        check_upload(&first.captured()[0], &binary);
-        check_upload(&second.captured()[0], &binary);
+        check_upload(&first.captured()[0], &binary, ENGLISH);
+        check_upload(&second.captured()[0], &binary, ENGLISH);
         let error = send(addr, KEY, request("grok-stt")).await;
         assert_eq!(error.status(), 400);
         assert!(error.text().await.unwrap().contains("Bad audio"));
@@ -329,7 +326,7 @@ async fn transcription_refreshes_the_same_account_after_401() {
     assert_eq!(captured[0].header("authorization"), Some("Bearer old-access"));
     assert_eq!(captured[1].header("authorization"), Some("Bearer new-access"));
     for item in &captured {
-        check_upload(item, FILE);
+        check_upload(item, FILE, ENGLISH);
     }
     server.abort();
     rt.finish_shutdown().await.unwrap();

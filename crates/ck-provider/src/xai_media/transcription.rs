@@ -57,10 +57,11 @@ impl Upload {
 
     fn encode(&self, view: RequestView<'_>) -> codec::Result<(Vec<u8>, String)> {
         let mut form = crate::multipart::Writer::new();
+        // xAI writes numbers and units for a known language only, and refuses `format` without one.
         if let Some(language) = &self.language {
             form.field("language", language.as_bytes());
+            form.field("format", b"true");
         }
-        form.field("format", b"true");
         let body = form.final_file("file", &self.filename, &self.mime, self.size);
         view.media.raw_bytes(view.document, self.data, |bytes| {
             body.extend_from_slice(bytes);
