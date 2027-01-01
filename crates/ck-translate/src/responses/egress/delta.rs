@@ -23,6 +23,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             }
             return Err(Error::Schema);
         };
+        if search::split(&self.document, item)? {
+            return Ok(());
+        }
         if kind == Kind::ReasoningSignature {
             return self.signature(owner, &event, item);
         }

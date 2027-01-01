@@ -82,6 +82,13 @@ impl ModelInfo {
         self.raw.get("is_compat").and_then(Value::as_bool).unwrap_or(false)
     }
 
+    pub(crate) fn native_web_search(&self) -> Option<bool> {
+        self.raw
+            .get("native_capabilities")
+            .and_then(|caps| caps.get("web_search"))
+            .and_then(Value::as_bool)
+    }
+
     pub fn from_raw(raw: Map<String, Value>) -> Result<Self, serde_json::Error> {
         #[derive(Deserialize)]
         struct Typed {
@@ -259,6 +266,18 @@ mod tests {
 
     fn catalog(json: &str) -> Catalog {
         Catalog::parse(json).unwrap()
+    }
+
+    #[test]
+    fn registered_web_search_preserves_explicit_and_unknown_capabilities() {
+        for search in [Some(false), Some(true), None] {
+            let spec = dynamic::Spec {
+                id: "test".into(),
+                native_web_search: search,
+                ..Default::default()
+            };
+            assert_eq!(spec.to_info().native_web_search(), search);
+        }
     }
 
     #[test]

@@ -8,7 +8,6 @@ impl ClaudeExecutor {
         view: RequestView<'a>,
         original: &[u8],
     ) -> codec::Result<ValidatedRequest<'a>> {
-        let mut policy = capability(attempt);
         let ctx = Ctx::new(
             self,
             attempt.credential,
@@ -16,6 +15,7 @@ impl ClaudeExecutor {
             attempt.cfg,
             Delegation::default(),
         );
+        let mut policy = endpoint_capability(attempt, &ctx.base_url, &ctx.settings);
         let format = crate::exec::source(view.document)?;
         // Leave the sign-in, cloak and native-body paths to their existing policies.
         if !ctx.may_cloak() && !native_body(attempt, view, original, format, &ctx)? {

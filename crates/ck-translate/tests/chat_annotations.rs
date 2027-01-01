@@ -1,5 +1,5 @@
 //! Annotations of other protocols at a Chat client: a web citation arrives as a `url_citation`
-//! with the members its source has, any other annotation is left out, and the answer is whole.
+//! with character offsets, any other annotation is left out, and the answer is whole.
 
 #[path = "semantic/mod.rs"]
 mod semantic;
@@ -123,7 +123,7 @@ fn responses_citations_of_a_second_message_follow_the_first() {
     }
 }
 
-/// Messages citations quote their source instead of counting characters, so they carry no index.
+/// A citation can precede the text of the block that it covers.
 #[test]
 fn claude_web_citations_arrive_and_document_citations_are_left_out() {
     let web = json!({"type":"web_search_result_location","url":"https://e.example/a","title":"A","cited_text":"q","encrypted_index":"x"});
@@ -162,15 +162,15 @@ fn claude_web_citations_arrive_and_document_citations_are_left_out() {
             assert_eq!(
                 json!(annotations),
                 json!([
-                    {"type":"url_citation","url_citation":{"url":"https://e.example/a","title":"A"}},
-                    {"type":"url_citation","url_citation":{"url":"https://e.example/b"}}
+                    {"type":"url_citation","url_citation":{"start_index":6,"end_index":11,"url":"https://e.example/a","title":"A"}},
+                    {"type":"url_citation","url_citation":{"start_index":6,"end_index":11,"url":"https://e.example/b"}}
                 ])
             );
         }
     }
 }
 
-/// `citationMetadata` counts bytes, so its pages arrive without indexes. Safety ratings, prompt
+/// A page without a block reference covers the text so far. Safety ratings, prompt
 /// feedback and grounding have no Chat form.
 #[test]
 fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
@@ -178,13 +178,18 @@ fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
     for list in ["citationSources", "citations"] {
         let body = json!({"responseId":"r","modelVersion":"gemini","promptFeedback":{"safetyRatings":ratings},"candidates":[{
             "index":0,
-            "content":{"role":"model","parts":[{"text":"cited"}]},
+            "content":{"role":"model","parts":[{"text":"cité"}]},
             "citationMetadata":{list:[
                 {"startIndex":0,"endIndex":5,"uri":"https://e.example/a","title":"A"},
                 {"startIndex":0,"endIndex":5,"license":"mit"}
             ]},
             "groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://e.example/g","title":"g"}}]},
             "safetyRatings":ratings,
+            "finishReason":"STOP"
+        },{
+            "index":1,
+            "content":{"role":"model","parts":[{"text":"ok"}]},
+            "citationMetadata":{list:[{"uri":"https://e.example/b","title":"B"}]},
             "finishReason":"STOP"
         }]});
         for (upstream, input) in [
@@ -197,10 +202,13 @@ fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
                     gemini::response::Ingress::new(&mut m.writer, identity(), Operation::Generate, upstream, LIMIT)
                         .unwrap();
                 let (text, annotations) = chat(&mut m, ingress, &input, mode);
-                assert_eq!(text, "cited");
+                assert_eq!(text, "citéok");
                 assert_eq!(
                     json!(annotations),
-                    json!([{"type":"url_citation","url_citation":{"url":"https://e.example/a","title":"A"}}])
+                    json!([
+                        {"type":"url_citation","url_citation":{"start_index":0,"end_index":4,"url":"https://e.example/a","title":"A"}},
+                        {"type":"url_citation","url_citation":{"start_index":0,"end_index":2,"url":"https://e.example/b","title":"B"}}
+                    ])
                 );
             }
         }

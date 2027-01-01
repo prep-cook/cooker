@@ -79,6 +79,8 @@ An entry holds what its keys share. For a field marked "both", a key in `keys` c
 | `rebuild-mid-system-message` | `claude` key | `true` rewrites system messages in the middle of a conversation. |
 | `native-tool-search` | `claude` key | `true` declares that the upstream supports Anthropic tool search. |
 
+For hosted web search on an Anthropic-compatible endpoint, set `native-tool-search: true` on the Claude key. The model must also support web search. Claude models on Vertex use the Vertex Chat relay, which does not translate hosted web search.
+
 A `models` entry has these fields.
 
 | Field | What it does |

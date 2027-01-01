@@ -240,8 +240,13 @@ async fn foreign(route: &str, body: Value) -> Value {
 }
 
 async fn foreign_model(route: &str, body: Value, model: &str) -> Value {
+    foreign_with(route, body, model, |_| {}).await
+}
+
+async fn foreign_with(route: &str, body: Value, model: &str, configure: impl FnOnce(&mut Exchange)) -> Value {
     let upstream = StreamUpstream::start([Reply::sse(SSE)]).await;
-    let fixture = Fixture::new(&upstream, model);
+    let mut fixture = Fixture::new(&upstream, model);
+    configure(&mut fixture.exchange);
     let (store, mut request) = (&fixture.streams.store, fixture.streams.request());
     let body = serde_json::to_vec(&body).unwrap();
     let (op, request_id) = (Operation::Generate, identity(Direction::Request));
@@ -549,3 +554,6 @@ mod replay;
 mod response;
 #[path = "exec_anthropic/stop_reasons.rs"]
 mod stop_reasons;
+
+#[path = "exec_anthropic/web_search.rs"]
+mod web_search;

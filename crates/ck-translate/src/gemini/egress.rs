@@ -7,6 +7,7 @@ mod imagen;
 mod media;
 mod part;
 mod render;
+mod search;
 
 use super::{Table, mapped, response::Framing};
 use ck_provider::codec::{
@@ -46,6 +47,8 @@ pub struct Egress {
     /// Open server calls, which have no client-executed Gemini function carrier, and open previews
     /// of an image, which the finished one replaces.
     left_out: Table<LocalId>,
+    grounding: Option<Box<search::Grounding>>,
+    segments: Option<search::Segments>,
     /// Counts streamed content as it arrives, so a failure writes held parts in that order.
     arrival: u64,
     terminal: bool,
@@ -130,6 +133,8 @@ impl Egress {
             blocks: Table::new(owner)?,
             parked: Table::new(owner)?,
             left_out: Table::new(owner)?,
+            grounding: None,
+            segments: None,
             arrival: 0,
             terminal: false,
             failed: false,
@@ -153,6 +158,9 @@ impl Egress {
         }
         let root = event.root();
         let x = event.required(root, "x_ck")?;
+        if self.segments.is_some() && self.search(owner, kind, &event, x)? {
+            return Ok(());
+        }
         let (id, end) = match event.member(x, "tool_call_id")? {
             Some(id) => (Some(id), Kind::ToolEnd),
             None => (event.member(x, "media_id")?, Kind::MediaEnd),
@@ -219,10 +227,9 @@ impl Egress {
         }
         let root = event.root();
         let x = event.required(root, "x_ck")?;
-        let timestamp = match event.member(x, "source")? {
-            Some(source) => event.member(source, "timestamp")?,
-            None => None,
-        };
+        let source = event.member(x, "source")?;
+        self.segments = search::Segments::for_source(event, source)?;
+        let timestamp = source.map(|s| event.member(s, "timestamp")).transpose()?.flatten();
         let mut fields = [None; 3];
         for (slot, (canonical, native)) in fields.iter_mut().zip([("id", "responseId"), ("model", "modelVersion")]) {
             if !synthetic(event, x, canonical)? {
@@ -403,6 +410,7 @@ impl Egress {
         {
             return Err(Error::Truncated);
         }
+        self.finish_search(owner, output)?;
         if let Some(body) = self.imagen.take() {
             let alias = self.alias.take();
             self.emit(owner, output, |e| body.write(alias.as_deref(), e))?;

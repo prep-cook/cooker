@@ -31,6 +31,9 @@ impl Egress {
         }
         let thought =
             super::super::is(&event, root, "kind", "thinking")? || super::super::is(&event, root, "kind", "reasoning")?;
+        let web_search = event.member(root, "attributes")?.map_or(Ok(false), |a| {
+            super::super::is(&event, a, "type", "web_search_tool_result")
+        })?;
         let mut document = empty_part(owner, thought)?;
         restore_originals(&mut document, event)?;
         // A native part's content arrives with its block; text restamps each held delta.
@@ -44,6 +47,9 @@ impl Egress {
             arguments: None,
             media: None,
             thought,
+            web_search,
+            support: None,
+            streamed_bytes: 0,
             held: false,
             split: false,
             slot: None,
@@ -64,6 +70,9 @@ impl Egress {
         let block = self.block(&event)?;
         let ends = ends_part(&event)?;
         if self.blocks[block].held {
+            if self.segments.is_some() && !self.blocks[block].thought {
+                self.blocks[block].streamed_bytes += super::search::text_bytes(&self.blocks[block].document)?;
+            }
             self.write_part(owner, block, output)?;
             let thought = self.blocks[block].thought;
             self.blocks[block].document = empty_part(owner, thought)?;
@@ -194,6 +203,9 @@ impl Egress {
             arguments: None,
             media: None,
             thought: false,
+            web_search: false,
+            support: None,
+            streamed_bytes: 0,
             held: false,
             split: false,
             slot: None,
@@ -358,12 +370,16 @@ impl Egress {
         let doc = &self.blocks[block].document;
         if self.body.is_none() {
             if !blank(doc)? {
+                self.finish_segment(block)?;
                 self.write_part(owner, block, output)?;
             }
             self.blocks.swap_remove(block);
             return Ok(());
         }
         self.blocks[block].complete(owner)?;
+        if !blank(&self.blocks[block].document)? {
+            self.finish_segment(block)?;
+        }
         let Block {
             choice,
             document,

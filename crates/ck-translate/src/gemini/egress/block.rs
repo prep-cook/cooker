@@ -20,6 +20,9 @@ pub(super) struct Block {
     /// The node of an open call's arguments.
     pub(super) arguments: Option<usize>,
     pub(super) media: Option<usize>,
+    pub(super) web_search: bool,
+    pub(super) support: Option<usize>,
+    pub(super) streamed_bytes: u64,
     pub(super) thought: bool,
     /// A streamed part holds its latest text until more text, its signature or its end arrives.
     pub(super) held: bool,

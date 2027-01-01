@@ -107,6 +107,7 @@ impl Reduction {
                 if self.document.is_some() {
                     return Err(Error::Schema);
                 }
+                self.parts.begin(&doc, x)?;
                 doc.remove(root, "x_ck")?;
                 // Canonical `status` restores a Responses answer; Chat Completions has no such member.
                 doc.remove(root, "status")?;
@@ -144,6 +145,7 @@ impl Reduction {
                 self.project_media(owner, kind, doc, x)?
             }
             Kind::Annotation => self.project_annotation(owner, doc, x)?,
+            Kind::BlockEnd => self.finish_citations(owner, &doc, x)?,
             _ => None,
         };
         Ok((projection, lost))

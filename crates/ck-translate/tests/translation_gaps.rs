@@ -585,3 +585,6 @@ fn a_tool_call_brings_no_empty_message_item() {
 
 #[path = "semantic/whole_chat.rs"]
 mod whole_chat;
+
+#[path = "translation_gaps/web_search.rs"]
+mod web_search;

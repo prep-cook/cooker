@@ -357,9 +357,17 @@ fn supports_native_tool_search(settings: &Settings, credential: &Credential, ups
     if !settings.tool_search || tool_search::model_lacks(upstream_model) {
         return false;
     }
+    let base = credential
+        .attributes
+        .get("base_url")
+        .map(String::as_str)
+        .unwrap_or_default();
+    base.trim().is_empty() || tokens::first_party(base) || compatible_native_tools(settings, credential, base)
+}
+
+fn compatible_native_tools(settings: &Settings, credential: &Credential, base: &str) -> bool {
     let attr = |k: &str| credential.attributes.get(k).map(String::as_str).unwrap_or_default();
-    let base = attr("base_url").trim();
-    if base.is_empty() || tokens::first_party(base) || attr("native_tool_search").trim().go_eq_fold("true") {
+    if attr("native_tool_search").trim().go_eq_fold("true") {
         return true;
     }
     // claudeCreds: the configured key, else the OAuth access token.
@@ -367,9 +375,7 @@ fn supports_native_tool_search(settings: &Settings, credential: &Credential, ups
         "" => credential.str("access_token").unwrap_or_default(),
         key => key,
     };
-    settings
-        .key_for(api_key, attr("base_url"))
-        .is_some_and(|k| k.native_tool_search)
+    settings.key_for(api_key, base).is_some_and(|k| k.native_tool_search)
 }
 
 #[cfg(test)]

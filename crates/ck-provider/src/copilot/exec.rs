@@ -151,6 +151,7 @@ impl Execute for CopilotExecutor {
                 budget,
                 count_fragments: false,
                 sampling: None,
+                web_search: false,
             },
         }
     }

@@ -29,6 +29,10 @@ fn with_document<T>(input: Value, run: impl FnOnce(Document, &mut ck_stream::Wri
 }
 
 fn encode(input: Value, policy: Budget) -> Result<Value> {
+    encode_for(input, policy, true)
+}
+
+fn encode_for(input: Value, policy: Budget, web_search: bool) -> Result<Value> {
     with_document(input, |mut doc, owner| {
         let messages = doc.required(doc.root(), "messages")?;
         let mut message = doc.node(messages)?.first;
@@ -44,6 +48,7 @@ fn encode(input: Value, policy: Budget) -> Result<Value> {
             budget: policy,
             count_fragments: false,
             sampling: None,
+            web_search,
         };
         let request = crate::codec::OwnedRequest {
             document: doc,
@@ -102,7 +107,8 @@ fn codex_instructions_and_developer_blocks_precede_the_first_user_turn() {
         "system":[{"type":"text","text":"Instructions"},{"type":"text","text":"First"},{"type":"text","text":"Second"}],
         "messages":[{"role":"user","content":[{"type":"text","text":"Context"}]},
                     {"role":"user","content":[{"type":"text","text":"Question"}]}],
-        "tools":[{"name":"read","description":"Read","strict":false,"input_schema":{"type":"object"}}],
+        "tools":[{"name":"read","description":"Read","strict":false,"input_schema":{"type":"object"}},
+            {"type":"web_search_20250305","name":"web_search"}],
         "tool_choice":{"type":"auto","disable_parallel_tool_use":false}});
     assert_eq!(encode(input, Budget::Unknown).unwrap(), expected);
 }
@@ -203,7 +209,7 @@ fn forced_tools_must_exist_and_cannot_force_manual_thinking() {
 fn hosted_only_requests_omit_optional_choice_but_cannot_force_it() {
     let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
         "tools":[],"tool_choice":"auto","parallel_tool_calls":true,
-        "x_ck":{"original_protocol":"responses","tools":[{"declaration":{"type":"web_search"}}]}});
+        "x_ck":{"original_protocol":"responses","tools":[{"declaration":{"type":"web_search","external_web_access":false}}]}});
     let out = encode(body.clone(), Budget::Unknown).unwrap();
     assert_eq!(
         out,
@@ -251,7 +257,7 @@ fn an_allow_list_keeps_only_the_client_tools_it_names() {
         let tools = client_tools(&doc)?;
         let lease = crate::codec::encode::scratch(owner, |e| {
             e.bytes(b"{\"_\":0")?;
-            write(&doc, &tools, e)?;
+            write(&doc, &tools, None, e)?;
             e.bytes(b"}")
         })?;
         let mut bytes = Vec::new();
@@ -285,8 +291,8 @@ fn an_allow_list_names_tools_by_namespace_and_kind() {
         });
         with_document(input, |doc, _| {
             let tools = client_tools(&doc)?;
-            let (_, names) = choice(&doc, doc.required(doc.root(), "tool_choice")?, &tools)?;
-            Ok(names.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            let (_, names) = choice(&doc, doc.required(doc.root(), "tool_choice")?, &tools, false)?;
+            Ok(names.into_iter().map(|tool| tool.wire().to_owned()).collect::<Vec<_>>())
         })
     };
     assert_eq!(choose(search.clone()).unwrap(), ["search"]);
@@ -298,4 +304,110 @@ fn an_allow_list_names_tools_by_namespace_and_kind() {
     ] {
         assert!(matches!(choose(entry), Err(Error::Schema)));
     }
+}
+
+#[test]
+fn web_search_limits_and_thinking_follow_the_messages_contract() {
+    let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+        "tools":[],"tool_choice":{"type":"web_search"},
+        "x_ck":{"original_protocol":"responses","tools":[{"declaration":{"type":"web_search"}}]}});
+    for options in [
+        json!({"max_uses":0}),
+        json!({"filters":{"allowed_domains":["example.test"],"blocked_domains":["example.org"]}}),
+    ] {
+        let mut invalid = body.clone();
+        invalid["x_ck"]["tools"][0]["declaration"]
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        assert!(matches!(encode(invalid, Budget::Unknown), Err(Error::Schema)));
+    }
+    body["x_ck"]["thinking"] = json!({"effort":"medium"});
+    assert!(matches!(
+        encode(body, model("claude-sonnet-4-5-20250929")),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn live_web_search_optional_and_forced_choices() {
+    let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+        "tools":[],"tool_choice":"auto","parallel_tool_calls":true,
+        "x_ck":{"original_protocol":"responses","tools":[{"declaration":{"type":"web_search"}}]}});
+    let sent = encode(body.clone(), Budget::Unknown).unwrap();
+    assert_eq!(
+        sent["tools"],
+        json!([{"type":"web_search_20250305","name":"web_search"}])
+    );
+    assert_eq!(
+        sent["tool_choice"],
+        json!({"type":"auto","disable_parallel_tool_use":false})
+    );
+    let dropped = encode_for(body.clone(), Budget::Unknown, false).unwrap();
+    assert!(dropped.get("tools").is_none());
+    assert!(dropped.get("tool_choice").is_none());
+    body["tool_choice"] = json!("required");
+    assert!(matches!(
+        encode_for(body.clone(), Budget::Unknown, false),
+        Err(Error::Schema)
+    ));
+    body["tool_choice"] = json!({"type":"web_search"});
+    assert!(matches!(
+        encode_for(body, Budget::Unknown, false),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn web_search_allow_list_distinguishes_function_from_hosted_tool() {
+    let hosted = json!({"type":"web_search"});
+    let function = json!({"type":"function","name":"web_search"});
+    let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+        "tools":[{"type":"function","function":{"name":"web_search","parameters":{"type":"object"}}}],
+        "x_ck":{"original_protocol":"responses","tools":[{"pointer":"/tools/1","declaration":hosted}]},
+        "tool_choice":{"type":"allowed_tools","mode":"required","tools":[function]}});
+    let sent = encode(body.clone(), Budget::Unknown).unwrap();
+    assert_eq!(
+        sent["tools"],
+        json!([{"name":"web_search","input_schema":{"type":"object"}}])
+    );
+    assert_eq!(sent["tool_choice"], json!({"type":"tool","name":"web_search"}));
+    body["tool_choice"]["tools"] = json!([hosted]);
+    let sent = encode(body.clone(), Budget::Unknown).unwrap();
+    assert_eq!(
+        sent["tools"],
+        json!([{"type":"web_search_20250305","name":"web_search"}])
+    );
+    assert_eq!(sent["tool_choice"], json!({"type":"tool","name":"web_search"}));
+    body["tool_choice"]["tools"] = json!([hosted, function]);
+    assert!(matches!(encode(body.clone(), Budget::Unknown), Err(Error::Unsupported)));
+    body["tool_choice"] = json!("auto");
+    assert!(matches!(encode(body, Budget::Unknown), Err(Error::Unsupported)));
+}
+
+#[test]
+fn web_search_domains_must_be_arrays_of_strings() {
+    for filter in [
+        json!({"filters":{"allowed_domains":"example.test"}}),
+        json!({"filters":{"blocked_domains":["example.test",null]}}),
+        json!({"excludeDomains":false}),
+        json!({"exclude_domains":[1]}),
+        json!({"excludeDomains":[],"exclude_domains":[false]}),
+    ] {
+        let mut tool = filter;
+        tool["type"] = json!("web_search");
+        let body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+            "tools":[],"x_ck":{"original_protocol":"responses","tools":[{"declaration":tool}]}});
+        assert!(matches!(encode(body, Budget::Unknown), Err(Error::Schema)), "{tool}");
+    }
+}
+
+#[test]
+fn web_search_checks_later_filters() {
+    let body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+    "tools":[],"x_ck":{"original_protocol":"responses","tools":[
+        {"declaration":{"type":"web_search"}},
+        {"declaration":{"type":"web_search_preview","filters":{"allowed_domains":"example.test"}}}
+    ]}});
+    assert!(matches!(encode(body, Budget::Unknown), Err(Error::Schema)));
 }

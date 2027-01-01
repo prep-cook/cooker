@@ -14,6 +14,7 @@ mod envelope;
 mod item;
 mod media;
 mod reasoning;
+mod search;
 
 /// An event and the output item it belongs to, with that item's native index. `node` and `x` are
 /// the event's: in the response document once absorbed, in its own for a piece ([`Egress::piece`]).
@@ -159,6 +160,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             // Any other record may read, move or replace a string.
             _ => self.strings.complete(owner, &mut self.document)?,
         }
+        if self.foreign && matches!(kind, Kind::Done | Kind::Error | Kind::Cancelled) {
+            self.finish_searches(owner, output)?;
+        }
         match kind {
             Kind::Error | Kind::Cancelled => return self.failed(owner, kind, incoming, output),
             Kind::ResponseStart => return self.response_start(incoming),
@@ -184,6 +188,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let x = doc.required(node, "x_ck")?;
         let (item, index) = find_item(doc, doc, x)?.ok_or(Error::Schema)?;
         let at = At { node, x, item, index };
+        if search::split(doc, item)? {
+            return self.search_event(owner, kind, at, output);
+        }
         self.announce_for(owner, (kind, node, item), output)?;
         match kind {
             Kind::MediaStart => self.image_start(at),
