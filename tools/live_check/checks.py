@@ -214,7 +214,8 @@ def tools(probe, slots, stream=False):
     if len(slots) == 1:
         word = "lapwing-" + secrets.token_hex(4)
         history.extend([first, {"role": "tool", "tool_call_id": calls[0]["id"], "content": word}])
-        controls.update(tool_choice="auto" if meta else "none")
+        # Not `none`: small models then often say that they have no access to the tool's result.
+        controls.update(tool_choice="auto")
         follow = wire.chat(probe.model.id, history, **controls)
         reply = probe.http("Chat", wire.CHAT, "return the function result", follow)
         text = wire.TEXT["Chat"](reply)
@@ -289,7 +290,7 @@ def red_png():
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
-    size = 64  # some models see nothing but white in a smaller picture
+    size = 256  # some models guess the color of a smaller picture
     scanlines = (b"\0" + bytes((255, 0, 0)) * size) * size
     header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b"")
