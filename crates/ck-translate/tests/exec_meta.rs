@@ -255,7 +255,7 @@ async fn suffix_thinking_reaches_the_upload() {
     assert_eq!(sent["reasoning"]["effort"], "high", "{sent}");
 }
 
-/// A count is refused, as Meta has no token-counting endpoint, and nothing is sent.
+/// A count is refused and nothing is sent.
 #[tokio::test]
 async fn a_count_is_refused_before_sending() {
     let body = br#"{"model":"client-model","system":"be brief","messages":[{"role":"user","content":"hi"}]}"#;

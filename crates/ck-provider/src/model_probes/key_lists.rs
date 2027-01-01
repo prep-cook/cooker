@@ -35,25 +35,29 @@ impl Directory {
         if !is_api_key(c) || !c.attributes.contains_key("api_key") {
             return None;
         }
-        let base = c
-            .attributes
-            .get("base_url")
-            .map_or("", |url| url.trim().trim_end_matches('/'));
-        let (directory, path) = match c.provider.as_str() {
-            "claude" => (Self::Claude, ""),
-            "gemini" => (Self::Gemini, ""),
-            "codex" => (Self::OpenAi { responses: true }, "/v1"),
+        let directory = match c.provider.as_str() {
+            "claude" => Self::Claude,
+            "gemini" => Self::Gemini,
+            "codex" => Self::OpenAi { responses: true },
             _ if matches!(&c.source, crate::credential::Source::Config { section, .. } if section == "openai-compatibility") => {
-                (Self::OpenAi { responses: false }, "/v1")
+                Self::OpenAi { responses: false }
             }
             _ => return None,
         };
-        let origin = directory.base_url();
-        (base.is_empty() && path.is_empty()
-            || base
-                .strip_suffix(path)
-                .is_some_and(|base| base.strip_suffix(":443").unwrap_or(base).eq_ignore_ascii_case(origin)))
-        .then_some(directory)
+        directory
+            .matches_base(c.attributes.get("base_url").map_or("", String::as_str))
+            .then_some(directory)
+    }
+
+    pub(crate) fn matches_base(self, base: &str) -> bool {
+        let base = base.trim().trim_end_matches('/');
+        let path = if matches!(self, Self::OpenAi { .. }) { "/v1" } else { "" };
+        (base.is_empty() && path.is_empty())
+            || base.strip_suffix(path).is_some_and(|base| {
+                base.strip_suffix(":443")
+                    .unwrap_or(base)
+                    .eq_ignore_ascii_case(self.base_url())
+            })
     }
 
     pub(crate) fn provider(self) -> &'static str {

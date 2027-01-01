@@ -1,4 +1,4 @@
-//! The local token count, the native compact and the selector arm.
+//! Count refusals, native compact and the selector arm.
 
 use ck_provider::codec::event::Direction;
 use ck_provider::codec::{BodyMode, Operation, RequestIngress};
@@ -10,8 +10,7 @@ use crate::common::*;
 use crate::support::upstream::{Reply, StreamUpstream};
 use crate::support::{Streams, identity};
 
-/// Codex has no token-counting endpoint: a count is refused and nothing is sent, for every
-/// protocol with a count route (Chat and Responses have none; the local tokenizer is gone).
+/// A key on a relay cannot count, so nothing goes upstream.
 #[tokio::test]
 async fn a_count_is_refused() {
     let anthropic = br#"{"model":"client-model","system":"be brief","messages":[{"role":"user","content":"hi"}]}"#;

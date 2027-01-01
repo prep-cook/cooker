@@ -24,10 +24,14 @@ struct Calls<'a> {
     ordinal: u64,
 }
 
-/// The Responses API itself has no token-count endpoint; Antigravity has its own counter.
-pub fn validate(view: RequestView<'_>, destination: &str) -> Result<()> {
-    if view.operation == Operation::CountTokens && destination != ANTIGRAVITY {
-        return Err(Error::Unsupported);
+/// Codex counts a projection of its generation request.
+pub fn validate(mut view: RequestView<'_>, destination: &str) -> Result<()> {
+    if view.operation == Operation::CountTokens {
+        match destination {
+            "codex" => view.operation = Operation::Generate,
+            ANTIGRAVITY => {}
+            _ => return Err(Error::Unsupported),
+        }
     }
     check(view, destination, false)
 }

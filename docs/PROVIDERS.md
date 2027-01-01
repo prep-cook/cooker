@@ -109,6 +109,8 @@ Vertex partner and open models (MaaS) are named `<publisher>/<model>`, such as `
 
 A `models` entry with an `alias` sets a per-file model alias in any auth file, the same way `model_aliases` does. `models` takes precedence when both are present.
 
+A `codex` API-key group with `base-url: https://api.openai.com/v1` supports token counting for Responses, Messages and Gemini clients. Codex sign-ins and other Codex base URLs do not count. If both a sign-in and an eligible key serve the model, the key handles the count.
+
 ## Models of account sign-ins
 
 These settings are under `oauth` and apply to account sign-ins, not to API keys. Each is a map keyed by provider, such as `claude`, `codex`, `vertex` or `kimi`.

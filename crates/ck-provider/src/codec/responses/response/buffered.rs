@@ -19,6 +19,28 @@ impl Ingress {
     }
 }
 
+impl State {
+    fn count(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
+        let count = doc.required(root, "input_tokens")?;
+        let count = doc.unsigned(count)?;
+        self.start(owner, None)?;
+        self.emitter.emit(
+            owner,
+            Kind::CountTokens,
+            Scope::default(),
+            |e| {
+                e.bytes(b",\"input_tokens\":")?;
+                e.unsigned(count)
+            },
+            |_| Ok(()),
+        )?;
+        self.emitter
+            .emit(owner, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;
+        self.terminal = true;
+        Ok(())
+    }
+}
+
 /// A buffered response body parsed as it arrives, so root `audio.data` and the `result` of an
 /// `image_generation_call` reach the stream in bounded chunks before the body ends; the
 /// rest of the body is validated at finish.
@@ -45,7 +67,7 @@ impl Buffered {
         })
     }
     pub(super) fn advance(&mut self, owner: &mut Writer, state: &mut State, bytes: &[u8]) -> Result<()> {
-        if state.compaction_trigger.is_some() {
+        if state.compaction_trigger.is_some() || state.operation == Operation::CountTokens {
             return self.input.advance(owner, bytes);
         }
         for bytes in bytes.chunks(8192) {
@@ -65,6 +87,9 @@ impl Buffered {
         self.input.finish()?;
         let doc = &mut self.input.document;
         let root = doc.root();
+        if state.operation == Operation::CountTokens {
+            return state.count(owner, doc, root);
+        }
         timestamp::normalize(doc, root)?;
         if let Some(streaming) = state.compaction_trigger {
             if !keep_compaction(doc, root)? {

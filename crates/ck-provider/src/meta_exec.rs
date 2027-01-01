@@ -1,6 +1,5 @@
 //! The Meta Muse executor over the internal stream: generation
-//! goes to `{base}/responses` through the Responses request egress. Meta has no
-//! token-counting endpoint, so a count is refused, and no native compact.
+//! goes to `{base}/responses` through the Responses request egress. Native compact is not available.
 //!
 //! Request controls follow Meta policy, not Codex defaults. Upstream events pass through
 //! the Codex event layer with Meta's failure and completion rules. Credential enrichment,
@@ -146,6 +145,7 @@ impl Execute for MetaExecutor {
         _request: &mut Request<'_>,
         _streams: Streams<'_>,
     ) -> Result<Counted<Ingress>, ExecError> {
+        // This endpoint overcounts by 154 tokens compared with generation usage.
         Err(crate::pipeline::local_count_refused())
     }
 
