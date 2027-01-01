@@ -113,24 +113,27 @@ fn turns_take_the_recorded_address_and_headers() {
     assert!(checked >= 60, "the recordings lost scenarios: {checked}");
 }
 
-/// An OAuth credential on the CLI chat proxy sends speech to the official API, and its other
-/// media to the proxy.
+/// An OAuth credential on the CLI chat proxy sends what the proxy lacks to the official API, and
+/// its other media to the proxy.
 #[test]
-fn oauth_speech_stays_on_the_official_api() {
+fn oauth_speech_and_video_extensions_go_to_the_official_api() {
     let s = serde_json::json!({
         "config_auth": -1,
         "metadata": {"access_token": "xai-token"},
         "attributes": {"base_url": CLI_CHAT_PROXY_BASE_URL, "auth_kind": "oauth"},
     });
     let credential = credential(&s, &Config::default());
-    assert_eq!(
-        crate::xai_media::media_base_url(&credential, true),
-        DEFAULT_API_BASE_URL
-    );
-    assert_eq!(
-        crate::xai_media::media_base_url(&credential, false),
-        CLI_CHAT_PROXY_BASE_URL
-    );
+    for (path, base) in [
+        ("/tts", DEFAULT_API_BASE_URL),
+        ("/stt", DEFAULT_API_BASE_URL),
+        ("/videos/extensions", DEFAULT_API_BASE_URL),
+        ("/videos/generations", CLI_CHAT_PROXY_BASE_URL),
+        ("/videos/edits", CLI_CHAT_PROXY_BASE_URL),
+        ("/videos/job", CLI_CHAT_PROXY_BASE_URL),
+        ("/images/generations", CLI_CHAT_PROXY_BASE_URL),
+    ] {
+        assert_eq!(crate::xai_media::media_url(&credential, path), format!("{base}{path}"));
+    }
 }
 
 #[test]
