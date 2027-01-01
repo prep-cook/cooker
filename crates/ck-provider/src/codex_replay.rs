@@ -357,11 +357,12 @@ pub(crate) fn keep(cache: &Cache, scope: &Scope, turn: &[Vec<u8>]) {
     cache.append(&scope.model, &scope.session, turn);
 }
 
-/// `clearCodexReasoningReplayOnInvalidSignature`.
+/// Discard replay when the upstream refuses its signature.
 pub(crate) fn clear_on_invalid_signature(cache: &Cache, scope: &Scope, status: u16, body: &[u8]) {
     if scope.valid()
-        && crate::codex_response::classification(status, &String::from_utf8_lossy(body))
-            .is_some_and(|(code, _)| code == "thinking_signature_invalid")
+        && (crate::reasoning_recover::codex_refusal(status, body)
+            || crate::codex_response::classification(status, &String::from_utf8_lossy(body))
+                .is_some_and(|(code, _)| code == "thinking_signature_invalid"))
     {
         cache.delete(&scope.model, &scope.session);
     }

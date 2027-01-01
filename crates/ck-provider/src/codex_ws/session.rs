@@ -1,4 +1,5 @@
 use super::*;
+use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 impl Upstream {
     /// A socket for `target`, not yet published to a session and without a reader.
@@ -34,7 +35,8 @@ impl Upstream {
     /// outlasts [`WriteLimit`] fails like any other write: the caller invalidates the
     /// socket, so a partly written frame is never followed by another. Cost: one timer
     /// entry while a write is in flight.
-    pub(crate) async fn send(&self, frame: String) -> Result<(), ExecError> {
+    pub(crate) async fn send(&self, frame: impl Into<Utf8Bytes>) -> Result<(), ExecError> {
+        let frame = frame.into();
         let len = frame.len();
         self.write_message(Message::text(frame), len).await
     }

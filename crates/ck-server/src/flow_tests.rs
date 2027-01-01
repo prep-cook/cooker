@@ -111,6 +111,8 @@ pub(super) async fn serving(
 const BODY: &str = r#"{"model":"up-model","messages":[{"role":"user","content":"hi"}]}"#;
 const REPLY: &str = r#"{"id":"c","object":"chat.completion","model":"up-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const BOOM: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
+#[path = "flow_tests/reasoning_recover.rs"]
+mod reasoning_recover;
 #[path = "flow_tests/transcription.rs"]
 mod transcription;
 #[path = "flow_tests/xai_trigger.rs"]

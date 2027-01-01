@@ -104,6 +104,11 @@ impl Wire {
         Ok(wire)
     }
 
+    pub fn without_storage(mut self) -> Self {
+        self.stored_key = None;
+        self
+    }
+
     pub fn observe(self, native: Option<&NativeAttempt>, ingress: &mut Ingress, stream: bool) {
         let Some(native) = native else { return };
         let Self {

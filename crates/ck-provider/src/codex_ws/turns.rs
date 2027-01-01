@@ -9,7 +9,7 @@
 //!   until the response ends.
 //! - Failures. An `error` frame fails the attempt as `ws_error` classifies it
 //!   (`tests/fixtures/codex_ws_errors.json`); a lost socket fails it with transport scope. A
-//!   turn never dials or sends its request again; the next turn dials when the socket is gone.
+//!   turn whose first frame refuses its reasoning can be resent once without those items.
 //!   An upgrade the upstream refuses with 426 sent nothing, so that turn's request goes over
 //!   HTTP (`CodexExecutor::generate_http`) with no socket control, as the official client
 //!   falls back (codex-rs `core/src/client.rs`). HTTP has no warm-up, whose turn fails with the 426.
@@ -29,9 +29,11 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::HeaderMap;
 use tokio::sync::{OwnedMutexGuard, mpsc};
+use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 use super::{
-    Read, Session, Target, UNEXPECTED_BINARY, Upstream, request_frame, transport, turn_error, ws_error, ws_url,
+    Read, Session, Target, UNEXPECTED_BINARY, Upstream, request_frame, transport, turn_error, ws_error, ws_error_body,
+    ws_url,
 };
 use crate::codex::CodexExecutor;
 use crate::codex_capture::Wire;
@@ -39,8 +41,9 @@ use crate::codex_events::{self as events, Backend, Events};
 use crate::codex_exec::{CodexIngress, Shape, encode, generation, report, response_view};
 use crate::codex_quota::{self, QuotaSignals};
 use crate::codex_request::{self as request, Call};
-use crate::codex_upload::Upload;
+use crate::codex_upload::{Upload, utf8};
 use crate::exec_session::{CancelTurn, Turn, Turns};
+use crate::reasoning_recover;
 use crate::types::{self, Attempt, Body, Request, Streams};
 
 impl Turns for CodexExecutor {
@@ -70,19 +73,22 @@ impl Turns for CodexExecutor {
         let usage = request.client.usage;
         report(usage, true, &shaped.text);
         let ingress = generation(streams.response, attempt)?.with_tools(&shaped.text);
-        let frame = request_frame(shaped.text);
-        let wire = Wire::new(usage.capture(), attempt.credential);
+        let frame = Utf8Bytes::from(request_frame(shaped.text));
         let scratch = streams.response.allocator();
         let session = self.ws.session(connection);
-        let guard = session.turn.clone().lock_owned().await;
-        wire.ws_request(&target.url, &headers, frame.as_bytes());
-        let cooling = settings.model_level_cooling;
-        let (conn, handshake) = match self
-            .ensure(&session, &target, &headers, &shaped.base_model, cooling, Some(&wire))
-            .await
-        {
-            Ok(dialed) => dialed,
-            // A refused upgrade sent nothing, so HTTP can send the request once.
+        let socket = Arc::new(Socket {
+            _turn: session.turn.clone().lock_owned().await,
+            session,
+            target,
+            headers,
+            wire: Wire::new(usage.capture(), attempt.credential),
+            model: shaped.base_model,
+            restore: shaped.optimized,
+            cooling: settings.model_level_cooling,
+            quota: self.quota_handle(),
+        });
+        let (conn, mut handshake) = match socket.connect(self, &frame).await {
+            Ok(connected) => connected,
             Err(error) if error.status == 426 && !crate::exec_session::warms_up(kept.others()) => {
                 let upstream = self
                     .generate_http(&shape, (view, settings), kept, Call::Stream, scratch, ingress)
@@ -91,39 +97,90 @@ impl Turns for CodexExecutor {
             }
             Err(error) => return Err(error),
         };
-        if let Some(handshake) = &handshake {
-            wire.ws_handshake(101, handshake);
-            self.quota()
-                .observe(&conn.target.account, &shaped.base_model, handshake);
-        }
-        usage.round_trip_started();
-        let reads = conn.activate();
-        let line = Arc::new(Line {
-            observed: Mutex::new(handshake.clone().unwrap_or_default()),
-            session,
-            conn,
-            model: shaped.base_model,
-            quota: self.quota_handle(),
-            wire,
-            restore: shaped.optimized,
-            cooling,
-            _turn: guard,
-        });
-        line.send_create(frame).await?;
-        let frames = Frames {
-            line: Arc::clone(&line),
-            reads,
-            usage: Some(usage.clone()),
-            done: false,
+        let probe = !view.api_key && reasoning_recover::has_reasoning(frame.as_bytes());
+        let frames = if probe {
+            let mut frames = socket.send(conn, &handshake, frame.clone(), usage).await?;
+            if let Some(retry) = frames.retry(&frame, request).await {
+                let (conn, headers) = socket.connect(self, &retry).await?;
+                handshake = headers;
+                frames = socket.send(conn, &handshake, retry, usage).await?;
+            }
+            frames
+        } else {
+            socket.send(conn, &handshake, frame, usage).await?
         };
         Ok(Turn {
+            cancel: Some(TurnControl {
+                line: frames.line.clone(),
+            }),
             upstream: types::Upstream {
                 status: 200,
                 headers: handshake.unwrap_or_default(),
                 body: frames.body(scratch),
                 ingress,
             },
-            cancel: Some(TurnControl { line }),
+        })
+    }
+}
+
+/// Keeps the turn lock across both sends and while the response is in flight.
+struct Socket {
+    _turn: OwnedMutexGuard<()>,
+    session: Arc<Session>,
+    target: Target,
+    headers: HeaderMap,
+    wire: Wire,
+    model: String,
+    restore: bool,
+    cooling: bool,
+    quota: Arc<QuotaSignals>,
+}
+
+impl Socket {
+    async fn connect(
+        &self,
+        executor: &CodexExecutor,
+        frame: &str,
+    ) -> Result<(Arc<Upstream>, Option<HeaderMap>), ExecError> {
+        self.wire.ws_request(&self.target.url, &self.headers, frame.as_bytes());
+        let (conn, handshake) = executor
+            .ensure(
+                &self.session,
+                &self.target,
+                &self.headers,
+                &self.model,
+                self.cooling,
+                Some(&self.wire),
+            )
+            .await?;
+        if let Some(handshake) = &handshake {
+            self.wire.ws_handshake(101, handshake);
+            self.quota.observe(&conn.target.account, &self.model, handshake);
+        }
+        Ok((conn, handshake))
+    }
+
+    async fn send(
+        self: &Arc<Self>,
+        conn: Arc<Upstream>,
+        handshake: &Option<HeaderMap>,
+        frame: Utf8Bytes,
+        usage: &UsageSink,
+    ) -> Result<Frames, ExecError> {
+        usage.round_trip_started();
+        let reads = conn.activate();
+        let line = Arc::new(Line {
+            observed: Mutex::new(handshake.clone().unwrap_or_default()),
+            socket: self.clone(),
+            conn,
+        });
+        line.send_create(frame).await?;
+        Ok(Frames {
+            line,
+            reads,
+            first: None,
+            usage: Some(usage.clone()),
+            done: false,
         })
     }
 }
@@ -151,44 +208,37 @@ fn connection<'a>(request: &Request<'a>) -> Result<&'a str, ExecError> {
 
 /// One turn's hold on its connection's socket, shared by its control and response bodies.
 struct Line {
-    session: Arc<Session>,
+    socket: Arc<Socket>,
     conn: Arc<Upstream>,
     /// Handshake headers plus the quota headers of the socket's events.
     observed: Mutex<HeaderMap>,
-    /// The upstream base model, the key of per-model quota snapshots.
-    model: String,
-    quota: Arc<QuotaSignals>,
-    wire: Wire,
-    /// The request renamed the `collaboration` namespace upstream.
-    restore: bool,
-    cooling: bool,
-    /// The connection's turn lock (`reqMu`), released when the last holder is dropped.
-    _turn: OwnedMutexGuard<()>,
 }
 
 impl Line {
-    async fn send_create(&self, frame: String) -> Result<(), ExecError> {
+    async fn send_create(&self, frame: Utf8Bytes) -> Result<(), ExecError> {
         // Set this before sending so the reader can safely record response.created.
         self.conn.link.lock().expect("link").awaiting = true;
         self.conn.send(frame).await.inspect_err(|error| {
-            self.wire.ws_exec_error("send", error);
+            self.socket.wire.ws_exec_error("send", error);
             self.close();
         })
     }
 
     /// Captures one upstream event and its quota headers, before names are restored.
     fn observe(&self, payload: &str) {
-        self.wire.ws_response(payload);
+        self.socket.wire.ws_response(payload);
         if let Some(headers) = codex_quota::event_headers(payload) {
             let mut observed = self.observed.lock().expect("observed headers");
             codex_quota::merge(&mut observed, &headers);
-            self.quota.observe(&self.conn.target.account, &self.model, &observed);
+            self.socket
+                .quota
+                .observe(&self.conn.target.account, &self.socket.model, &observed);
         }
     }
 
     /// Ends the socket: what it still carries cannot be told apart from a later turn's.
     fn close(&self) {
-        self.session.invalidate(&self.conn);
+        self.socket.session.invalidate(&self.conn);
     }
 
     /// The socket's loss, as a turn reads it.
@@ -205,6 +255,7 @@ impl Line {
 struct Frames {
     line: Arc<Line>,
     reads: mpsc::Receiver<Read>,
+    first: Option<Read>,
     /// The turn's request-side facts until the first frame.
     usage: Option<UsageSink>,
     done: bool,
@@ -219,13 +270,28 @@ impl Drop for Frames {
 }
 
 impl Frames {
+    async fn retry(&mut self, frame: &str, request: &Request<'_>) -> Option<Utf8Bytes> {
+        self.first = self.reads.recv().await;
+        let Some(Read::Text(payload)) = &self.first else {
+            return None;
+        };
+        let (status, body) = ws_error_body(payload.trim())?;
+        if !reasoning_recover::codex_refusal(status, body.as_bytes()) {
+            return None;
+        }
+        let retry = reasoning_recover::resend(frame.as_bytes(), request)?;
+        // Record the rejected frame and close its socket before reconnecting.
+        let _ = self.next().await;
+        Some(Utf8Bytes::from(utf8(retry)))
+    }
+
     /// The response through the Codex event rules, as the attempt's upstream body.
     fn body(self, scratch: ck_stream::Writer) -> Body {
-        let line = &self.line;
+        let socket = &self.line.socket;
         let backend = Backend::Codex {
-            model_level_cooling: line.cooling,
+            model_level_cooling: socket.cooling,
         };
-        let rules = Events::new(scratch, line.restore, backend, None);
+        let rules = Events::new(scratch, socket.restore, backend, None);
         let frames = futures_util::stream::unfold(self, |mut frames| async move {
             let item = frames.next().await?;
             Some((item, frames))
@@ -235,7 +301,11 @@ impl Frames {
 
     async fn next(&mut self) -> Option<Result<Bytes, ExecError>> {
         while !self.done {
-            let text = match self.reads.recv().await {
+            let frame = match self.first.take() {
+                Some(frame) => Some(frame),
+                None => self.reads.recv().await,
+            };
+            let text = match frame {
                 Some(Read::Text(text)) => text,
                 Some(Read::Failed(error)) => return Some(Err(self.lost(error))),
                 None => {
@@ -251,8 +321,8 @@ impl Frames {
                 usage.first_byte();
             }
             self.line.observe(payload);
-            if let Some(error) = ws_error(payload, self.line.cooling) {
-                self.line.wire.ws_exec_error("upstream_error", &error);
+            if let Some(error) = ws_error(payload, self.line.socket.cooling) {
+                self.line.socket.wire.ws_exec_error("upstream_error", &error);
                 self.done = true;
                 self.line.close();
                 return Some(Err(error));
@@ -275,6 +345,7 @@ impl Frames {
     fn lost(&mut self, error: ExecError) -> ExecError {
         let binary = error.body.as_ref() == UNEXPECTED_BINARY.as_bytes();
         self.line
+            .socket
             .wire
             .ws_exec_error(if binary { "unexpected_binary" } else { "read" }, &error);
         self.done = true;

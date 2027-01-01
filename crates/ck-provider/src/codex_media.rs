@@ -51,7 +51,7 @@ impl CodexExecutor {
         let document = request.validated().view().document;
         let requested = media_exec::requested_model(document).map_err(encoding)?;
         let (model, tool) = models(&settings, &view, &requested, attempt.model);
-        let call = match &tool {
+        let mut call = match &tool {
             None => shape.direct(streams.request, media, model)?,
             Some(tool) => shape.tool(streams.request, &model, tool)?,
         };
@@ -60,6 +60,7 @@ impl CodexExecutor {
         } else {
             tool
         };
+        call.body.shrink_to_fit();
         let usage = request.client.usage;
         let wire = Wire::new(usage.capture(), attempt.credential);
         usage.round_trip_started();
@@ -69,11 +70,12 @@ impl CodexExecutor {
                 &settings,
                 call.url,
                 call.headers,
-                call.body,
+                call.body.into(),
                 &Scope::default(),
                 &wire,
                 call.error_body,
                 Some(usage),
+                None,
             )
             .await?;
         upstream.body = observed(upstream.body, usage.clone(), wire);
