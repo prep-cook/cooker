@@ -178,7 +178,9 @@ pub(super) fn register(
             build_config_models(&configured, owned_by, kind, metadata, now)
         }
     };
+    let relay = Directory::for_key(c).is_some_and(|d| d.relay);
     let mut models = match provider.as_str() {
+        _ if let Some(answer) = answer.filter(|_| relay) => key_models::relay_models(&provider, answer),
         "gemini" | "gemini-interactions" => with_config(channel("gemini"), "google", "gemini", "gemini"),
         "vertex" if matches!(c.source, Source::Config { .. }) => {
             with_config(channel("vertex"), "google", "vertex", "vertex")
@@ -216,7 +218,7 @@ pub(super) fn register(
     if provider == "vertex" {
         set_vertex_methods(c, &mut models);
     }
-    let key_directory = provider == "meta" || (api_key && provider != "antigravity");
+    let key_directory = !relay && (provider == "meta" || (api_key && provider != "antigravity"));
     let models = if let Some(answer) = answer.filter(|_| key_directory) {
         key_models::qualify(models, answer, excluded)
     } else {

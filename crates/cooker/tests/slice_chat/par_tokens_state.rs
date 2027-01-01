@@ -152,7 +152,8 @@ fn withheld_reasoning_is_logged() {
 /// `models` list takes the whole name as the upstream's.
 #[test]
 fn the_run_log_names_the_models_without_the_clients_suffix() {
-    let model = "claude-sonnet-4-5-20250929";
+    const MODEL: &str = "claude-sonnet-4-5-20250929";
+    let claude_models = format!("      models: [{{name: {MODEL}}}]\n");
     for (family, models, asked, target) in [
         (
             "openai-compatibility",
@@ -160,7 +161,7 @@ fn the_run_log_names_the_models_without_the_clients_suffix() {
             "fast",
             "up-model",
         ),
-        ("claude", "", model, model),
+        ("claude", claude_models.as_str(), MODEL, MODEL),
     ] {
         let mock = Mock::start(vec![match family {
             "claude" => claude(None, "Hel"),

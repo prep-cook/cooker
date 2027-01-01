@@ -1,4 +1,4 @@
-//! Model directories on the API origins that issue the keys.
+//! Model directories for maker endpoints and relays.
 
 use std::collections::HashSet;
 
@@ -15,73 +15,102 @@ use crate::registry::{ThinkingSupport, dynamic::Spec};
 const OPENAI_ORIGIN: &str = "https://api.openai.com";
 
 #[derive(Clone, Copy)]
-pub(crate) enum Directory {
+enum Kind {
     Claude,
     OpenAi { responses: bool },
     Gemini,
     Meta,
 }
 
-impl Directory {
-    pub(crate) fn for_key(c: &Credential) -> Option<Self> {
+#[derive(Clone, Copy)]
+pub(crate) struct Directory<'a> {
+    kind: Kind,
+    pub(super) base: &'a str,
+    pub(crate) relay: bool,
+}
+
+fn trimmed(base: &str) -> &str {
+    base.trim().trim_end_matches('/')
+}
+
+fn official(base: &str, origin: &str, path: &str) -> bool {
+    base.is_empty() && path.is_empty()
+        || base
+            .strip_suffix(path)
+            .is_some_and(|base| base.strip_suffix(":443").unwrap_or(base).eq_ignore_ascii_case(origin))
+}
+
+/// Whether `base` is the address of OpenAI's own API.
+pub(crate) fn openai_base(base: &str) -> bool {
+    official(trimmed(base), OPENAI_ORIGIN, "/v1")
+}
+
+impl<'a> Directory<'a> {
+    pub(crate) fn for_key(c: &'a Credential) -> Option<Self> {
         if c.metadata.contains_key("models") {
             return None;
         }
         if c.provider == crate::meta::PROVIDER {
             let (base, key) = crate::meta::credential_parts(c);
-            return (!key.is_empty() && base.strip_suffix('/').unwrap_or(base) == DEFAULT_API_BASE_URL)
-                .then_some(Self::Meta);
+            let relay = base.strip_suffix('/').unwrap_or(base) != DEFAULT_API_BASE_URL;
+            return (!key.is_empty() && (!relay || is_api_key(c))).then_some(Self {
+                kind: Kind::Meta,
+                base: if relay {
+                    base.trim_end_matches('/')
+                } else {
+                    DEFAULT_API_BASE_URL
+                },
+                relay,
+            });
         }
-        if !is_api_key(c) || !c.attributes.contains_key("api_key") {
+        if !is_api_key(c) {
             return None;
         }
-        let directory = match c.provider.as_str() {
-            "claude" => Self::Claude,
-            "gemini" => Self::Gemini,
-            "codex" => Self::OpenAi { responses: true },
+        let base = trimmed(c.attributes.get("base_url").map_or("", String::as_str));
+        let (kind, origin, path) = match c.provider.as_str() {
+            "claude" => (Kind::Claude, crate::claude::DEFAULT_BASE_URL, ""),
+            "gemini" => (Kind::Gemini, crate::gemini::DEFAULT_BASE_URL, ""),
+            "codex" => (Kind::OpenAi { responses: true }, OPENAI_ORIGIN, "/v1"),
             _ if matches!(&c.source, crate::credential::Source::Config { section, .. } if section == "openai-compatibility") => {
-                Self::OpenAi { responses: false }
+                (Kind::OpenAi { responses: false }, OPENAI_ORIGIN, "/v1")
             }
             _ => return None,
         };
-        directory
-            .matches_base(c.attributes.get("base_url").map_or("", String::as_str))
-            .then_some(directory)
-    }
-
-    pub(crate) fn matches_base(self, base: &str) -> bool {
-        let base = base.trim().trim_end_matches('/');
-        let path = if matches!(self, Self::OpenAi { .. }) { "/v1" } else { "" };
-        (base.is_empty() && path.is_empty())
-            || base.strip_suffix(path).is_some_and(|base| {
-                base.strip_suffix(":443")
-                    .unwrap_or(base)
-                    .eq_ignore_ascii_case(self.base_url())
+        if official(base, origin, path) {
+            let base = if path.is_empty() {
+                origin
+            } else {
+                "https://api.openai.com/v1"
+            };
+            c.attributes.contains_key("api_key").then_some(Self {
+                kind,
+                base,
+                relay: false,
             })
+        } else if !base.is_empty() && !matches!(kind, Kind::OpenAi { responses: false }) {
+            Some(Self {
+                kind,
+                base,
+                relay: true,
+            })
+        } else {
+            None
+        }
     }
 
     pub(crate) fn provider(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::OpenAi { .. } => "openai",
-            Self::Gemini => "gemini",
-            Self::Meta => crate::meta::PROVIDER,
+        match self.kind {
+            Kind::Claude => "claude",
+            Kind::OpenAi { .. } => "openai",
+            Kind::Gemini => "gemini",
+            Kind::Meta => crate::meta::PROVIDER,
         }
     }
 
-    pub(super) fn base_url(self) -> &'static str {
-        match self {
-            Self::Claude => crate::claude::DEFAULT_BASE_URL,
-            Self::OpenAi { .. } => OPENAI_ORIGIN,
-            Self::Gemini => crate::gemini::DEFAULT_BASE_URL,
-            Self::Meta => DEFAULT_API_BASE_URL,
-        }
-    }
-
-    pub(super) fn key(self, c: &Credential) -> Option<&str> {
-        match self {
-            Self::Meta => Some(crate::meta::credential_parts(c).1),
-            _ => c.attributes.get("api_key").map(String::as_str),
+    pub(super) fn key(self, c: &'a Credential) -> &'a str {
+        match self.kind {
+            Kind::Meta => crate::meta::credential_parts(c).1,
+            _ => c.attributes.get("api_key").map_or("", String::as_str),
         }
     }
 
@@ -91,27 +120,69 @@ impl Directory {
             provider: self.provider(),
             ..Default::default()
         };
-        let readable = match self {
-            Self::Claude => {
-                headers.set("x-api-key", key);
+        let readable = match self.kind {
+            Kind::Claude => {
+                if !key.is_empty() {
+                    if !self.relay || (crate::tokens::first_party(self.base) && !key.contains("sk-ant-oat")) {
+                        headers.set("x-api-key", key);
+                    } else {
+                        headers.set("authorization", format!("Bearer {key}"));
+                    }
+                }
                 headers.set("anthropic-version", "2023-06-01");
-                claude(client, base, headers, &mut answer).await?
+                claude(client, base, headers, &mut answer, self.relay).await?
             }
-            Self::OpenAi { responses } => {
+            Kind::OpenAi { responses } => {
+                if !key.is_empty() {
+                    headers.set("authorization", format!("Bearer {key}"));
+                }
+                if self.relay {
+                    relay_data(client, base, headers, &mut answer).await?
+                } else {
+                    openai(client, base, headers, &mut answer, responses).await?
+                }
+            }
+            Kind::Gemini => {
+                crate::google_wire::api_key(&mut headers, key);
+                gemini(client, base, headers, &mut answer, self.relay).await?
+            }
+            Kind::Meta => {
                 headers.set("authorization", format!("Bearer {key}"));
-                openai(client, base, headers, &mut answer, responses).await?
-            }
-            Self::Gemini => {
-                headers.set("x-goog-api-key", key);
-                gemini(client, base, headers, &mut answer).await?
-            }
-            Self::Meta => {
-                headers.set("authorization", format!("Bearer {key}"));
-                meta(client, base, headers, &mut answer).await?
+                if self.relay {
+                    relay_data(client, base, headers, &mut answer).await?
+                } else {
+                    meta(client, base, headers, &mut answer).await?
+                }
             }
         };
         readable.then_some(answer).ok_or(ProbeError::NoReadableEntries)
     }
+}
+
+fn relay_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+fn relay_chat(id: &str) -> bool {
+    let id = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    !id.split(['-', '_', '.']).any(|part| {
+        matches!(
+            part,
+            "image"
+                | "imagen"
+                | "dall"
+                | "audio"
+                | "voice"
+                | "tts"
+                | "transcribe"
+                | "whisper"
+                | "realtime"
+                | "live"
+                | "embedding"
+                | "embeddings"
+                | "embed"
+        )
+    })
 }
 
 fn valid_id(id: &str) -> bool {
@@ -147,7 +218,7 @@ fn advance(seen: &mut HashSet<String>, cursor: &str) -> Result<(), ProbeError> {
 #[derive(Deserialize)]
 struct ClaudeList {
     data: Vec<Box<RawValue>>,
-    has_more: bool,
+    has_more: Option<bool>,
     last_id: Option<String>,
 }
 
@@ -205,19 +276,38 @@ async fn claude(
     origin: &str,
     headers: GoHeaders,
     answer: &mut ProbedModels,
+    relay: bool,
 ) -> Result<bool, ProbeError> {
     let mut readable = false;
     let mut cursor = None;
     let mut seen = HashSet::new();
     loop {
-        let url = page_url(
-            origin,
-            "/v1/models?limit=1000",
-            cursor.as_deref().map(|id| ("after_id", id)),
-        )?;
+        let (origin, path) = match relay {
+            // DeepSeek has no list below its Anthropic address.
+            true if crate::openai_compat::deepseek_host(origin) => ("https://api.deepseek.com", "/models"),
+            true => (origin, "/v1/models"),
+            false => (origin, "/v1/models?limit=1000"),
+        };
+        let url = page_url(origin, path, cursor.as_deref().map(|id| ("after_id", id)))?;
         let page: ClaudeList = get(client, url.as_str(), headers.clone()).await?;
-        for row in rows::<ClaudeModel>(page.data).filter(|row| valid_id(&row.id)) {
+        readable |= relay && page.data.is_empty();
+        for row in
+            rows::<ClaudeModel>(page.data).filter(|row| if relay { relay_id(&row.id) } else { valid_id(&row.id) })
+        {
             readable = true;
+            if relay {
+                if relay_chat(&row.id) {
+                    answer.listed.push(Spec {
+                        display_name: row.display_name.unwrap_or_else(|| row.id.clone()),
+                        id: row.id,
+                        object: "model".into(),
+                        owned_by: "anthropic".into(),
+                        kind: "claude".into(),
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
             if !row.id.starts_with("claude-") || !public_name(&row.id) {
                 continue;
             }
@@ -235,7 +325,11 @@ async fn claude(
                 ..Default::default()
             });
         }
-        if !page.has_more {
+        if !page
+            .has_more
+            .or(relay.then_some(false))
+            .ok_or(ProbeError::InvalidList)?
+        {
             return Ok(readable);
         }
         let last = page.last_id.ok_or(ProbeError::Pagination)?;
@@ -304,6 +398,23 @@ fn openai_snapshot(id: &str) -> bool {
         })
 }
 
+async fn relay_data(
+    client: &wreq::Client,
+    base: &str,
+    headers: GoHeaders,
+    answer: &mut ProbedModels,
+) -> Result<bool, ProbeError> {
+    let page: ModelList = get(client, &format!("{base}/models"), headers).await?;
+    let mut readable = page.data.is_empty();
+    for row in rows::<ModelRow>(page.data).filter(|row| relay_id(&row.id)) {
+        readable = true;
+        if relay_chat(&row.id) || answer.provider == "openai" && crate::codex_images::is_model(&row.id) {
+            answer.listed.push(row.into_spec(answer.provider));
+        }
+    }
+    Ok(readable)
+}
+
 async fn openai(
     client: &wreq::Client,
     origin: &str,
@@ -312,7 +423,7 @@ async fn openai(
     responses: bool,
 ) -> Result<bool, ProbeError> {
     let mut readable = false;
-    let page: ModelList = get(client, &format!("{origin}/v1/models"), headers).await?;
+    let page: ModelList = get(client, &format!("{origin}/models"), headers).await?;
     for row in rows::<ModelRow>(page.data).filter(|row| valid_id(&row.id)) {
         readable = true;
         if responses && crate::codex_images::MODELS.iter().any(|(id, _)| *id == row.id) {
@@ -370,7 +481,7 @@ struct GeminiModel {
     description: Option<String>,
     input_token_limit: Option<i64>,
     output_token_limit: Option<i64>,
-    supported_generation_methods: Vec<String>,
+    supported_generation_methods: Option<Vec<String>>,
 }
 
 pub(crate) fn gemini_chat(id: &str) -> bool {
@@ -397,6 +508,7 @@ async fn gemini(
     origin: &str,
     headers: GoHeaders,
     answer: &mut ProbedModels,
+    relay: bool,
 ) -> Result<bool, ProbeError> {
     let mut readable = false;
     let mut cursor = None;
@@ -404,20 +516,38 @@ async fn gemini(
     loop {
         let url = page_url(
             origin,
-            "/v1beta/models?pageSize=1000",
+            if relay {
+                "/v1beta/models"
+            } else {
+                "/v1beta/models?pageSize=1000"
+            },
             cursor.as_deref().map(|t| ("pageToken", t)),
         )?;
         let page: GeminiList = get(client, url.as_str(), headers.clone()).await?;
+        readable |= relay && page.models.is_empty();
         for row in rows::<GeminiModel>(page.models) {
-            let Some(id) = row.name.strip_prefix("models/").filter(|id| valid_id(id)) else {
+            let Some(id) = row.name.strip_prefix("models/").filter(|id| {
+                if relay {
+                    id.split('/').all(|part| valid_id(part) && !matches!(part, "." | ".."))
+                } else {
+                    valid_id(id)
+                }
+            }) else {
                 continue;
             };
+            if !relay && row.supported_generation_methods.is_none() {
+                continue;
+            }
             readable = true;
-            if !row
-                .supported_generation_methods
+            let methods = row.supported_generation_methods.unwrap_or_default();
+            let generates = methods
                 .iter()
-                .any(|m| matches!(m.as_str(), "generateContent" | "streamGenerateContent"))
-            {
+                .any(|m| matches!(m.as_str(), "generateContent" | "streamGenerateContent"));
+            if relay {
+                if !relay_chat(id) || (!generates && methods.iter().any(|m| m.to_ascii_lowercase().contains("embed"))) {
+                    continue;
+                }
+            } else if !generates {
                 continue;
             }
             answer.listed.push(Spec {
@@ -429,9 +559,17 @@ async fn gemini(
                 object: "model".into(),
                 owned_by: "google".into(),
                 kind: "gemini".into(),
-                input_token_limit: row.input_token_limit.unwrap_or_default(),
-                output_token_limit: row.output_token_limit.unwrap_or_default(),
-                supported_generation_methods: row.supported_generation_methods,
+                input_token_limit: if relay {
+                    0
+                } else {
+                    row.input_token_limit.unwrap_or_default()
+                },
+                output_token_limit: if relay {
+                    0
+                } else {
+                    row.output_token_limit.unwrap_or_default()
+                },
+                supported_generation_methods: if relay { Vec::new() } else { methods },
                 ..Default::default()
             });
         }

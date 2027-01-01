@@ -11,7 +11,7 @@ use super::*;
 /// first; `extra` is added to its entry.
 fn two_keys(url: &str, extra: &str) -> String {
     format!(
-        "api-keys:\n  claude:\n    - name: a\n      base-url: {url}\n      priority: 10\n{extra}      keys: [{{api-key: sk-fake-a}}]\n    - name: b\n      base-url: {url}\n      priority: 1\n      keys: [{{api-key: sk-fake-b}}]\n"
+        "api-keys:\n  claude:\n    - name: a\n      base-url: {url}\n      priority: 10\n{extra}      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-a}}]\n    - name: b\n      base-url: {url}\n      priority: 1\n      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-b}}]\n"
     )
 }
 
@@ -66,7 +66,7 @@ fn the_credential_cap_is_per_round_and_no_positive_wait_is_taken() {
     }
     let up = Upstream::start(first_fails);
     let tail = format!(
-        "routing: {{retry: {{request-retry: 3}}}}\napi-keys:\n  claude:\n    - name: a\n      base-url: {}\n      keys: [{{api-key: sk-fake-a}}]\n",
+        "routing: {{retry: {{request-retry: 3}}}}\napi-keys:\n  claude:\n    - name: a\n      base-url: {}\n      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-a}}]\n",
         up.url
     );
     let service = start(&tail, &[]);
@@ -81,7 +81,7 @@ fn a_later_round_admits_only_credentials_with_retries_left() {
     let up = Upstream::start(first_fails);
     let entry = |name: &str, priority: u8, extra: &str| {
         format!(
-            "    - name: {name}\n      base-url: {}\n      priority: {priority}\n{extra}      keys: [{{api-key: sk-fake-{name}}}]\n",
+            "    - name: {name}\n      base-url: {}\n      priority: {priority}\n{extra}      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-{name}}}]\n",
             up.url
         )
     };
@@ -209,7 +209,7 @@ fn resets(spent: &Arc<AtomicBool>, limited: &Arc<AtomicBool>) -> Upstream {
 
 fn equal_keys(url: &str, strategy: &str) -> String {
     format!(
-        "routing: {{strategy: {strategy}, session-affinity: false}}\napi-keys:\n  claude:\n    - name: a\n      base-url: {url}\n      keys: [{{api-key: sk-fake-a}}]\n    - name: b\n      base-url: {url}\n      keys: [{{api-key: sk-fake-b}}]\n"
+        "routing: {{strategy: {strategy}, session-affinity: false}}\napi-keys:\n  claude:\n    - name: a\n      base-url: {url}\n      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-a}}]\n    - name: b\n      base-url: {url}\n      models: [{{name: {MODEL}}}]\n      keys: [{{api-key: sk-fake-b}}]\n"
     )
 }
 

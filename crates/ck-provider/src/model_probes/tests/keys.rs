@@ -5,6 +5,9 @@ use crate::candidate::{admission, route_match};
 use crate::kimi_fixture::LogCapture;
 use crate::registry::dynamic::{Registry, global_aliases};
 
+#[path = "relay_keys.rs"]
+mod relay_keys;
+
 fn config(yaml: &str) -> (Arc<Config>, Vec<Arc<Credential>>) {
     let cfg = Arc::new(Config::parse(yaml).unwrap());
     let creds = crate::credentials::from_config(&cfg)
@@ -154,30 +157,26 @@ async fn meta_failed_list_keeps_builtins_and_warns() {
 }
 
 #[tokio::test]
-async fn meta_probes_skip_custom_bases_configured_models_and_unminted_sign_ins() {
+async fn meta_probes_skip_custom_and_unminted_sign_ins() {
     let up = upstream(|_| Reply::Answer(500, "")).await;
-    let (cfg, mut creds) = config(&format!(
-        "api-keys:\n  meta:\n  - base-url: {}/v1\n    keys: [{{api-key: mock-meta-relay}}]\n  - models: [{{name: only-this}}]\n    keys: [{{api-key: mock-meta-configured}}]\n",
-        up.base,
-    ));
-    assert_eq!(creds.len(), 2);
-    creds.push(meta_sign_in(
-        "meta-relay.json",
-        serde_json::json!({"type": "meta", "api_key": "mock-meta-relay-minted", "api_base_url": up.base}),
-    ));
-    creds.push(meta_sign_in(
-        "meta-unminted.json",
-        serde_json::json!({"type": "meta", "access_token": "dca:mock-unminted"}),
-    ));
+    let (cfg, _) = config("");
+    let creds = [
+        meta_sign_in(
+            "meta-relay.json",
+            serde_json::json!({"type": "meta", "api_key": "mock-meta-relay-minted", "api_base_url": up.base}),
+        ),
+        meta_sign_in(
+            "meta-unminted.json",
+            serde_json::json!({"type": "meta", "access_token": "dca:mock-unminted"}),
+        ),
+    ];
     let probes = probes_at(format!("{}/v1", up.base));
     probes.registered(&executors(), &creds, &cfg);
     assert!(lock(&probes.seen).is_empty());
-    assert_eq!(up.hits.load(Ordering::SeqCst), 0);
     let registry = Registry::build(&cfg, &creds);
-    for idx in [0, 2, 3] {
-        assert_eq!(registry.client_models(&creds[idx].id).count(), 11);
+    for c in &creds {
+        assert_eq!(registry.client_models(&c.id).count(), 11);
     }
-    assert_eq!(registry.client_models(&creds[1].id).collect::<Vec<_>>(), ["only-this"]);
 }
 
 #[tokio::test]
@@ -256,7 +255,7 @@ async fn openai_list_keeps_supported_main_ids() {
         "api-keys:\n  codex:\n  - base-url: https://api.openai.com/v1\n    keys: [{api-key: mock-openai}]\n  openai-compatibility:\n  - name: official\n    base-url: https://api.openai.com/v1\n    keys: [{api-key: mock-openai}]\n",
     );
     let clients = executors();
-    let probes = probes(&up);
+    let probes = probes_at(format!("{}/v1", up.base));
     probes.registered(&clients, &creds, &cfg);
     finished(&probes, &creds).await;
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
@@ -340,23 +339,6 @@ async fn failed_key_lists_leave_builtins() {
         assert_eq!(before.ids().collect::<Vec<_>>(), after.ids().collect::<Vec<_>>());
         probes.registered(&clients, &[], &cfg);
     }
-}
-
-#[tokio::test]
-async fn key_probes_skip_relays_and_groups_with_models() {
-    let up = upstream(|_| Reply::Answer(500, "")).await;
-    let (cfg, creds) = config(&format!(
-        "api-keys:\n  claude:\n  - base-url: {}\n    keys: [{{api-key: mock-relay}}]\n  - models: [{{name: only-this}}]\n    keys: [{{api-key: mock-configured}}]\n  codex:\n  - base-url: https://api.openai.com.example.test/v1\n    keys: [{{api-key: mock-other-host}}]\n",
-        up.base,
-    ));
-    assert_eq!(creds.len(), 3);
-    let probes = probes(&up);
-    probes.registered(&executors(), &creds, &cfg);
-    assert!(lock(&probes.seen).is_empty());
-    assert_eq!(up.hits.load(Ordering::SeqCst), 0);
-    let registry = Registry::build(&cfg, &creds);
-    assert!(registry.client_supports(&creds[0].id, "claude-3-5-haiku-20241022"));
-    assert_eq!(registry.client_models(&creds[1].id).collect::<Vec<_>>(), ["only-this"]);
 }
 
 #[tokio::test]

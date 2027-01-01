@@ -20,7 +20,7 @@ async fn prompt_service(native: bool, cooling: bool) -> (std::sync::Arc<Upstream
     if native {
         let key = if cooling { "fake-quota" } else { "fake-prompt" };
         tail.push_str(&format!(
-            "  codex:\n    - name: native\n      base-url: {}/v1\n      keys:\n        - api-key: {key}\n",
+            "  codex:\n    - name: native\n      base-url: {}/v1\n      models: [{{name: gpt-5.5}}]\n      keys:\n        - api-key: {key}\n",
             up.url
         ));
     }

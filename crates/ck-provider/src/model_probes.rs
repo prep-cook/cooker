@@ -41,7 +41,7 @@ impl ProbeKey {
     fn new(credential: &Credential, proxy: &str, account: u64) -> Self {
         Self {
             account,
-            base: base_url(credential),
+            base: Directory::for_key(credential).map_or_else(|| base_url(credential), |d| d.base.to_owned()),
             proxy: proxy.to_owned(),
         }
     }
@@ -122,14 +122,15 @@ impl Capabilities {
     }
 
     async fn fetch(&self, client: &wreq::Client, credential: &Credential, cfg: &Config, key: ProbeKey) -> Answer {
-        let token = if let Some(directory) = Directory::for_key(credential) {
-            directory.key(credential)
-        } else {
-            credential.str("access_token")
+        let directory = Directory::for_key(credential);
+        let token = directory
+            .map(|d| d.key(credential))
+            .or_else(|| credential.str("access_token"))
+            .unwrap_or_default()
+            .trim();
+        if token.is_empty() && !directory.is_some_and(|d| d.relay) {
+            return Err(ProbeError::MissingToken);
         }
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .ok_or(ProbeError::MissingToken)?;
         let token_hash = Sha256::digest(token.as_bytes()).into();
         let failure_key = (key.clone(), token_hash);
         loop {
@@ -179,9 +180,13 @@ impl Capabilities {
         }
         let probe = async {
             if let Some(directory) = Directory::for_key(credential) {
-                let base = directory.base_url();
+                let base = &key.base;
                 #[cfg(test)]
-                let base = self.key_base.as_deref().unwrap_or(base);
+                let base = if directory.relay {
+                    base
+                } else {
+                    self.key_base.as_deref().unwrap_or(base)
+                };
                 return directory.probe(client, base, token).await;
             }
             match credential.provider.as_str() {
@@ -238,6 +243,7 @@ fn base_url(credential: &Credential) -> String {
 
 struct Registration {
     provider: String,
+    relay: bool,
     account: AccountId,
     // A new account must not read the old account's cached probe for this credential ID.
     generation: u64,
@@ -348,6 +354,7 @@ impl Probes {
                 credential.id.clone(),
                 Registration {
                     provider: credential.provider.clone(),
+                    relay: Directory::for_key(credential).is_some_and(|d| d.relay),
                     account,
                     generation,
                     revision: credential.revision,
@@ -381,7 +388,12 @@ impl Probes {
             }
             Err(error) => {
                 if !r.warned {
-                    tracing::warn!(provider = %r.provider, credential = %id, ?error, "model probe failed");
+                    let message = if r.relay {
+                        "model probe failed; name the models in the group"
+                    } else {
+                        "model probe failed"
+                    };
+                    tracing::warn!(provider = %r.provider, credential = %id, ?error, "{message}");
                     r.warned = true;
                 }
                 let delay = if r.retries < FAST_RETRIES {
