@@ -25,6 +25,7 @@ impl Egress {
             explicit_block: false,
             start_origin: None,
             text: None,
+            responses_text: false,
             next_text: None,
         })?;
         let hash = self.responses_reasoning.hash(item.as_str());

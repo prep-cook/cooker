@@ -167,10 +167,23 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         };
         let part = doc.add(None, Value::Object)?;
         doc.append(parts, part)?;
-        if let Some(attrs) = doc.member(node, "attributes")? {
+        if super::native(doc, x)?
+            && let Some(attrs) = doc.member(node, "attributes")?
+        {
             doc.merge(part, attrs)?;
         }
-        part_type(doc, node, part, summary, thinking)?;
+        if !is(doc, node, "kind", "opaque")? || doc.member(part, "type")?.is_none() {
+            let kind = if is(doc, node, "kind", "refusal")? {
+                "refusal"
+            } else if summary {
+                "summary_text"
+            } else if thinking {
+                "reasoning_text"
+            } else {
+                "output_text"
+            };
+            doc.set(part, "type", Value::Text(kind))?;
+        }
         if is(doc, node, "kind", "opaque")? {
             doc.bind_origin(part, x, Some(OPAQUE_PART))?;
         } else {
@@ -478,27 +491,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
 fn drop_part(doc: &mut Document, item: usize, x: usize) -> Result<()> {
     if let Some((part, ..)) = find_part(doc, item, block_index(doc, x)?)? {
         doc.detach(doc.required(item, "content")?, part)?;
-    }
-    Ok(())
-}
-
-/// Gives a text part the empty members that native clients append deltas to. The native schema
-/// requires `annotations` on `output_text`, so a part whose source omitted it gets the empty array.
-fn initialize_part(doc: &mut Document, part: usize) -> Result<()> {
-    let (field, annotated) = if is(doc, part, "type", "output_text")? {
-        ("text", true)
-    } else if is(doc, part, "type", "refusal")? {
-        ("refusal", false)
-    } else if is(doc, part, "type", "reasoning_text")? || is(doc, part, "type", "summary_text")? {
-        ("text", false)
-    } else {
-        return Ok(());
-    };
-    if doc.member(part, field)?.is_none() {
-        doc.set(part, field, Value::Text(""))?;
-    }
-    if annotated && doc.member(part, "annotations")?.is_none() {
-        doc.set(part, "annotations", Value::Array)?;
     }
     Ok(())
 }

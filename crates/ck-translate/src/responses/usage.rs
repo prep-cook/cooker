@@ -56,7 +56,7 @@ pub(super) fn project(doc: &mut Document, usage: usize) -> Result<usize> {
         return Ok(value);
     }
     let result = doc.add(None, Value::Object)?;
-    for name in ["input_tokens", "output_tokens", "total_tokens", "input_uncached_tokens"] {
+    for name in ["input_tokens", "output_tokens", "total_tokens"] {
         super::move_field(doc, usage, name, result, name)?;
     }
     for (name, fields) in [

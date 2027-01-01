@@ -99,6 +99,63 @@ pub(super) fn web_search(doc: &Document, tool: usize) -> Result<Option<usize>> {
     Ok(None)
 }
 
+pub(super) fn search_sources(doc: &Document, x: usize) -> Result<bool> {
+    if is(doc, x, "original_protocol", "anthropic")? {
+        if let Some(tools) = tools(doc)? {
+            for tool in doc.children(tools)? {
+                if web_search(doc, tool)?.is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+    } else if is(doc, x, "original_protocol", "gemini")?
+        && let Some(tools) = doc.member(x, "tools")?
+    {
+        for group in doc.children(tools)? {
+            for key in ["googleSearch", "google_search"] {
+                if let Some(tool) = doc.member(group, key)?
+                    && matches!(doc.node(tool)?.value, Value::Object)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Responses omits the list of sources unless the client requests it.
+pub(super) fn write_search_include(doc: &Document, include: Option<usize>, e: &mut Encoder<'_, '_>) -> Result<()> {
+    const SOURCES: &str = "web_search_call.action.sources";
+    e.bytes(b",\"include\":[")?;
+    let mut comma = false;
+    let mut sources = false;
+    if let Some(include) = include
+        && matches!(doc.node(include)?.value, Value::Array)
+    {
+        for value in doc.children(include)? {
+            if matches!(doc.node(value)?.value, Value::String(_) | Value::Text(_)) && doc.string_is(value, SOURCES)? {
+                if sources {
+                    continue;
+                }
+                sources = true;
+            }
+            if comma {
+                e.bytes(b",")?;
+            }
+            doc.write(value, e)?;
+            comma = true;
+        }
+    }
+    if !sources {
+        if comma {
+            e.bytes(b",")?;
+        }
+        e.string(SOURCES)?;
+    }
+    e.bytes(b"]")
+}
+
 /// Whether `choice` forces web search by its declared name.
 pub(super) fn forces_web_search(doc: &Document, choice: usize) -> Result<bool> {
     if !is(doc, choice, "type", "function")? {

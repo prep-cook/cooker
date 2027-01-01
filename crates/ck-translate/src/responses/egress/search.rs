@@ -13,6 +13,18 @@ pub(super) fn split(doc: &Document, item: usize) -> Result<bool> {
         && is(doc, item, "type", "web_search_call")?)
 }
 
+pub(super) fn messages_citation(doc: &Document, x: usize) -> Result<bool> {
+    // Buffered Messages citations have their own kind; streamed citations carry source metadata.
+    if is(doc, doc.root(), "kind", "citations")? {
+        return has_web_citation(doc, doc.required(doc.root(), "value")?);
+    }
+    Ok(is(doc, doc.root(), "kind", "citation")?
+        && match doc.member(x, "source")? {
+            Some(source) => is(doc, source, "protocol", "anthropic")?,
+            None => false,
+        })
+}
+
 fn result_failed(doc: &Document, result: usize) -> Result<bool> {
     let error = |node| is(doc, node, "type", "web_search_tool_result_error");
     if matches!(doc.node(result)?.value, Value::Object) {
@@ -147,11 +159,20 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let At { node, x, item, .. } = at;
         let doc = &mut self.document;
         let (part, _, block) = find_part(doc, item, block_index(doc, x)?)?.ok_or(Error::Schema)?;
-        let annotations = match doc.member(part, "annotations")? {
+        let list = doc.member(part, "annotations")?;
+        let value = doc.required(node, "value")?;
+        let single = is(doc, node, "kind", "citation")?;
+        if self.foreign && single && !is(doc, value, "type", "web_search_result_location")? {
+            // Keep mixed citations in order once this block has a web citation to publish.
+            match list {
+                Some(list) if doc.origins(list)?.next().is_some() => {}
+                _ => return Ok(()),
+            }
+        }
+        let annotations = match list {
             Some(a) => a,
             None => doc.set(part, "annotations", Value::Array)?,
         };
-        let value = doc.required(node, "value")?;
         if is(doc, node, "kind", "citations")? && (doc.node(value)?.first.is_none() || has_web_citation(doc, value)?) {
             while let Some(citation) = doc.node(value)?.first {
                 doc.detach(value, citation)?;
@@ -163,7 +184,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             }
             return Ok(());
         }
-        if is(doc, node, "kind", "citation")? && web_citation(doc, annotations, value)? {
+        if single && web_citation(doc, annotations, value)? {
             return Ok(());
         }
         doc.detach(node, value)?;

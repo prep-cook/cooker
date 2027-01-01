@@ -418,15 +418,11 @@ async fn public_clients_reach_the_interactions_upstream() {
             assert!(ours["id"].as_str().is_some_and(|id| !id.is_empty()));
             ours["id"] = Value::Null;
             go["id"] = Value::Null;
-        }
-        if s["source"] == "openai-response" {
-            let uncached = if name == "int_responses_client_stream" { 3 } else { 16 };
-            go["usage"]["input_uncached_tokens"] = json!(uncached);
             go["usage"]["input_tokens_details"]["cache_write_tokens"] = json!(0);
-            if name == "int_responses_client_stream" {
-                assert_eq!(go["usage"]["output_tokens_details"], json!({"reasoning_tokens":0}));
-                go["usage"].as_object_mut().unwrap().remove("output_tokens_details");
-            }
+        }
+        if name == "int_responses_client_stream" {
+            assert_eq!(go["usage"]["output_tokens_details"], json!({"reasoning_tokens":0}));
+            go["usage"].as_object_mut().unwrap().remove("output_tokens_details");
         }
         if name == "usage_responses_execute_interactions" {
             assert_eq!(go["usage"]["output_tokens"], json!(30));

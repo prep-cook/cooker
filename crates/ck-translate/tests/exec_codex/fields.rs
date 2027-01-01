@@ -89,6 +89,23 @@ async fn requested_web_search_results_stay_in_include() {
 }
 
 #[tokio::test]
+async fn messages_web_search_adds_sources_beside_encrypted_reasoning() {
+    let body = json!({"model":"client-model","max_tokens":100,"messages":[{"role":"user","content":"hi"}],
+        "tools":[{"type":"web_search_20250305","name":"web_search"}]});
+    let upload = sent(Login::ChatGpt, "anthropic", &body).await;
+    assert!(
+        upload["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"web_search"}))
+    );
+    assert_eq!(
+        upload["include"],
+        json!(["reasoning.encrypted_content", "web_search_call.action.sources"])
+    );
+}
+
+#[tokio::test]
 async fn inline_audio_is_a_data_url_on_the_chatgpt_backend_only() {
     let body = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "listen"},

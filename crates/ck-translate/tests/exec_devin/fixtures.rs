@@ -390,18 +390,12 @@ fn assert_client_meaning(name: &str, fx: &Value, outcome: &Outcome) {
             }
         }
         "responses-nonstream" | "responses-stream" | "responses-stream-ordering" => {
-            // Canonical counters keep the cache write reported by Connect and expose the
-            // uncached input. No reasoning-specific count was reported in these fixtures.
-            let task = &mut want["usage"];
-            assert_eq!(task["output_tokens_details"], json!({"reasoning_tokens":0}));
-            task.as_object_mut().unwrap().remove("output_tokens_details");
-            let (uncached, writes) = if name == "responses-stream-ordering" {
-                (3, 0)
-            } else {
-                (11, 2)
-            };
-            task["input_uncached_tokens"] = json!(uncached);
-            task["input_tokens_details"]["cache_write_tokens"] = json!(writes);
+            // No reasoning-specific count was reported in these fixtures.
+            let usage = &mut want["usage"];
+            assert_eq!(usage["output_tokens_details"], json!({"reasoning_tokens":0}));
+            usage.as_object_mut().unwrap().remove("output_tokens_details");
+            usage["input_tokens_details"]["cache_write_tokens"] =
+                json!(if name == "responses-stream-ordering" { 0 } else { 2 });
         }
         "chat-stream-max-tokens" | "chat-nonstream-content-filter" => {
             assert_eq!(
