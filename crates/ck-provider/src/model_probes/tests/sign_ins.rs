@@ -174,6 +174,7 @@ async fn xai_unites_api_and_chat_but_only_registers_known_aliases() {
         "grok-4.3",
         "grok-tts",
         "grok-voice-tts-1.0",
+        "grok-stt",
         "grok-imagine-image-quality",
         "grok-imagine-video-1.5-preview",
     ] {

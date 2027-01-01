@@ -134,6 +134,7 @@ Backend endpoints with no frontend caller:
 
 | Endpoint | Caller | Reason |
 | --- | --- | --- |
+| `POST /v1/audio/transcriptions` | Inference API clients | Transcribes client uploads; the dashboard does not submit inference requests. |
 | Rows in `tools/api-allowlist.json` of `prep-cook/gnocchi` | Per-row CLI, provider callback, other admin client or equivalent dashboard operation | The authoritative method/path/reason list consumed by check-api; migrate its entries with their routes. |
 
 Intentional designs that look like defects:

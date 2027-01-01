@@ -53,7 +53,7 @@ fn routing_model(model: &str) -> Option<&'static str> {
 }
 
 /// `speechModelBase`: no provider prefix, no `(...)` suffix, lower case.
-fn model_base(model: &str) -> String {
+pub(super) fn model_base(model: &str) -> String {
     let mut model = trim(model);
     let lower = model.go_lower();
     if let Some(prefix) = ["xai/", "x-ai/", "grok/"].into_iter().find(|p| lower.starts_with(p)) {

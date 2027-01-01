@@ -16,4 +16,5 @@ pub(crate) mod openai;
 pub(crate) mod responses_state;
 pub(crate) mod sanitize;
 pub(crate) mod speech;
+pub(crate) mod transcription;
 pub(crate) mod videos;

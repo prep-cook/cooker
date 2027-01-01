@@ -144,7 +144,8 @@ impl Publisher {
         })
     }
 
-    pub(crate) fn capacity(&self, emitter: &Emitter) -> Result<usize> {
+    /// The most payload bytes the next data record can hold.
+    pub fn capacity(&self, emitter: &Emitter) -> Result<usize> {
         emitter.data_capacity(self.scope, self.index, self.offset)
     }
 

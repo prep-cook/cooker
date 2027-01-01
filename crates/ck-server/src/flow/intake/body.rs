@@ -21,16 +21,18 @@ pub(super) async fn read_input(
     registry: &Registry,
 ) -> Result<ReadInput, Box<Response>> {
     let config = snapshot.view.config();
-    let form_type = if matches!(
-        call.protocol,
+    let form_type = match call.protocol {
         Protocol::Image {
             mode: ck_translate::images::Mode::Edit,
             ..
-        }
-    ) {
-        crate::inference::images::edit_content_type(&call.headers)?
-    } else {
-        None
+        } => crate::inference::images::edit_content_type(&call.headers)?,
+        Protocol::Transcription => Some(
+            call.headers
+                .get(axum::http::header::CONTENT_TYPE)
+                .map(|value| String::from_utf8_lossy(value.as_bytes()))
+                .unwrap_or_default(),
+        ),
+        _ => None,
     };
     let body = match input {
         Input::Http { limit, req } => {
@@ -184,10 +186,27 @@ impl Entity {
                     ..self
                 }
             }
+            Protocol::Transcription => return self.transcription(form_type.unwrap_or_default()),
             Protocol::Image { mode, .. } => return self.image(mode, form_type, registry),
             _ => self,
         })
     }
+    fn transcription(self, content_type: &str) -> Result<Self, Box<Response>> {
+        let upload = crate::inference::transcription::request(content_type, &self.body)
+            .map_err(|message| Box::new(respond::error_detail(400, &message, "invalid_request_error")))?;
+        let asked = Some(upload.model.clone());
+        Ok(Self {
+            body: Bytes::new(),
+            model: ck_provider::xai_media::TRANSCRIPTION_MODEL.into(),
+            asked,
+            media: client::MediaInput {
+                transcription: Some(upload),
+                ..Default::default()
+            },
+            ..self
+        })
+    }
+
     fn image(
         self,
         mode: ck_translate::images::Mode,

@@ -5595,6 +5595,16 @@
   ],
   "xai": [
     {
+      "id": "grok-stt",
+      "object": "model",
+      "created": 1798761600,
+      "owned_by": "xai",
+      "type": "xai",
+      "display_name": "Grok STT",
+      "name": "grok-stt",
+      "description": "Transcribes audio."
+    },
+    {
       "id": "grok-4.7",
       "native_capabilities": {
         "web_search": true

@@ -78,7 +78,10 @@ fn discovered(c: &Credential, mut models: Vec<Spec>) -> Vec<Spec> {
                 "codex" => m.id.starts_with("gpt-image-"),
                 "xai" => matches!(
                     m.id.as_str(),
-                    "grok-tts" | "grok-voice-tts-1.0" | crate::xai_media::IMAGE_QUALITY_MODEL
+                    "grok-tts"
+                        | "grok-voice-tts-1.0"
+                        | crate::xai_media::IMAGE_QUALITY_MODEL
+                        | crate::xai_media::TRANSCRIPTION_MODEL
                 ),
                 _ => false,
             }

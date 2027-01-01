@@ -36,6 +36,7 @@ pub fn router(rt: Arc<Runtime>) -> Router {
         .route("/v1/videos/{video_id}/content", get(flow::video_poll))
         .route("/v1/audio/speech", post(flow::speech))
         .route("/v1/tts", post(flow::speech))
+        .route("/v1/audio/transcriptions", post(flow::speech))
         .route("/v1/chat/completions", post(flow::chat_completions))
         // xAI deferred Chat poll.
         .route(

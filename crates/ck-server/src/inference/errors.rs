@@ -237,7 +237,11 @@ pub fn claude(failure: &Failure) -> Response {
                 && !error.upstream
                 && !(error.scope == FailureScope::Request && error.status < 500)
         }
-        Failure::UnknownModel(_) | Failure::ImageOnly(_) | Failure::SpeechOnly(_) | Failure::Cooldown { .. } => false,
+        Failure::UnknownModel(_)
+        | Failure::ImageOnly(_)
+        | Failure::SpeechOnly(_)
+        | Failure::TranscriptionOnly(_)
+        | Failure::Cooldown { .. } => false,
         Failure::Unavailable { .. } => true,
     };
     write(failure, false, |status, text| {

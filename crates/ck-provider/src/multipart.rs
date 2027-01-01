@@ -407,6 +407,11 @@ impl Writer {
 
     /// `CreatePart`: headers sorted by name, each value on its own line.
     pub fn part(&mut self, headers: &[(String, Vec<u8>)], body: &[u8]) {
+        self.start_part(headers);
+        self.out.extend_from_slice(body);
+    }
+
+    fn start_part(&mut self, headers: &[(String, Vec<u8>)]) {
         if self.parts > 0 {
             self.out.extend_from_slice(b"\r\n");
         }
@@ -422,7 +427,19 @@ impl Writer {
             self.out.extend_from_slice(b"\r\n");
         }
         self.out.extend_from_slice(b"\r\n");
-        self.out.extend_from_slice(body);
+    }
+
+    /// Reserve the final file's body and closing delimiter before decoding its bytes.
+    pub(crate) fn final_file(&mut self, field: &str, name: &str, mime: &str, size: usize) -> &mut Vec<u8> {
+        self.start_part(&[
+            (
+                "Content-Disposition".into(),
+                file_content_disposition(field, name).into_bytes(),
+            ),
+            ("Content-Type".into(), mime.as_bytes().to_vec()),
+        ]);
+        self.out.reserve_exact(size + self.boundary.len() + 8);
+        &mut self.out
     }
 
     /// `WriteField`.

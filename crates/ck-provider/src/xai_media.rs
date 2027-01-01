@@ -36,6 +36,9 @@ pub(crate) use jobs::{Admission, jobs_full, unknown_job};
 pub(crate) use jobs::{JobKind, JobTable};
 mod image_jobs;
 mod speech;
+mod transcription;
+pub use transcription::TranscriptionIngress;
+pub const TRANSCRIPTION_MODEL: &str = "grok-stt";
 use speech::{speech_model_unavailable, speech_voice};
 mod media_call;
 use media_call::MediaCall;
@@ -45,9 +48,10 @@ pub(crate) use media_call::media_base_url;
 mod deferred_chat;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SendKind {
+enum SendKind<'a> {
     JobCreate,
     Speech,
+    Transcription(&'a str),
     Regular,
 }
 
@@ -72,6 +76,7 @@ pub(crate) fn check(view: RequestView<'_>, media: Media) -> codec::Result<()> {
         Media::ImageGenerate | Media::ImageEdit => media_exec::check_images(view, images::Destination::Xai),
         Media::ImageRetrieve => media_exec::check_image_retrieve(view),
         Media::Speech => media_exec::check_speech(view, audio::Destination::Xai),
+        Media::Transcription => transcription::check(view),
         Media::ChatDeferredCreate | Media::ChatDeferredRetrieve => deferred_chat::check(view, media),
         media => match media_exec::video_action(media) {
             Some(action) => video::check_request(view.document, action, video::Dialect::Xai),
@@ -102,6 +107,7 @@ impl XaiExecutor {
         let (status, headers, body, ingress) = match media {
             Media::ImageGenerate | Media::ImageEdit => self.image_submit(&call, streams, media).await?,
             Media::Speech => self.speech(&call, streams).await?,
+            Media::Transcription => self.transcribe(&call, streams).await?,
             Media::ImageRetrieve => self.image_poll(&call, streams).await?,
             Media::VideoContent => self.video_content(&call, streams).await?,
             media => self.video(&call, streams, media).await?,
@@ -201,16 +207,20 @@ impl XaiExecutor {
         method: wreq::Method,
         path: &str,
         body: Option<Vec<u8>>,
-        kind: SendKind,
+        kind: SendKind<'_>,
     ) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
         let speech = kind == SendKind::Speech;
-        let url = endpoint(&media_base_url(credential, speech), path);
+        let compact = speech || matches!(kind, SendKind::Transcription(_));
+        let url = endpoint(&media_base_url(credential, compact), path);
         crate::endpoint_url::new_request(&url)?;
         if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
             return Err(error);
         }
-        let headers = call.headers(speech);
+        let mut headers = call.headers(speech);
+        if let SendKind::Transcription(content_type) = kind {
+            headers.set("Content-Type", content_type);
+        }
         let client = self.clients.for_credential(credential, call.cfg);
         let usage = call.request.client.usage;
         let capture = wire::Capture::on(

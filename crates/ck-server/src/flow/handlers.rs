@@ -35,8 +35,9 @@ pub(crate) async fn speech(
     limit: Limit,
     req: axum::extract::Request,
 ) -> Response {
-    let protocol = Protocol::Speech {
-        tts: req.uri().path() == "/v1/tts",
+    let protocol = match req.uri().path() {
+        "/v1/audio/transcriptions" => Protocol::Transcription,
+        path => Protocol::Speech { tts: path == "/v1/tts" },
     };
     handle(protocol, None, rt, caller, headers, limit, req).await
 }

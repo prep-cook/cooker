@@ -425,7 +425,7 @@ mod tests {
                 ("codex-pro", 14),
                 ("kimi", 12),
                 ("antigravity", 15),
-                ("xai", 15),
+                ("xai", 16),
                 ("meta", 11),
                 ("copilot", 33),
             ]

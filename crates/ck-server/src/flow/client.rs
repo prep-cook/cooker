@@ -27,6 +27,7 @@ use crate::inference::{
 pub(super) struct MediaInput {
     pub(super) echo: Option<Vec<u8>>,
     pub(super) parts: Option<Vec<ck_provider::multipart::Part>>,
+    pub(super) transcription: Option<ck_translate::audio::transcription::Upload>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ pub(crate) enum Protocol {
     Speech {
         tts: bool,
     },
+    Transcription,
     ImagePoll,
     Image {
         mode: images::Mode,
@@ -140,6 +142,7 @@ impl Protocol {
             Self::ImagePoll => "/v1/images/{request_id}",
             Self::Speech { tts: false } => "/v1/audio/speech",
             Self::Speech { tts: true } => "/v1/tts",
+            Self::Transcription => "/v1/audio/transcriptions",
             Self::Image {
                 mode: images::Mode::Generate,
                 ..
@@ -158,6 +161,7 @@ impl Protocol {
             | Self::DeferredPoll
             | Self::Video(_)
             | Self::Speech { .. }
+            | Self::Transcription
             | Self::ImagePoll
             | Self::Search { .. }
             | Self::Image { .. } => Format::OpenAI,
@@ -193,9 +197,12 @@ impl Protocol {
                 false,
                 crate::http::gojson::gjson_string(claude::peek(&body).get("model")),
             ),
-            Self::DeferredPoll | Self::Video(_) | Self::Speech { .. } | Self::ImagePoll | Self::Search { .. } => {
-                (false, url_model.unwrap_or_default())
-            }
+            Self::DeferredPoll
+            | Self::Video(_)
+            | Self::Speech { .. }
+            | Self::Transcription
+            | Self::ImagePoll
+            | Self::Search { .. } => (false, url_model.unwrap_or_default()),
             Self::Gemini { stream, .. } | Self::Image { stream, .. } => (stream, url_model.unwrap_or_default()),
             // A missing/literal-false stream
             // selects JSON. Restore the catalog's encoded model name in the upload as well.
@@ -227,6 +234,7 @@ impl Protocol {
             | Self::ResponsesCompact { .. }
             | Self::ResponsesCount
             | Self::Speech { .. }
+            | Self::Transcription
             | Self::ImagePoll
             | Self::Search { .. }
             | Self::Image { .. } => claude::read_failed(rejection),
@@ -248,6 +256,7 @@ impl Protocol {
             | Self::ResponsesCompact { .. }
             | Self::ResponsesCount
             | Self::Speech { .. }
+            | Self::Transcription
             | Self::ImagePoll
             | Self::Search { .. }
             | Self::Image { .. } => respond::error_detail(status, &message, "invalid_request_error"),
@@ -321,6 +330,7 @@ impl Protocol {
             | Self::ResponsesCompact { .. }
             | Self::ResponsesCount
             | Self::Speech { .. }
+            | Self::Transcription
             | Self::ImagePoll
             | Self::Search { .. }
             | Self::Image { .. } => errors::openai(failure),
@@ -334,6 +344,7 @@ impl Protocol {
             Self::DeferredCreate => Operation::Media(Media::ChatDeferredCreate),
             Self::DeferredPoll => Operation::Media(Media::ChatDeferredRetrieve),
             Self::Speech { .. } => Operation::Media(Media::Speech),
+            Self::Transcription => Operation::Media(Media::Transcription),
             Self::Video(route) => ck_translate::video::operation(route.action()),
             Self::ImagePoll => Operation::Media(Media::ImageRetrieve),
             Self::Image { mode, .. } => Operation::Media(match mode {
@@ -412,6 +423,12 @@ impl Protocol {
             Self::Video(route) => {
                 ck_translate::video::request(upload, identity, route.action(), job, body, media.echo.as_deref())
             }
+            Self::Transcription => ck_translate::audio::transcription::request(
+                upload,
+                store,
+                identity,
+                media.transcription.ok_or(codec::Error::Schema)?,
+            ),
             Self::Speech { .. } => {
                 ck_translate::audio::request(upload, identity, body, crate::inference::speech::DECODED_LIMIT)
             }
@@ -503,29 +520,8 @@ impl Protocol {
                 handle,
                 Some(identity),
             ))),
-            Self::Speech { .. } => Egress::Audio(Box::new(ck_translate::audio::Egress::new(handle, Some(identity)))),
+            Self::Speech { .. } | Self::Transcription => self.audio_egress(handle, identity),
             Self::Responses { .. } => return Err(codec::Error::Schema),
-        })
-    }
-
-    fn image_egress(self, handle: &mut Writer, identity: Identity) -> codec::Result<Egress> {
-        let (format, delivery) = match self {
-            Self::ImagePoll => (images::Format::Json, images::Delivery::Base64),
-            Self::Image { mode, stream, delivery } => {
-                let format = match (stream, mode) {
-                    (false, _) => images::Format::Json,
-                    (true, images::Mode::Generate) => images::Format::GenerationEvents,
-                    (true, images::Mode::Edit) => images::Format::EditEvents,
-                };
-                (format, delivery)
-            }
-            _ => unreachable!(),
-        };
-        let egress = Box::new(images::Egress::new(handle, Some(identity), format, delivery)?.on_drop(left_out::images));
-        Ok(if self == Self::ImagePoll {
-            Egress::ImagePoll(egress)
-        } else {
-            Egress::Images(egress)
         })
     }
 }
