@@ -140,7 +140,11 @@ pub(crate) struct Credential {
     pub(crate) verification_url: Option<String>,
     /// Successful requests since the server started.
     pub(crate) success: u64,
-    /// Whether the document declares a quota request of its own.
+    /// The latest successful quota read, kept in memory for this sign-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub(crate) reported_quota: Option<crate::management::api::quota_probe::CredentialQuota>,
+    /// Whether the server can fetch the account's quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub(crate) supports_quota: Option<bool>,

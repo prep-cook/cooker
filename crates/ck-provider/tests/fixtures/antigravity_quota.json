@@ -1,0 +1,27 @@
+{
+  "load": {
+    "currentTier": {
+      "id": "free-tier",
+      "name": "Antigravity"
+    },
+    "paidTier": {
+      "id": "g1-plus-tier"
+    }
+  },
+  "daily": {
+    "groups": [
+      {
+        "displayName": "Gemini Models",
+        "buckets": [
+          {
+            "bucketId": "gemini-weekly",
+            "displayName": "Weekly Limit Remaining",
+            "window": "weekly",
+            "remainingFraction": 0.9738624,
+            "resetTime": "2027-01-06T09:10:24Z"
+          }
+        ]
+      }
+    ]
+  }
+}

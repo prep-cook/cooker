@@ -31,6 +31,7 @@ pub(super) struct Finalizer {
     /// Whether the attempt is read on for its usage after its client left (`Run::drains`).
     pub(super) drains: bool,
     pub(super) private: bool,
+    pub(super) account_test: bool,
     pub(super) http_only: bool,
     pub(super) identity: Identity,
     /// The request's context for the executor.

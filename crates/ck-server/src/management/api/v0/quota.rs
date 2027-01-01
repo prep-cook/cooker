@@ -1,25 +1,25 @@
-//! `POST /admin/v0/credentials/{id}/quota/fetch` (Go `FetchCredentialQuota`): runs the
-//! credential's declarative `quota_probe` (management/api/quota_probe.rs).
+//! Fetch a credential quota and remember its last successful reading.
 
 use std::sync::Arc;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::response::Json;
-use serde_json::Value;
+use ck_provider::reported_quota::Failure;
 
 use super::Errors;
 use crate::management::api::Management;
 use crate::management::api::admin::AdminError;
-use crate::management::api::quota_probe::{self, CredentialQuota};
+use crate::management::api::quota_probe::CredentialQuota;
+use crate::reported_quota::Error;
 
 /// Ask a credential's provider for its quota
 ///
-/// Runs the request that the credential's `quota_probe` metadata declares, with the
-/// credential's token for `$TOKEN$` and through its proxy, and reads the answer as a
-/// quota. An answer body over 64 MiB is refused.
-///
-/// No precondition: the server stores nothing and changes no resource.
+/// Runs the credential's declared `quota_probe` when usable, otherwise the built-in
+/// reader for signed-in Antigravity, xAI, Kimi and Kimi AI accounts. The built-in
+/// reader uses fixed provider hosts and refuses bodies over 1 MiB. A successful
+/// reading also appears as `reported_quota` in the credential list until restart,
+/// removal or a new sign-in. No precondition is required.
 #[utoipa::path(
     post,
     path = "/admin/v0/credentials/{id}/quota/fetch",
@@ -42,16 +42,29 @@ pub(crate) async fn fetch_credential_quota(
     let refuse = |status, code, detail: &str| AdminError::new(&state, status, code, detail);
     let auth = id
         .ok()
-        .and_then(|Path(id)| state.rt.store().snapshot().into_iter().find(|c| c.id == id))
+        .and_then(|Path(id)| state.rt.store().get(&id))
         .ok_or_else(|| refuse(404, "not_found", "auth not found"))?;
-    // Go: the declarative quota probe, when the metadata declares one.
-    if let Some(probe) = auth.metadata.get("quota_probe").and_then(Value::as_object) {
-        match quota_probe::execute(&state, &auth, probe).await {
-            Some(Ok(quota)) => return Ok(Json(quota)),
-            Some(Err(e)) => return Err(refuse(502, "quota.probe_failed", &format!("quota probe failed: {e}"))),
-            None => {}
-        }
-    }
-    let detail = "no quota provider available for credential";
-    Err(refuse(501, "quota.no_provider", detail))
+    state
+        .rt
+        .fetch_quota(&auth)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            Error::Unsupported => refuse(501, "quota.no_provider", "no quota provider available for credential"),
+            Error::Declared(e) => refuse(502, "quota.probe_failed", &format!("quota probe failed: {e}")),
+            Error::BuiltIn(Failure::ProbeFailed | Failure::RequestFailed) => {
+                refuse(502, "quota.probe_failed", "could not read quota from the provider")
+            }
+            Error::BuiltIn(Failure::TokenRefused) => refuse(
+                502,
+                "quota.token_refused",
+                "the provider refused the quota request's token",
+            ),
+            Error::BuiltIn(Failure::ProviderStatus(status)) => refuse(
+                502,
+                "quota.provider_status",
+                &format!("provider returned HTTP {status}"),
+            ),
+            Error::BuiltIn(Failure::VerificationRequired(link)) => AdminError::quota_verification(&state, link),
+        })
 }

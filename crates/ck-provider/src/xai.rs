@@ -29,7 +29,7 @@ pub const PROVIDER: &str = "xai";
 /// `scanner.Buffer(nil, 52_428_800)`.
 pub(crate) const MAX_LINE: usize = 52_428_800;
 /// Keep in sync with the Grok CLI version the chat proxy expects (`xaiClientVersionValue`).
-const CLIENT_VERSION: &str = "1.0.122";
+pub(crate) const CLIENT_VERSION: &str = "1.0.122";
 
 /// Go `url.Parse(raw)` succeeds with an `http` or `https` scheme and a host (the video
 /// content URL check of the videos handler).

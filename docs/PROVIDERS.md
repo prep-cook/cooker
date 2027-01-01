@@ -123,6 +123,12 @@ A `models` entry with an `alias` sets a per-file model alias in any auth file, t
 
 A `codex` API-key group with `base-url: https://api.openai.com/v1` supports token counting for Responses, Messages and Gemini clients. Codex sign-ins and other Codex base URLs do not count. If both a sign-in and an eligible key serve the model, the key handles the count.
 
+## Quota of signed-in accounts
+
+With `oauth.auto-quota` on (the default), cooker reads quota in the background for Antigravity, xAI, Kimi and Kimi AI accounts. An upstream response, including a 429, can start a read. Cooker skips it if a read is underway or less than 15 minutes have passed since the last attempt. It does not poll idle accounts and runs at most four reads at a time. Reads do not count as inference or change cooldowns. After a failure, the same interval applies and the last good result stays available.
+
+The built-in readers use fixed provider hosts through the account's proxy, with a 1 MiB body limit and a 15-second timeout per request. Antigravity asks for the project and tier, then checks the daily quota host and falls back to the main host when Gemini buckets are missing. xAI reads credits, billing and the subscription tier. Kimi uses its sign-in domain's usage endpoint. A usable declared `quota_probe` takes precedence. See [Probes and quota](API.md#probes-and-quota) for manual reads and the result format.
+
 ## Models of account sign-ins
 
 These settings are under `oauth` and apply to account sign-ins, not to API keys. Each is a map keyed by provider, such as `claude`, `codex`, `vertex` or `kimi`.

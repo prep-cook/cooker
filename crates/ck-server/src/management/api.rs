@@ -24,7 +24,7 @@ use crate::store::config_store::ConfigStore;
 
 mod access;
 pub(crate) mod admin;
-mod api_call;
+pub(crate) mod api_call;
 mod auth_files;
 mod auth_index;
 mod configuration;
@@ -35,7 +35,7 @@ mod oauth;
 pub mod observability;
 mod origin;
 mod passkeys;
-mod quota_probe;
+pub(crate) mod quota_probe;
 mod reconcile;
 mod session;
 mod siwc;
@@ -72,7 +72,6 @@ pub struct Management {
     /// `CreatedAt`/`UpdatedAt` for them; the store keeps no timestamps).
     pub(crate) runtime_seen: Mutex<std::collections::HashMap<String, auth_files::RuntimeSeen>>,
     /// Go net/http clients by proxy for probes.
-    pub(crate) clients: ck_provider::proxy::GoClients,
     pub(crate) latest_release_url: std::borrow::Cow<'static, str>,
     pub(crate) update_check_disabled: bool,
     // No task or expiry timer: allocated only after a successful, explicit check.
@@ -247,7 +246,6 @@ impl Management {
             testing_accounts: Mutex::default(),
             disabled_via_api: Mutex::default(),
             runtime_seen: Mutex::default(),
-            clients: ck_provider::proxy::GoClients::new(ck_provider::proxy::Hooks::default()),
             latest_release_url,
             update_check_disabled,
             latest_release: tokio::sync::Mutex::new(None),

@@ -139,7 +139,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },
@@ -152,7 +152,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"subscription\":{\"plan\":\"team\",\"tier_name\":\"Gold\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[{\"display_name\":\"Usage\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.75,\"reset_time\":\"soon\",\"description\":\"\"},{\"window\":\"day\",\"remaining_fraction\":0.1,\"reset_time\":\"\",\"description\":\"d\"}]},{\"display_name\":\"Literal name\",\"buckets\":[{\"window\":\"monthly\",\"remaining_fraction\":0.75,\"reset_time\":\"later\",\"description\":\"just text\"},{\"window\":\"weekly\",\"remaining_fraction\":0.25,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"team\",\"tier_name\":\"Gold\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[{\"display_name\":\"Usage\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.75,\"reset_time\":\"soon\",\"description\":\"\"},{\"window\":\"day\",\"remaining_fraction\":0.1,\"description\":\"d\"}]},{\"display_name\":\"Literal name\",\"buckets\":[{\"window\":\"monthly\",\"remaining_fraction\":0.75,\"reset_time\":\"later\",\"description\":\"just text\"},{\"window\":\"weekly\",\"remaining_fraction\":0.25,\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },
@@ -221,7 +221,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },
@@ -302,7 +302,7 @@
         "status": 200,
         "content_type": "application/json",
         "version_headers": true,
-        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[{\"display_name\":\"\",\"buckets\":[{\"window\":\"\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}"
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[{\"display_name\":\"\",\"buckets\":[{\"remaining_fraction\":0.5,\"description\":\"\"}]}],\"server_time_offset_ms\":0}"
       }
     },
     {
@@ -314,7 +314,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"summary\":[{\"key\":\"b\",\"label\":\"B\",\"value\":2.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"summary\":[{\"key\":\"b\",\"label\":\"B\",\"value\":2.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },
@@ -355,7 +355,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },
@@ -409,7 +409,7 @@
       "result": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"subscription\":{\"plan\":\"paid\",\"tier_name\":\"\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[],\"server_time_offset_ms\":0}",
+        "body": "{\"observed_at\":\"2027-01-01T00:00:00Z\",\"subscription\":{\"plan\":\"paid\",\"tier_name\":\"\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[],\"server_time_offset_ms\":0}",
         "version_headers": true
       }
     },

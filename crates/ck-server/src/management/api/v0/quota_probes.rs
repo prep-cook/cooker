@@ -128,8 +128,7 @@ fn prepare(state: &Management, mut req: ProbeRequest) -> Result<Outgoing, Refusa
                 .find(|c| credentials::auth_index(c) == auth_index)
         })
         .flatten();
-    // ponytail: Go refreshes antigravity, meta and xai tokens here when due; those
-    // providers have no executor in cooker yet, so their stored token is used.
+    // An arbitrary destination does not choose a provider renewal flow.
     let token = credential.as_deref().map(token_for).unwrap_or_default();
     let unknown = !auth_index.is_empty() && credential.is_none();
     substitute(&mut req, &token, unknown)?;
@@ -151,7 +150,7 @@ fn prepare(state: &Management, mut req: ProbeRequest) -> Result<Outgoing, Refusa
         }
         header.set(&key, value);
     }
-    let client = client_for(state, credential.as_deref(), &request_proxy).ok_or(failed("request failed"))?;
+    let client = client_for(&state.rt, credential.as_deref(), &request_proxy).ok_or(failed("request failed"))?;
     let body = (!req.data.is_empty()).then(|| Bytes::from(req.data));
     Ok(Outgoing {
         client,

@@ -457,6 +457,9 @@ fn examples(answers: &[Answer]) -> String {
                 // The renewed document includes the time of the grant.
                 body["document_hash"] = "0".repeat(64).into();
             }
+            if answer.operation == "fetchCredentialQuota" && answer.status == 200 {
+                body["observed_at"] = "2027-01-01T00:00:00Z".into();
+            }
             body
         });
     }

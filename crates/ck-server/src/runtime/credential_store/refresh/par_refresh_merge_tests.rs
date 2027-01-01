@@ -190,7 +190,7 @@ async fn a_refresh_under_an_old_registration_is_refused_by_the_first_write() {
     let mut patch = MetadataPatch::default();
     patch.set.insert("access_token".into(), "p2".into());
     let fence = RefreshFence { registered };
-    let committed = commit_refresh(&f.rt.store, "claude.json", &current, fence, &patch);
+    let committed = commit_refresh(&f.rt.store, "claude.json", &current, fence, &patch, true);
     assert!(matches!(committed, Err(PatchError::NotFound)));
     assert_eq!(f.current("claude.json").str("access_token"), Some("sk-ant-oat-b-fake"));
 }

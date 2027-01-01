@@ -341,6 +341,7 @@
     "oauth": {
       "fields": {
         "auth-auto-refresh-workers": "int",
+        "auto-quota": "bool",
         "model-alias": {
           "map": {
             "list": {

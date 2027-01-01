@@ -90,6 +90,7 @@ pub(crate) struct Rejections {
 }
 
 pub struct CredentialStore {
+    pub(crate) quota_reports: crate::reported_quota::Reports,
     inner: RwLock<Inner>,
     /// The provider rules of the installed configuration (the per-account cooling switch of
     /// the old `Policy`); the runtime replaces them on every publication.
@@ -166,6 +167,8 @@ pub(crate) struct Registered {
 pub(crate) enum RefreshTrigger {
     /// The credential crossed the executor's ordinary preparation deadline.
     Due,
+    /// A quota read needs an ordinary refresh but cannot block the account on failure.
+    Quota,
     /// An upstream 401 rejected this exact credential revision while it was not due.
     Unauthorized,
 }
@@ -232,7 +235,7 @@ impl CredentialStore {
             Arc::make_mut(&mut inner.creds).push(Arc::new(cred));
         }
         let mut registrations = HashMap::new();
-        register_change(&mut registrations, &[], &inner.creds);
+        register_change(&mut registrations, &[], &inner.creds, |_| {});
         Arc::new(Self {
             inner: RwLock::new(inner),
             rules: RwLock::new(Arc::new(rules)),
@@ -258,6 +261,7 @@ impl CredentialStore {
             live_sockets: Mutex::default(),
             error_events: std::sync::OnceLock::new(),
             registrations: Mutex::new(registrations),
+            quota_reports: Default::default(),
             suspending: Mutex::default(),
         })
     }

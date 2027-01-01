@@ -115,6 +115,26 @@ fn keyed() -> BoxFuture<'static, Served> {
     async { seeded() }.boxed()
 }
 
+fn with_auto_quota_off() -> BoxFuture<'static, Served> {
+    async {
+        let server = seeded();
+        commit(
+            &server,
+            Op::Put {
+                kind: "setting".into(),
+                id: "oauth".into(),
+                spec: json!({"auto-quota": false}),
+                ord: None,
+                description: None,
+                if_rev: None,
+                if_absent: true,
+            },
+        );
+        server
+    }
+    .boxed()
+}
+
 fn current() -> BoxFuture<'static, Served> {
     async { matching(seeded(), 0) }.boxed()
 }
@@ -319,7 +339,13 @@ pub(super) const CONFIG: &[Case] = &[
     case("applyConfig", 412, APPLY, NO_OPS, stale),
     case("applyConfig", 422, APPLY, APPLY_BAD, current),
     case("applyConfig", 428, APPLY, NO_OPS, keyed),
-    case("getEffectiveConfig", 200, "/admin/v0/config/effective", "", keyed),
+    case(
+        "getEffectiveConfig",
+        200,
+        "/admin/v0/config/effective",
+        "",
+        with_auto_quota_off,
+    ),
     case("exportConfig", 200, "/admin/v0/config/export", "", keyed),
     case("exportConfig", 400, "/admin/v0/config/export?secrets=1", "", keyed),
     case("importConfig", 200, IMPORT, CONFIG_FILE, current_file),

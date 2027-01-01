@@ -77,6 +77,7 @@ fn error_body(
         title: title.unwrap_or_default(),
         detail: detail.to_owned(),
         links: Vec::new(),
+        verify: None,
         resource: resource.filter(safe).map(str::to_owned),
         pointer: pointer.filter(safe).map(str::to_owned),
         pointers: pointers.iter().filter(|p| safe(&p.as_str())).cloned().collect(),
@@ -126,6 +127,19 @@ pub(crate) struct AdminError(pub(super) Box<Response>);
 impl AdminError {
     pub(super) fn new(state: &Management, status: u16, code: &'static str, message: &str) -> Self {
         Self(Box::new(error(state, status, code, message)))
+    }
+
+    pub(super) fn quota_verification(state: &Management, verify: Option<String>) -> Self {
+        let mut body = error_body(
+            502,
+            "quota.verification_required",
+            "verify the account before fetching its quota",
+            None,
+            None,
+            &[],
+        );
+        body.errors[0].verify = verify;
+        Self(Box::new(send(state, StatusCode::BAD_GATEWAY, &body, None)))
     }
 
     pub(super) fn store(state: &Management) -> Self {

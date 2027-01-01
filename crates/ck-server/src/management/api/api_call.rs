@@ -4,10 +4,10 @@ use ck_provider::credential::Credential;
 use ck_provider::proxy::Proxy;
 use serde_json::Value;
 
-use super::Management;
+use crate::Runtime;
 
 /// Go `tokenValueFromMetadata` then the `api_key` / `session_token` attributes.
-pub(super) fn token_for(c: &Credential) -> String {
+pub(crate) fn token_for(c: &Credential) -> String {
     let meta = |key: &str| {
         c.metadata
             .get(key)
@@ -45,12 +45,8 @@ pub(super) fn token_for(c: &Credential) -> String {
 }
 
 /// Probes use the explicit override or the inference proxy, but never environment proxies.
-pub(super) fn client_for(
-    state: &Management,
-    credential: Option<&Credential>,
-    request_proxy: &str,
-) -> Option<wreq::Client> {
-    let cfg = state.rt.config();
+pub(crate) fn client_for(rt: &Runtime, credential: Option<&Credential>, request_proxy: &str) -> Option<wreq::Client> {
+    let cfg = rt.config();
     let proxy = if !request_proxy.is_empty() {
         Proxy::parse(request_proxy)
     } else if let Some(credential) = credential {
@@ -59,7 +55,7 @@ pub(super) fn client_for(
         Proxy::parse(cfg.proxy_url())
     };
     match proxy {
-        Proxy::Inherit => state.clients.try_get(&Proxy::Direct),
-        proxy => Some(state.clients.get(&proxy)),
+        Proxy::Inherit => rt.probe_clients.try_get(&Proxy::Direct),
+        proxy => Some(rt.probe_clients.get(&proxy)),
     }
 }
