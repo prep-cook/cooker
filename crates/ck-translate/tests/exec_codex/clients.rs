@@ -76,8 +76,7 @@ async fn claude_code_goes_on_after_a_failed_tool() {
             "reasoning": {"effort": "high"},
             "store": false,
             "parallel_tool_calls": true,
-            "include": ["reasoning.encrypted_content"],
-            "instructions": ""})
+            "include": ["reasoning.encrypted_content"]})
     );
 }
 

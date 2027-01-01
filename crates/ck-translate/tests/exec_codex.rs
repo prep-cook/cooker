@@ -41,7 +41,7 @@ use support::upstream::{Reply, StreamUpstream};
 
 /// Every client protocol goes upstream as the Responses request the Codex backend takes: the
 /// upstream model, always streamed, `store` off, encrypted reasoning included, the client's
-/// output cap, no sampling members, an `instructions` string, and the API key with the Codex headers. Its own
+/// output cap, no sampling members, no `instructions` the client left out, and the API key with the Codex headers. Its own
 /// egress accepts the canonical response, streamed and buffered.
 #[tokio::test]
 async fn every_client_protocol_goes_out_as_codex_and_comes_back() {
@@ -74,14 +74,13 @@ async fn every_client_protocol_goes_out_as_codex_and_comes_back() {
             json!(["reasoning.encrypted_content"]),
             "{protocol}: {sent}"
         );
-        assert!(sent["instructions"].is_string(), "{protocol}: {sent}");
         let cap = ["chat", "anthropic"].contains(&protocol).then_some(64);
         assert_eq!(
             sent.get("max_output_tokens"),
             cap.map(Value::from).as_ref(),
             "{protocol}: {sent}"
         );
-        for absent in ["temperature", "stream_options"] {
+        for absent in ["instructions", "temperature", "stream_options"] {
             assert!(sent.get(absent).is_none(), "{protocol} {absent}: {sent}");
         }
         let input = sent["input"].as_array().unwrap();

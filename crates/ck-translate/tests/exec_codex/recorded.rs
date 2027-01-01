@@ -81,6 +81,15 @@ fn body_differences(sent: &Captured, want: &str) -> Vec<String> {
         .collect()
 }
 
+/// The recorded server filled in an empty `instructions`, which a key at a relay no longer gets.
+fn at_a_relay(want: &str) -> String {
+    let mut want = fixture(want);
+    if want["instructions"] == "" {
+        want.as_object_mut().unwrap().remove("instructions");
+    }
+    want.to_string()
+}
+
 type Outcome = Result<(), ck_provider::exec::ExecError>;
 
 /// Sends the request of `case` and returns what reached `upstream`.
@@ -172,6 +181,7 @@ fn request_differences(sent: &Captured, want: &Value, api_key: bool) -> Vec<Stri
             (true, true) => body.to_owned(),
             (false, _) => for_responses(body),
         };
+        let body = if api_key { at_a_relay(&body) } else { body };
         differences.extend(body_differences(sent, &body));
     }
     differences
@@ -339,7 +349,7 @@ async fn replayed_web_searches_bring_their_tool() {
         }
         let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (sent, _) = send(&case, &upstream).await;
-        let differences = body_differences(&sent[0], case["sent"].as_str().unwrap());
+        let differences = body_differences(&sent[0], &at_a_relay(case["sent"].as_str().unwrap()));
         failures.extend(differences.into_iter().map(|d| format!("{name}: {d}")));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
