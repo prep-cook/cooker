@@ -6,6 +6,7 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 
 use super::*;
 use crate::credential::AccountId;
+use crate::model_probes::key_lists::Directory;
 
 /// Names that qualify built-ins, and provider rows that can also introduce new models.
 #[derive(Debug, Default, PartialEq)]
@@ -47,12 +48,18 @@ pub fn capabilities_generation() -> u64 {
 }
 
 pub(super) fn probed_models(c: &Credential) -> Option<Arc<ProbedModels>> {
-    if !matches!(c.provider.as_str(), "antigravity" | "codex" | "xai") {
+    let provider = if c.provider == "antigravity" {
+        "antigravity"
+    } else if is_api_key(c) {
+        Directory::for_key(c)?.provider()
+    } else if matches!(c.provider.as_str(), "codex" | "xai") {
+        &c.provider
+    } else {
         return None;
-    }
+    };
     let answers = PROBED_MODELS.read().unwrap_or_else(PoisonError::into_inner);
     let (account, answer) = answers.get(&c.id)?;
-    (answer.provider == c.provider && account.same(&AccountId::of(c))).then(|| answer.clone())
+    (answer.provider == provider && account.same(&AccountId::of(c))).then(|| answer.clone())
 }
 
 fn discovered(answer: Option<&ProbedModels>, mut models: Vec<Spec>, c: &Credential) -> Vec<Spec> {
@@ -162,7 +169,10 @@ pub(super) fn register(
     let provider = c.provider.trim().go_lower();
     if openai_compat(c) {
         let owned_by = c.attributes.get("compat_name").cloned().unwrap_or_default();
-        let models = compat_models(&configured, &owned_by, now);
+        let models = match answer {
+            Some(answer) if api_key => key_models::qualify(Vec::new(), answer, excluded),
+            _ => compat_models(&configured, &owned_by, now),
+        };
         return apply_prefix(models, credential_prefix(c), cfg.routing.force_model_prefix);
     }
     let with_config = |channel_models: Vec<Spec>, owned_by: &str, kind: &str, metadata: &str| {
@@ -210,7 +220,11 @@ pub(super) fn register(
     if provider == "vertex" {
         set_vertex_methods(c, &mut models);
     }
-    let models = apply_excluded(models, excluded);
+    let models = if let Some(answer) = answer.filter(|_| api_key && provider != "antigravity") {
+        key_models::qualify(models, answer, excluded)
+    } else {
+        apply_excluded(models, excluded)
+    };
     let models = apply_aliases(&oauth_aliases_for(aliases, c), models);
     apply_prefix(models, credential_prefix(c), cfg.routing.force_model_prefix)
 }

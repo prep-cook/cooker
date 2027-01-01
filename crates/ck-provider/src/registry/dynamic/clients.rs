@@ -257,7 +257,10 @@ impl Registry {
                 canonical_model(strip_prefix(requested, credential)).go_lower(),
                 canonical_model(wire).to_owned(),
             );
-            return client.execution.get(&key).cloned();
+            return client.execution.get(&key).cloned().or_else(|| {
+                let spec = self.client_model(&credential.id, canonical_model(requested))?;
+                (spec.kind == "openai" && strip_prefix(&spec.id, credential) == key.1).then_some(spec)
+            });
         }
         let wire = canonical_model(wire);
         let requested = self.client_model(&credential.id, canonical_model(requested));

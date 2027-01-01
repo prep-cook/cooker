@@ -1,0 +1,11 @@
+{
+  "data": [
+    {"type": "model", "id": "claude-sonnet-5-6", "display_name": "Claude Sonnet 5.6", "max_input_tokens": 1000000, "max_tokens": 128000, "capabilities": {"effort": {"supported": true, "low": {"supported": true}, "medium": {"supported": true}, "high": {"supported": true}, "xhigh": {"supported": true}, "max": {"supported": true}}, "thinking": {"supported": true, "types": {"enabled": {"supported": false}, "adaptive": {"supported": true}, "disabled": {"supported": false}, "between_tools": {"supported": false}}}}},
+    {"type": "model", "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5", "max_input_tokens": 1000000, "max_tokens": 128000, "capabilities": {"effort": {"supported": true, "low": {"supported": true}, "medium": {"supported": true}, "high": {"supported": true}, "xhigh": {"supported": true}, "max": {"supported": true}}, "thinking": {"supported": true, "types": {"enabled": {"supported": false}, "adaptive": {"supported": true}, "disabled": {"supported": false}, "between_tools": {"supported": true}}}}},
+    {"type": "model", "id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6", "max_input_tokens": 1000000, "max_tokens": 128000, "capabilities": {"effort": {"supported": true, "low": {"supported": true}, "medium": {"supported": true}, "high": {"supported": true}, "xhigh": {"supported": false}, "max": {"supported": true}}, "thinking": {"supported": true, "types": {"enabled": {"supported": true}, "adaptive": {"supported": true}, "disabled": {"supported": true}, "between_tools": {"supported": false}}}}},
+    {"type": "model", "id": "claude-haiku-4-5-20251001", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200000, "max_tokens": 64000, "capabilities": {"effort": {"supported": false, "low": {"supported": false}, "medium": {"supported": false}, "high": {"supported": false}, "xhigh": {"supported": false}, "max": {"supported": false}}, "thinking": {"supported": true, "types": {"enabled": {"supported": true}, "adaptive": {"supported": false}, "disabled": {"supported": true}, "between_tools": {"supported": false}}}}}
+  ],
+  "has_more": false,
+  "first_id": "claude-sonnet-5-6",
+  "last_id": "claude-haiku-4-5-20251001"
+}

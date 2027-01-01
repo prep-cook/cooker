@@ -35,6 +35,7 @@ pub use aliases::{OAuthAlias, excluded, global_aliases};
 mod definitions;
 pub use definitions::static_definitions;
 use definitions::*;
+mod key_models;
 mod models;
 pub use models::{
     ProbedModels, account_model_listing, account_models, capabilities_generation, for_each_model_name, models_for,
