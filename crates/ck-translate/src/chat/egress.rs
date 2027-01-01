@@ -65,7 +65,7 @@ impl Egress {
             binding: internal::Binding::new(owner, Some(identity)),
             terminal: false,
             failed: false,
-            reduction: Reduction::new(owner)?,
+            reduction: Reduction::new(owner)?.with_dense_tool_indexes(mode == BodyMode::Streaming),
             id: ResponseId::new("chatcmpl-", owner.id())?,
             shown: false,
             finishes: Table::new(owner)?,

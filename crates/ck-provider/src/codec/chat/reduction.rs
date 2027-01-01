@@ -17,6 +17,7 @@ mod media_events;
 struct Tool {
     choice: u64,
     index: u64,
+    wire_index: u64,
     custom: bool,
     legacy: bool,
     server: bool,
@@ -31,6 +32,7 @@ pub struct Reduction {
     /// The strings of the folded `document` that are still arriving.
     pieces: Pieces,
     tools: Table<Tool>,
+    dense_tool_indexes: bool,
     media: Table<media_events::Projection>,
     parts: citations::TextParts,
 }
@@ -41,9 +43,16 @@ impl Reduction {
             document: None,
             pieces: Pieces::new(owner)?,
             tools: Table::new(owner)?,
+            dense_tool_indexes: false,
             media: Table::new(owner)?,
             parts: citations::TextParts::new(owner)?,
         })
+    }
+
+    /// Number translated calls for a streaming Chat client, keeping the source keys for lookup.
+    pub fn with_dense_tool_indexes(mut self, enabled: bool) -> Self {
+        self.dense_tool_indexes = enabled;
+        self
     }
 
     pub fn has_open_media(&self) -> bool {
@@ -179,9 +188,11 @@ impl Reduction {
         {
             return Err(Error::Unsupported);
         }
+        let wire_index = self.wire_tool_index(doc, source, choice, index, server)?;
         self.tools.push(Tool {
             choice,
             index,
+            wire_index,
             custom,
             legacy,
             server,
@@ -203,7 +214,7 @@ impl Reduction {
                 e.bytes(b"}},\"finish_reason\":null}]")?;
             } else {
                 e.bytes(b",\"delta\":{\"tool_calls\":[{\"index\":")?;
-                e.unsigned(index)?;
+                e.unsigned(wire_index)?;
                 e.bytes(b",\"id\":")?;
                 doc.write(id, e)?;
                 e.bytes(b",\"type\":")?;
@@ -217,6 +228,17 @@ impl Reduction {
             e.bytes(b"}")
         })
         .map(Some)
+    }
+
+    fn wire_tool_index(&self, doc: &Document, source: usize, choice: u64, index: u64, server: bool) -> Result<u64> {
+        if !self.dense_tool_indexes || server || doc.string_is(doc.required(source, "protocol")?, "chat")? {
+            return Ok(index);
+        }
+        Ok(self
+            .tools
+            .iter()
+            .filter(|tool| tool.choice == choice && !tool.server && !tool.legacy)
+            .count() as u64)
     }
 
     /// Publishes usage as a chunk: a Chat source's native value, filled from canonical counts it
@@ -371,6 +393,9 @@ impl Reduction {
             return Ok(());
         };
         let call = doc.node(calls)?.first.ok_or(Error::Schema)?;
+        if tool.wire_index != tool.index {
+            doc.set(call, "index", Value::Unsigned(tool.wire_index))?;
+        }
         let Some(function) = doc.member(call, "function")? else {
             return Ok(());
         };
