@@ -48,14 +48,10 @@ pub fn capabilities_generation() -> u64 {
 }
 
 pub(super) fn probed_models(c: &Credential) -> Option<Arc<ProbedModels>> {
-    let provider = if c.provider == "antigravity" {
-        "antigravity"
-    } else if is_api_key(c) {
-        Directory::for_key(c)?.provider()
-    } else if matches!(c.provider.as_str(), "codex" | "xai") {
-        &c.provider
-    } else {
-        return None;
+    let provider = match c.provider.as_str() {
+        "antigravity" => "antigravity",
+        "codex" | "xai" if !is_api_key(c) => &c.provider,
+        _ => Directory::for_key(c)?.provider(),
     };
     let answers = PROBED_MODELS.read().unwrap_or_else(PoisonError::into_inner);
     let (account, answer) = answers.get(&c.id)?;
@@ -220,7 +216,8 @@ pub(super) fn register(
     if provider == "vertex" {
         set_vertex_methods(c, &mut models);
     }
-    let models = if let Some(answer) = answer.filter(|_| api_key && provider != "antigravity") {
+    let key_directory = provider == "meta" || (api_key && provider != "antigravity");
+    let models = if let Some(answer) = answer.filter(|_| key_directory) {
         key_models::qualify(models, answer, excluded)
     } else {
         apply_excluded(models, excluded)

@@ -15,9 +15,13 @@ fn config(yaml: &str) -> (Arc<Config>, Vec<Arc<Credential>>) {
 }
 
 fn probes(up: &Upstream) -> Arc<Probes> {
+    probes_at(up.base.clone())
+}
+
+fn probes_at(base: String) -> Arc<Probes> {
     Arc::new(Probes {
         capabilities: Capabilities {
-            key_origin: Some(up.base.clone()),
+            key_base: Some(base),
             ..Capabilities::default()
         },
         ..Probes::new(CACHE_TTL)
@@ -31,6 +35,149 @@ async fn finished(probes: &Probes, creds: &[Arc<Credential>]) {
             .all(|c| lock(&probes.seen).get(&c.id).is_some_and(|r| r.due.is_some()))
     })
     .await;
+}
+
+fn meta_sign_in(name: &str, metadata: serde_json::Value) -> Arc<Credential> {
+    let dir = std::path::Path::new("/fixture");
+    Arc::new(
+        crate::credentials::from_document(dir, &dir.join(name), metadata.as_object().unwrap().clone())
+            .unwrap()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn meta_lists_qualify_keys_and_minted_sign_ins() {
+    const NEW: &str = "muse-nova-9.0";
+    const RETIRED: &str = "muse-wonder-full-1.0";
+    const BUILTIN: &str = "muse-spark-1.3";
+    let up = routed(|key, path| {
+        assert_eq!(path, "/v1/models");
+        match key {
+            "Bearer mock-meta-key" => Reply::Answer(200, include_str!("fixtures/meta-list.json")),
+            "Bearer mock-meta-minted" => Reply::Answer(
+                200,
+                r#"{"data":[{"id":"muse-spark-1.3"},{"id":"muse-nova-9.0"},{"id":"muse-nova-realtime-1.0"},{"id":"muse-nova-transcribe-1.0"}]}"#,
+            ),
+            _ => panic!("unexpected Meta authorization"),
+        }
+    })
+    .await;
+    let (cfg, mut creds) = config("api-keys:\n  meta:\n  - keys: [{api-key: mock-meta-key}]\n");
+    creds.push(meta_sign_in(
+        "meta-list.json",
+        serde_json::json!({
+            "type": "meta", "auth_kind": "oauth", "api_key": "mock-meta-minted",
+            "access_token": "mock-meta-minted", "dca_token": "dca:mock", "base_url": crate::meta_auth::DEFAULT_API_BASE_URL
+        }),
+    ));
+    let clients = executors();
+    let probes = probes_at(format!("{}/v1", up.base));
+    let before = Registry::build(&cfg, &creds);
+    let (key, sign_in) = (&creds[0], &creds[1]);
+    assert_eq!(before.client_models(&key.id).count(), 11);
+    assert!(before.client_supports(&sign_in.id, RETIRED));
+    probes.registered(&clients, &creds, &cfg);
+    assert_eq!(lock(&probes.seen).len(), 2);
+    finished(&probes, &creds).await;
+    assert_eq!(up.hits.load(Ordering::SeqCst), 2);
+    assert!(lock(&up.last).starts_with("GET /v1/models "));
+    let registry = Registry::build(&cfg, &creds);
+    let expected = [
+        "muse-ember-1.0",
+        "muse-ember-1.1",
+        "muse-wonder-1.0",
+        BUILTIN,
+        "muse-spark-1.2",
+        "muse-spark-1.1",
+    ];
+    assert_eq!(registry.client_models(&key.id).collect::<HashSet<_>>(), expected.into());
+    assert_eq!(
+        registry.client_models(&sign_in.id).collect::<HashSet<_>>(),
+        [BUILTIN, NEW].into()
+    );
+    assert_eq!(
+        registry.ids().collect::<HashSet<_>>(),
+        expected.into_iter().chain([NEW]).collect()
+    );
+    assert_eq!(
+        registry.client_model(&key.id, BUILTIN),
+        before.client_model(&key.id, BUILTIN)
+    );
+    assert_eq!(registry.client_model(&sign_in.id, NEW).unwrap().kind, "meta");
+    let aliases = global_aliases(&cfg);
+    for (id, key_serves, sign_in_serves) in [(BUILTIN, true, true), (NEW, false, true), (RETIRED, false, false)] {
+        let (route, _) = route_match(&registry, &creds, id, &[]);
+        assert_eq!(
+            admission(&registry, &aliases, &route.providers, key, id).is_some(),
+            key_serves
+        );
+        assert_eq!(
+            admission(&registry, &aliases, &route.providers, sign_in, id).is_some(),
+            sign_in_serves
+        );
+    }
+    probes.registered(&clients, &[], &cfg);
+}
+
+#[tokio::test]
+async fn meta_failed_list_keeps_builtins_and_warns() {
+    let up = routed(|key, path| {
+        assert_eq!(key, "Bearer mock-meta-fallback");
+        assert_eq!(path, "/v1/models");
+        Reply::Answer(503, "private-meta-list-answer")
+    })
+    .await;
+    let (cfg, creds) = config(&format!(
+        "api-keys:\n  meta:\n  - base-url: {}/\n    keys: [{{api-key: mock-meta-fallback}}]\n",
+        crate::meta_auth::DEFAULT_API_BASE_URL
+    ));
+    let clients = executors();
+    let probes = probes_at(format!("{}/v1", up.base));
+    let before = Registry::build(&cfg, &creds);
+    let capture = LogCapture::default();
+    let _logs = capture.install();
+    probes.registered(&clients, &creds, &cfg);
+    assert_eq!(lock(&probes.seen).len(), 1);
+    finished(&probes, &creds).await;
+    assert_eq!(up.hits.load(Ordering::SeqCst), 1);
+    let after = Registry::build(&cfg, &creds);
+    assert_eq!(before.ids().count(), 11);
+    assert_eq!(before.ids().collect::<Vec<_>>(), after.ids().collect::<Vec<_>>());
+    let logs = lock(&capture.0);
+    let warnings: Vec<_> = logs.iter().filter(|line| line.contains("model probe failed")).collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("error=Http(503)"));
+    assert!(!warnings[0].contains("private-meta-list-answer"));
+    assert!(!warnings[0].contains("mock-meta-fallback"));
+    probes.registered(&clients, &[], &cfg);
+}
+
+#[tokio::test]
+async fn meta_probes_skip_custom_bases_configured_models_and_unminted_sign_ins() {
+    let up = upstream(|_| Reply::Answer(500, "")).await;
+    let (cfg, mut creds) = config(&format!(
+        "api-keys:\n  meta:\n  - base-url: {}/v1\n    keys: [{{api-key: mock-meta-relay}}]\n  - models: [{{name: only-this}}]\n    keys: [{{api-key: mock-meta-configured}}]\n",
+        up.base,
+    ));
+    assert_eq!(creds.len(), 2);
+    creds.push(meta_sign_in(
+        "meta-relay.json",
+        serde_json::json!({"type": "meta", "api_key": "mock-meta-relay-minted", "api_base_url": up.base}),
+    ));
+    creds.push(meta_sign_in(
+        "meta-unminted.json",
+        serde_json::json!({"type": "meta", "access_token": "dca:mock-unminted"}),
+    ));
+    let probes = probes_at(format!("{}/v1", up.base));
+    probes.registered(&executors(), &creds, &cfg);
+    assert!(lock(&probes.seen).is_empty());
+    assert_eq!(up.hits.load(Ordering::SeqCst), 0);
+    let registry = Registry::build(&cfg, &creds);
+    for idx in [0, 2, 3] {
+        assert_eq!(registry.client_models(&creds[idx].id).count(), 11);
+    }
+    assert_eq!(registry.client_models(&creds[1].id).collect::<Vec<_>>(), ["only-this"]);
 }
 
 #[tokio::test]
@@ -231,7 +378,7 @@ async fn key_probe_keeps_last_good_list_when_a_later_page_fails() {
     let (capabilities, now) = clock();
     let probes = Arc::new(Probes {
         capabilities: Capabilities {
-            key_origin: Some(up.base.clone()),
+            key_base: Some(up.base.clone()),
             ..capabilities
         },
         ..Probes::new(CACHE_TTL)
@@ -307,7 +454,7 @@ async fn failures_warn_per_credential_until_a_success() {
     )));
     let clients = executors();
     let (mut capabilities, now) = clock();
-    capabilities.key_origin = Some(up.base.clone());
+    capabilities.key_base = Some(up.base.clone());
     let probes = Arc::new(Probes {
         capabilities,
         ..Probes::new(CACHE_TTL)

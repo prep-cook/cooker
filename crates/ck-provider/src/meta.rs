@@ -326,32 +326,30 @@ fn metadata_str<'a>(c: &'a Credential, key: &str) -> Option<&'a str> {
     c.str(key).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// `metaCreds`: base URL and usable (non-DCA) key, attributes before metadata.
 pub(crate) fn creds(c: &Credential) -> (String, String) {
-    let mut base = DEFAULT_API_BASE_URL.to_owned();
-    let mut token = String::new();
-    let usable = |t: &str| !t.is_empty() && !t.starts_with("dca:");
-    if !attribute(c, "base_url").is_empty() {
-        base = attribute(c, "base_url").to_owned();
-    }
-    if usable(attribute(c, "api_key")) {
-        token = attribute(c, "api_key").to_owned();
-    } else if usable(attribute(c, "access_token")) {
-        token = attribute(c, "access_token").to_owned();
-    }
-    if base == DEFAULT_API_BASE_URL
-        && let Some(b) = metadata_str(c, "base_url").or_else(|| metadata_str(c, "api_base_url"))
-    {
-        base = b.to_owned();
-    }
-    if token.is_empty() {
-        if let Some(k) = metadata_str(c, "api_key").filter(|k| usable(k)) {
-            token = k.to_owned();
-        } else if let Some(t) = metadata_str(c, "access_token").filter(|t| usable(t)) {
-            token = t.to_owned();
-        }
-    }
-    (base, token)
+    let (base, key) = credential_parts(c);
+    (base.to_owned(), key.to_owned())
+}
+
+/// Resolve the inference base and key without treating a DCA token as a key.
+pub(crate) fn credential_parts(c: &Credential) -> (&str, &str) {
+    let base = attribute(c, "base_url");
+    let base = if base.is_empty() || base == DEFAULT_API_BASE_URL {
+        metadata_str(c, "base_url")
+            .or_else(|| metadata_str(c, "api_base_url"))
+            .unwrap_or(DEFAULT_API_BASE_URL)
+    } else {
+        base
+    };
+    let usable = |key: &&str| !key.is_empty() && !key.starts_with("dca:");
+    let key = ["api_key", "access_token"]
+        .into_iter()
+        .map(|field| attribute(c, field))
+        .find(usable)
+        .or_else(|| metadata_str(c, "api_key").filter(usable))
+        .or_else(|| metadata_str(c, "access_token").filter(usable))
+        .unwrap_or_default();
+    (base, key)
 }
 
 /// `extractDCAToken`: never for config API keys.
