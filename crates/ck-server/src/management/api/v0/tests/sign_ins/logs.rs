@@ -52,7 +52,9 @@ impl Served {
 }
 
 /// What is written to `Log` on this thread, whatever its level, until the guard is dropped.
-pub(super) fn logged() -> (Log, tracing::subscriber::DefaultGuard) {
+pub(super) fn logged() -> (Log, (tracing::subscriber::DefaultGuard, tracing::Dispatch)) {
+    // With one subscriber alive, a callsite first reached by another test is cached as off.
+    let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -60,7 +62,7 @@ pub(super) fn logged() -> (Log, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    (log, tracing::subscriber::set_default(subscriber))
+    (log, (tracing::subscriber::set_default(subscriber), second))
 }
 
 /// A whole sign-in by each callback and refused callbacks leave no code, state, client id or

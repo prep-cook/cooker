@@ -104,7 +104,7 @@ const ROUND_ROBIN: &str = "routing:\n  strategy: round-robin\n";
 
 /// A service with the access section, a limit of `tokens` on [`CLIENT_KEY`] and `tail`.
 fn serve(tail: &str, tokens: u64) -> Service {
-    let mut service = Service::configured(true, tail);
+    let mut service = Service::configured(true, tail).managed();
     service.limit(CLIENT_KEY, tokens);
     service.start();
     service
@@ -361,7 +361,7 @@ fn slice_one_config_still_serves() {
     service.start();
     assert_done(&service.post(CLIENT_KEY, &http::chat_with_usage()));
     assert_eq!(upstream_body(&mock.seen()[0])["model"], "up-model");
-    service.wait_remaining(1_000_000 - 7);
+    service.wait_saved_remaining(1_000_000 - 7);
 }
 
 #[test]

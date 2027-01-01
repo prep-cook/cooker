@@ -134,6 +134,18 @@ pub fn parse(head: String, body: Vec<u8>) -> Response {
     }
 }
 
+/// A `GET` with the bearer `key`.
+pub fn get(port: u16, path: &str, key: &str) -> Response {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    let (head, body) = read_message(&mut stream).expect("a response");
+    parse(head, body)
+}
+
 pub fn post(port: u16, key: Option<&str>, body: &str) -> Response {
     post_with(port, key, &[], body)
 }

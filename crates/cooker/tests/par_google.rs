@@ -420,7 +420,7 @@ fn run(provider: Provider, model: &str, client: Client, stream: bool) -> Result<
     };
     request::check(provider, model, client, stream, hit)?;
     let deadline = Instant::now() + WAIT;
-    while backend.service.remaining() == BALANCE && Instant::now() < deadline {
+    while backend.service.revision() == revision && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     // Long enough for a second debit or record to land before they are counted.

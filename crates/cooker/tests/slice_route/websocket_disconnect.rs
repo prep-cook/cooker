@@ -158,7 +158,8 @@ async fn fixture(provider: &str, model: &'static str, websockets: bool, script: 
         format!(
             "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {provider}:\n    - base-url: http://{addr}{path}\n      models: [{{name: {model}, alias: fast}}]\n      keys: [{{api-key: sk-fixture{key}}}]\n",
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 30);
     service.start();
     (mock, service)
@@ -218,7 +219,7 @@ async fn charged_once(mock: &Mock, service: &mut Service, sent: &[&str]) {
         .await
         .expect("the drained socket closes");
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 22, "the 8 reported tokens settle once");
+    assert_eq!(service.saved_remaining(), 22, "the 8 reported tokens settle once");
     assert_eq!(*mock.sockets.lock().unwrap(), [sent]);
 }
 
@@ -261,8 +262,13 @@ async fn interrupted_item(created: &'static [&'static str], interrupted: &'stati
     let mut ws = socket(service.port).await;
     turn(&mut ws, create()).await;
     drop(ws);
+    service.wait_remaining(14);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 14, "each turn's 8 reported tokens settle once");
+    assert_eq!(
+        service.saved_remaining(),
+        14,
+        "each turn's 8 reported tokens settle once"
+    );
     assert_eq!(
         *mock.sockets.lock().unwrap(),
         [&["response.create", "response.interrupt"][..], &["response.create"]]
@@ -337,8 +343,8 @@ async fn a_connected_http_clients_truncated_response_fails_uncharged() {
         .find(|event| event["type"] == "response.failed")
         .unwrap_or_else(|| panic!("{body}"));
     assert_truncated(failed);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 30);
+    assert!(service.terminate().success());
 }
 
 /// A connected client still gets the error of a response that ends with an item open.
@@ -359,8 +365,8 @@ async fn a_connected_socket_clients_truncated_response_fails_uncharged() {
     let failed = read_to(&mut ws, "response.failed").await;
     assert_truncated(failed);
     drop(ws);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 30);
+    assert!(service.terminate().success());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -388,7 +394,7 @@ async fn left_before_the_answer(provider: &str, model: &'static str, answer: &'s
     mock.release.notify_one();
     service.wait_remaining(22);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 22, "the 8 reported tokens settle once");
+    assert_eq!(service.saved_remaining(), 22, "the 8 reported tokens settle once");
     assert_eq!(*mock.sockets.lock().unwrap(), [["POST"]]);
 }
 
@@ -419,7 +425,7 @@ async fn a_turn_left_while_its_socket_is_dialed_is_never_sent() {
     mock.release.notify_one();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 30);
+    assert_eq!(service.saved_remaining(), 30);
     assert!(mock.sockets.lock().unwrap().concat().is_empty());
 }
 
@@ -440,7 +446,7 @@ async fn shutdown_does_not_wait_for_a_departed_clients_turn() {
     let started = Instant::now();
     assert!(service.terminate().success());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    assert_eq!(service.remaining(), 30);
+    assert_eq!(service.saved_remaining(), 30);
 }
 
 const POLICY_REFUSAL: &str = r#"{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"cyber_policy","message":"The test policy refused this request.","param":"input","request_id":"req_hidden"}}"#;

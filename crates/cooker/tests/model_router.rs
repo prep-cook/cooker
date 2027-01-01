@@ -34,7 +34,7 @@ fn setup(mock: &Mock, extra: &str) -> Service {
 fn setup_with_judge(mock: &Mock, extra: &str, judge: &str, judge_entries: &str) -> Service {
     let service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nupstream:\n  claude:\n    disable-cloaking-model-list: true\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\nartificial-analysis:\n  cache-file: CACHE\napi-keys:\n  openai-compatibility:\n    - name: probe-upstream\n      base-url: {}\n      models:\n        - {{name: up-cheap, alias: cheap, display-name: Cheap One}}\n        - {{name: up-top, alias: top, display-name: Top One}}\n        - {{name: up-judge, alias: judge}}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n{judge_entries}model-routers:\n  - name: smart\n    judge: {judge}\n    models: [cheap, top]\n    fallback-models: 1\n{extra}",
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: fixture-manager}}\nupstream:\n  claude:\n    disable-cloaking-model-list: true\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\nartificial-analysis:\n  cache-file: CACHE\napi-keys:\n  openai-compatibility:\n    - name: probe-upstream\n      base-url: {}\n      models:\n        - {{name: up-cheap, alias: cheap, display-name: Cheap One}}\n        - {{name: up-top, alias: top, display-name: Top One}}\n        - {{name: up-judge, alias: judge}}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n{judge_entries}model-routers:\n  - name: smart\n    judge: {judge}\n    models: [cheap, top]\n    fallback-models: 1\n{extra}",
             mock.base_url()
         )
     });
@@ -505,7 +505,7 @@ fn model_router_owner_cancel_stops_the_private_exchange_before_any_outer_send() 
         .filter(|line| field(line, "target").is_some())
         .collect();
     assert_eq!(final_attempts, [attempts[0].clone()]);
-    assert_eq!(service.remaining(), 100);
+    assert_eq!(service.saved_remaining(), 100);
     assert_eq!(service.revision(), revision);
 }
 

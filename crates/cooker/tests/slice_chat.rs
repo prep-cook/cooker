@@ -62,6 +62,7 @@ fn stream_reaches_client_then_debits_reported_total() {
     assert_eq!(sent["model"], "up-model");
     assert_eq!(sent["stream_options"]["include_usage"], true);
     service.wait_remaining(93);
+    service.wait_lines("demo", 1);
     assert_eq!(service.revision(), 1);
 }
 
@@ -106,12 +107,12 @@ fn non_stream_uses_a_buffered_upstream_and_debits_usage() {
     assert_eq!(sent["stream"], false);
     assert!(sent.get("stream_options").is_none(), "{sent}");
     assert_eq!(
-        service.remaining(),
+        service.saved_remaining(),
         100,
         "the response did not wait for the blocked save"
     );
     service.allow_saves();
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
 }
 
 #[test]
@@ -171,8 +172,8 @@ fn a_resumable_requests_disconnect_still_settles_once() {
     mock.release();
     service.wait_remaining(93);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(service.revision(), 1, "one charge");
     let lines = service.wait_lines("demo", 1);
+    assert_eq!(service.revision(), 1, "one charge");
     assert_eq!(
         lines
             .iter()
@@ -372,6 +373,7 @@ fn usage_before_truncation_is_charged_once() {
     );
     service.wait_remaining(93);
     thread::sleep(Duration::from_millis(500));
+    service.wait_lines("demo", 1);
     assert_eq!(service.revision(), 1, "charged once");
 }
 
@@ -386,9 +388,10 @@ fn response_does_not_wait_for_a_blocked_save() {
     let lines = service.wait_lines("demo", 2);
     let last = lines.last().unwrap();
     assert!(number(last, "saved_revision") < number(last, "live_revision"), "{last}");
-    assert_eq!(service.remaining(), 100, "nothing saved while blocked");
+    assert_eq!(service.saved_remaining(), 100, "nothing saved while blocked");
+    assert_eq!(service.remaining(), 86);
     service.allow_saves();
-    service.wait_remaining(86);
+    service.wait_saved_remaining(86);
 }
 
 #[test]
@@ -402,9 +405,9 @@ fn save_failure_pauses_admission_until_recovered() {
     service.make_root_read_only(false);
     // The writer retries with a backoff capped at 30 s.
     service.wait_probe(400, Duration::from_secs(40));
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
-    service.wait_remaining(86);
+    service.wait_saved_remaining(86);
     assert_eq!(mock.seen().len(), 2);
 }
 
@@ -413,11 +416,11 @@ fn restart_restores_saved_balance() {
     let mock = Mock::start(vec![sse(Some(7)), sse(Some(7))]);
     let mut service = running(&mock, 100);
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
     assert!(service.terminate().success(), "{}", service.log());
     service.start();
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
-    service.wait_remaining(86);
+    service.wait_saved_remaining(86);
 }
 
 #[test]
@@ -426,7 +429,7 @@ fn crash_before_persistence_restores_the_last_saved_balance() {
     let mock = Mock::start(vec![sse(Some(3)), sse(Some(3)), sse(Some(5))]);
     let mut service = running(&mock, 10);
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
-    service.wait_remaining(7);
+    service.wait_saved_remaining(7);
     service.block_saves();
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
     let lines = service.wait_lines("demo", 2);
@@ -436,11 +439,11 @@ fn crash_before_persistence_restores_the_last_saved_balance() {
     );
     service.crash();
     service.allow_saves();
-    assert_eq!(service.remaining(), 7);
+    assert_eq!(service.saved_remaining(), 7);
     service.start();
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
     // 7 − 5 = 2; a lost-save state of 4 would saturate at 0, a fresh grant would leave 5.
-    service.wait_remaining(2);
+    service.wait_saved_remaining(2);
 }
 
 #[test]
@@ -457,10 +460,10 @@ fn shutdown_waits_for_the_running_save() {
         "shutdown waits for the pending save:\n{}",
         service.log()
     );
-    assert_eq!(service.remaining(), 100);
+    assert_eq!(service.saved_remaining(), 100);
     service.allow_saves();
     assert!(service.wait_exit(WAIT).success(), "{}", service.log());
-    assert_eq!(service.remaining(), 93);
+    assert_eq!(service.saved_remaining(), 93);
 }
 
 #[test]
@@ -485,7 +488,7 @@ fn secrets_stay_out_of_logs() {
 #[test]
 fn an_upstream_without_a_key_gets_no_authorization() {
     let mock = Mock::start(vec![sse(Some(7))]);
-    let mut service = service::Service::new(&mock);
+    let mut service = service::Service::new(&mock).managed();
     let config = std::fs::read_to_string(&service.config).unwrap();
     let keyless = config.replace(
         &format!("      keys:\n        - api-key: {UPSTREAM_KEY}\n"),
@@ -510,7 +513,7 @@ fn a_release_binary_ignores_the_save_gate() {
     let service = running(&mock, 100);
     service.block_saves();
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
 }
 
 /// Shutdown order: a resumable request's client that disconnected leaves no connection for the
@@ -551,5 +554,5 @@ fn shutdown_waits_for_in_flight_settlement() {
     );
     mock.release();
     assert!(service.wait_exit(WAIT).success(), "{}", service.log());
-    assert_eq!(service.remaining(), 93);
+    assert_eq!(service.saved_remaining(), 93);
 }

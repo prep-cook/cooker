@@ -77,6 +77,7 @@ fn check_usage(service: &mut Service, private_ids: &[&str], reported: &[u64]) {
         .collect();
     tokens.sort_unstable();
     assert_eq!(tokens, reported);
+    assert_eq!(service.remaining(), 100 - reported.iter().sum::<u64>());
     assert!(service.terminate().success());
     let log = service.log();
     assert!(
@@ -85,7 +86,6 @@ fn check_usage(service: &mut Service, private_ids: &[&str], reported: &[u64]) {
             .chain([&KEY_A, &KEY_B])
             .all(|marker| !log.contains(marker))
     );
-    assert_eq!(service.remaining(), 100 - reported.iter().sum::<u64>());
 }
 
 fn check_target(call: &mock::Seen, credential: &str, model: &str) -> Value {

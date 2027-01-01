@@ -135,7 +135,7 @@ fn management_restore_changes_admitted_keys_but_not_the_counts_or_the_restart_au
     service.start();
     assert_eq!(export(&service).1, restored);
     assert_eq!(get_status(&service), 401);
-    assert_eq!(service.used(CLIENT_KEY), 1);
+    assert_eq!(service.saved_used(CLIENT_KEY), 1);
     for secret in [KEY, ADDED_KEY] {
         assert!(!service.log().contains(secret));
     }
@@ -233,7 +233,7 @@ fn a_new_value_keeps_the_count_and_a_deletion_drops_it() {
     assert!(service.terminate().success(), "{}", service.log());
     service.start();
     assert_eq!(service.post(ROTATED, "{").status, 400);
-    assert_eq!(service.used(CLIENT_KEY), 7);
+    assert_eq!(service.saved_used(CLIENT_KEY), 7);
 
     // The second request is held until the third arrives.
     mock.rendezvous(3);
@@ -241,14 +241,16 @@ fn a_new_value_keeps_the_count_and_a_deletion_drops_it() {
     mock.wait_for_requests(2);
     change_key(&service, None);
     assert_eq!(service.post(ROTATED, "{}").status, 401);
-    assert_eq!(service.used(CLIENT_KEY), 0);
+    // The key is gone from the server's list; the change removed its record from the database.
+    assert_eq!(service.saved_used(CLIENT_KEY), 0);
     assert_eq!(ask(service.port, SECOND).join().unwrap().status, 200);
     assert_eq!(request.join().unwrap().status, 200);
     service.wait_lines("demo", 2);
     change_key(&service, limited(READDED));
     assert_eq!(service.post(READDED, "{").status, 400);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.used(CLIENT_KEY), 0);
+    assert!(service.terminate().success(), "{}", service.log());
+    assert_eq!(service.saved_used(CLIENT_KEY), 0);
     for secret in [KEY, CLIENT_KEY, ROTATED, READDED] {
         assert!(!service.log().contains(secret));
     }

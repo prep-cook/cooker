@@ -10,7 +10,8 @@ fn start(mock: &Mock, extra: &str) -> Service {
             "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{extra}api-keys:\n  openai-compatibility:\n    - name: up-a\n      base-url: {}\n      keys: [{{api-key: {KEY_A}}}]\n      models: [{{name: image-upstream, alias: image-public, image: true}}]\n",
             mock.base_url()
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     service
@@ -38,8 +39,8 @@ fn image_generation_uses_the_image_operation_and_settles_reported_usage_once() {
     assert_eq!(sent["prompt"], "a cat");
     assert_eq!(sent["size"], "1024x1024");
     assert!(sent.get("messages").is_none());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -66,8 +67,8 @@ fn image_edit_json_preserves_references_and_settles_once() {
     assert_eq!(sent["images"][0]["image_url"], "https://images.invalid/one");
     assert_eq!(sent["images"][1]["image_url"], "https://images.invalid/two");
     assert_eq!(sent["mask"]["image_url"], "https://images.invalid/mask");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success());
 }
 
 fn edit_form(port: u16, content_type: &str, body: &str) -> Response {
@@ -119,8 +120,8 @@ fn image_edit_multipart_preserves_files_and_refuses_invalid_forms() {
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].body, b"abc");
     assert_eq!(sent.files("mask")[0].body, b"xyz");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -133,7 +134,8 @@ fn xai_image_events_resume_at_the_cursor_without_another_send_or_debit() {
             "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}, {OTHER_KEY}]}}\napi-keys:\n  xai:\n    - base-url: {}\n      keys: [{{api-key: sk-fixture-xai}}]\n      models: [{{name: grok-imagine-image}}]\n",
             mock.base_url()
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let live = http::post_to(
@@ -163,8 +165,8 @@ fn xai_image_events_resume_at_the_cursor_without_another_send_or_debit() {
     let calls = mock.seen();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].path, PATH);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success());
 }
 
 const POLL: &str = "/v1/images/img_1";
@@ -274,9 +276,9 @@ fn deferred_image_poll_enforces_owner_and_replays_pending_without_a_send() {
             && row.auth.as_deref() == Some(&format!("Bearer {KEY_A}")))
     );
     assert!(b.seen().is_empty());
-    assert!(s.terminate().success());
     assert_eq!(s.remaining(), 100);
     assert_eq!(s.remaining_of(OTHER_KEY), 100);
+    assert!(s.terminate().success());
 }
 
 #[test]
@@ -376,8 +378,8 @@ fn deferred_image_first_report_claims_the_named_usage_and_only_token_debit() {
                 .iter()
                 .all(|row| row["tokens"]["total_tokens"].as_u64().is_none())
         );
-        assert!(s.terminate().success());
         assert_eq!(s.remaining(), 100 - total.unwrap_or_default());
+        assert!(s.terminate().success());
     }
 }
 
@@ -467,8 +469,8 @@ fn an_image_tool_request_is_charged_once_for_the_model_and_the_tool() {
     let lines = attempts(&service, 1);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(number(&lines[0], "charged"), 1117);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 10_000 - 1117);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -481,8 +483,8 @@ fn an_image_tool_report_without_a_total_counts_its_input_and_output() {
     let mut service = tool_service(&mock, "{api-key: sk-fixture-1}");
     assert_eq!(draw(&service).status, 200);
     assert_eq!(record_totals(&service), model_and_tool());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 10_000 - 1117);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -510,8 +512,8 @@ fn a_failed_image_that_reported_usage_is_charged_and_answers_as_before() {
             let reply = draw(&service);
             assert_eq!(mock.seen().len(), 1, "{last}");
             assert_eq!(record_totals(&service), rows, "{last}");
-            assert!(service.terminate().success());
             assert_eq!(service.remaining(), 10_000 - charge, "{last}");
+            assert!(service.terminate().success());
             (reply.status, reply.body)
         };
         let before = answer(&silent, &[(String::new(), None)], 0);
@@ -530,8 +532,8 @@ fn an_image_attempt_after_a_failed_one_is_charged_on_its_own() {
     assert_eq!(mock.seen().len(), 2);
     let lines = attempts(&service, 2);
     assert_eq!(charges(&lines), [1117, 1117], "{lines:?}");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 10_000 - 2 * 1117);
+    assert!(service.terminate().success());
 }
 
 /// The upstream of a limited key is read on after its client left.
@@ -565,7 +567,7 @@ fn a_cancelled_image_request_is_charged_only_for_reported_usage() {
         mock.release();
         let lines = attempts(&service, 1);
         assert_eq!(charges(&lines), [charge], "{lines:?}");
-        assert!(service.terminate().success());
         assert_eq!(service.remaining(), 10_000 - charge);
+        assert!(service.terminate().success());
     }
 }

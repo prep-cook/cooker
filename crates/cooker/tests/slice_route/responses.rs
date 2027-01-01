@@ -204,12 +204,12 @@ fn background_turns_publish_cancel_or_delete_once() {
         } else {
             assert_published_status(&service, action, id, final_status);
         }
+        assert_eq!(service.remaining(), 100 - charge);
         assert!(service.terminate().success(), "{action}: {}", service.log());
         let seen = mock.seen();
         assert_eq!(seen.len(), 1, "{action}: duplicate dispatch");
         assert_eq!(seen[0].path, RESPONSES_PATH);
         assert!(upstream_body(&seen[0]).get("background").is_none());
-        assert_eq!(service.remaining(), 100 - charge);
     }
 }
 
@@ -274,7 +274,7 @@ fn shutdown_cancels_a_held_background_attempt_before_draining() {
         began.elapsed() < Duration::from_secs(5),
         "shutdown waited for the upstream"
     );
-    assert_eq!(service.remaining(), 100);
+    assert_eq!(service.saved_remaining(), 100);
     assert_eq!(attempts(&service, 1).len(), 1);
     assert_eq!(mock.seen().len(), 1);
 }
@@ -319,8 +319,8 @@ fn stream_terminal_follows_publication_and_the_only_debit() {
         field(&lines[0], "request_id").as_deref(),
     );
     assert_eq!(mock.seen().len(), 1);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 #[test]
@@ -350,8 +350,8 @@ fn accepted_native_protocol_error_preserves_wire_and_debit() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, RESPONSES_PATH);
     service.wait_remaining(93);
-    assert_eq!(service.revision(), before + 1);
     let lines = attempts(&service, 1);
+    assert_eq!(service.revision(), before + 1);
     assert_eq!(lines.len(), 1);
     for (name, expected) in [("attempt", 1), ("status", 502), ("usage", 7), ("charged", 7)] {
         assert_eq!(number(&lines[0], name), expected);

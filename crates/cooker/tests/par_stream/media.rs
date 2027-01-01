@@ -8,7 +8,7 @@ use crate::{CLIENT_KEY, UPSTREAM_KEY, WAIT, http, mock};
 use serde_json::json;
 
 fn start(tail: &str) -> Service {
-    let mut service = Service::configured(true, tail);
+    let mut service = Service::configured(true, tail).managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     service

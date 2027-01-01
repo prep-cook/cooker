@@ -31,6 +31,7 @@ async fn model_router_answers_a_warm_up_without_its_judge() {
     let refused = http::post_to(service.port, "/v1/responses", Some(CLIENT_KEY), &[], body);
     assert_eq!(refused.status, 400, "{}", refused.body);
     assert_eq!(json_body(&refused)["error"]["param"], "generate");
+    assert_eq!(service.remaining(), 100);
     assert!(service.terminate().success());
     assert!(mock.seen().is_empty());
     assert_eq!(
@@ -38,5 +39,4 @@ async fn model_router_answers_a_warm_up_without_its_judge() {
         Vec::<String>::new(),
         "no attempt is recorded"
     );
-    assert_eq!(service.remaining(), 100);
 }

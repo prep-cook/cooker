@@ -80,7 +80,7 @@ fn storage_fault_after_admission_lets_the_fallback_finish() {
     assert_eq!(charges(&lines), [3, 7], "{lines:?}");
     service.make_root_read_only(false);
     service.wait_probe(400, Duration::from_secs(40));
-    service.wait_remaining(90);
+    service.wait_saved_remaining(90);
 }
 
 #[test]
@@ -109,6 +109,7 @@ fn no_failover_after_commitment() {
     assert!(b.seen().is_empty(), "no failover after commitment");
     service.wait_remaining(97);
     thread::sleep(Duration::from_millis(500));
+    service.wait_lines("demo", 1);
     assert_eq!(service.revision(), 1, "A's usage settled once");
     assert_eq!(service.lines("demo").len(), 1, "one attempt");
 }

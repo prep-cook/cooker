@@ -91,8 +91,8 @@ fn assert_settled(mut service: Service, mock: &Mock, rows: &[(String, Option<u64
     assert_eq!(mock.seen().len(), 1);
     assert_eq!(record_totals(&service), rows);
     assert_eq!(charges(&attempts(&service, 1)), [charge]);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 10_000 - charge);
+    assert!(service.terminate().success());
 }
 
 #[test]

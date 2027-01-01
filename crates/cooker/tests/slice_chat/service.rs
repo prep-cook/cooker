@@ -14,6 +14,8 @@ use ck_server::store::config_store::ConfigStore;
 
 #[path = "../support/catalog_sources.rs"]
 mod catalog_sources_test;
+#[path = "counts.rs"]
+mod counts;
 
 use super::http::{Response, post};
 use super::mock::{Mock, Seen};
@@ -32,6 +34,7 @@ pub struct Service {
     /// The milliseconds responses in progress get after SIGTERM, instead of 30 s. Debug
     /// builds only.
     pub drain_limit: Option<u64>,
+    manager: String,
 }
 
 pub fn private_dir(path: &Path) {
@@ -101,11 +104,9 @@ impl Service {
         // instead of borrowing the session's, which a container or CI runner may not set.
         private_dir(&root.join("runtime"));
         let config = root.join("config.yaml");
-        std::fs::write(
-            &config,
-            render(0) + &catalog_sources_test::embedded_catalog_sources(&root),
-        )
-        .unwrap();
+        let text = render(0);
+        let manager = counts::management_key(&text);
+        std::fs::write(&config, text + &catalog_sources_test::embedded_catalog_sources(&root)).unwrap();
         let gate = root.join("save-gate");
         Service {
             root,
@@ -115,6 +116,7 @@ impl Service {
             child: None,
             log: Arc::default(),
             drain_limit: None,
+            manager,
         }
     }
 
@@ -284,25 +286,6 @@ impl Service {
         ConfigStore::open_published(&self.root.join("cooker.db")).unwrap()
     }
 
-    /// What the published database says the client key `key` used.
-    pub fn used(&self, key: &str) -> u64 {
-        let image = ck_quota::Store::load(&self.published()).unwrap();
-        image.get(&self.client_key(key).id).map_or(0, |record| record.used)
-    }
-
-    /// The limit of `key` less what it used.
-    pub fn remaining_of(&self, key: &str) -> u64 {
-        let limit = self.client_key(key).limit.expect("a limit");
-        let ck_config::LimitAmount::Tokens(tokens) = limit.amount else {
-            panic!("expected a token limit")
-        };
-        tokens.saturating_sub(self.used(key))
-    }
-
-    pub fn remaining(&self) -> u64 {
-        self.remaining_of(CLIENT_KEY)
-    }
-
     /// How many charges the process logged, since each one is a revision of the counts.
     pub fn revision(&self) -> u64 {
         let log = self.log();
@@ -311,19 +294,6 @@ impl Service {
             .filter_map(|rest| rest.split_whitespace().next()?.parse().ok())
             .max())
         .unwrap_or(0)
-    }
-
-    /// Waits until the published database leaves `remaining` to [`CLIENT_KEY`].
-    pub fn wait_remaining(&self, remaining: u64) {
-        let deadline = Instant::now() + WAIT;
-        while self.remaining() != remaining {
-            assert!(
-                Instant::now() < deadline,
-                "remaining never became {remaining}:\n{}",
-                self.log()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
     }
 
     /// Probes admission without charging: an invalid body is a local 400 once admitted, and
@@ -474,7 +444,7 @@ pub fn number(line: &str, name: &str) -> u64 {
 
 /// A running service with a limit of `tokens` on [`CLIENT_KEY`].
 pub fn running(mock: &Mock, tokens: u64) -> Service {
-    let mut service = Service::new(mock);
+    let mut service = Service::new(mock).managed();
     service.limit(CLIENT_KEY, tokens);
     service.start();
     service

@@ -205,8 +205,8 @@ fn video_polls_and_download_pin_and_charge_reported_tokens_once() {
         assert_download_resumes(&s);
         assert_sends_stay_pinned(&upstream, &other, &files);
         assert_job_charged_once(&s, remaining);
-        assert!(s.terminate().success());
         assert_eq!(s.remaining(), remaining);
+        assert!(s.terminate().success());
     }
 }
 
@@ -297,8 +297,8 @@ fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
         [NATIVE_CREATE, NATIVE_CREATE, NATIVE_CREATE, edit, extend]
     );
     assert!(other.seen().is_empty());
-    assert!(s.terminate().success());
     assert_eq!(s.remaining(), 100);
+    assert!(s.terminate().success());
 }
 
 /// xAI offers a lite model beside 1.5, which takes generation requests under its own name.

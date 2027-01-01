@@ -75,8 +75,8 @@ fn anthropic_http_uses_chat_upstream_and_keeps_the_messages_contract() {
     assert_eq!(records[0]["tokens"]["total_tokens"], 7);
     assert_eq!(records[0]["public_route"], "fast");
     assert_eq!(records[0]["target"], "up-a/model-a");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success());
 }
 
 /// The client gets the stream under the public name, with the upstream's content.
@@ -206,7 +206,7 @@ fn anthropic_http_settles_the_reported_stream_once() {
     assert_no_secrets_in_log(&service);
     assert!(service.terminate().success(), "{}", service.log());
     service.start();
-    assert_eq!(service.remaining(), 83);
+    assert_eq!(service.saved_remaining(), 83);
     assert!(service.terminate().success(), "{}", service.log());
 }
 
@@ -391,7 +391,7 @@ fn devin_cache_writes_are_charged_once() {
             assert_eq!(input["cache_write_tokens"], write);
             assert!(service.terminate().success(), "{}", service.log());
             service.start();
-            assert_eq!(service.remaining(), 100 - total, "stream={stream} write={write}");
+            assert_eq!(service.saved_remaining(), 100 - total, "stream={stream} write={write}");
             assert!(service.terminate().success(), "{}", service.log());
         }
     }

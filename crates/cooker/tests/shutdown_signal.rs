@@ -130,7 +130,7 @@ fn a_stream_that_never_ends_is_cut_and_charged() {
         !seen.ends_with("\r\n0\r\n\r\n"),
         "the body must not look complete: {seen}"
     );
-    assert_eq!(service.remaining(), 93, "{}", service.log());
+    assert_eq!(service.saved_remaining(), 93, "{}", service.log());
 }
 
 /// No response headers for a buffered and for a streamed request, and headers without an
@@ -164,7 +164,7 @@ fn a_request_the_upstream_never_answers_gets_an_error() {
         assert!(answer.starts_with("HTTP/1.1 503 "), "{i}: {answer}");
         assert!(answer.contains("stream.shutdown"), "{i}: {answer}");
     }
-    assert_eq!(service.remaining(), 100, "{}", service.log());
+    assert_eq!(service.saved_remaining(), 100, "{}", service.log());
 }
 
 /// The whole answer is there, but the client does not read it and the send buffer is full.
@@ -180,7 +180,7 @@ fn a_client_that_stopped_reading_does_not_hold_the_exit() {
     }]);
     let mut service = running(&mock);
     let _client = send(&service, true);
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
     stop(&mut service);
-    assert_eq!(service.remaining(), 93, "{}", service.log());
+    assert_eq!(service.saved_remaining(), 93, "{}", service.log());
 }

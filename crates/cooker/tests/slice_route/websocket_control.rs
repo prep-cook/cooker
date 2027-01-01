@@ -136,7 +136,8 @@ async fn fixture_with(transport: Transport, entries: impl FnOnce(&str) -> String
         format!(
             "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}, {OTHER_KEY}]}}\n{entries}",
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 30);
     service.start();
     (mock, service)
@@ -208,7 +209,7 @@ async fn warm_up((mock, mut service): (Arc<Mock>, Service), records: &[(u64, u64
     drop(ws);
     service.wait_remaining(22);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 22, "only the question's 8 tokens settle");
+    assert_eq!(service.saved_remaining(), 22, "only the question's 8 tokens settle");
     let lines = attempts(&service, records.len());
     let recorded: Vec<_> = lines
         .iter()
@@ -295,7 +296,7 @@ async fn interrupted(transport: Transport) -> Vec<Value> {
     service.wait_remaining(6);
     assert!(service.terminate().success());
     assert_eq!(
-        service.remaining(),
+        service.saved_remaining(),
         6,
         "each of the three turns settles its 8 tokens once"
     );
