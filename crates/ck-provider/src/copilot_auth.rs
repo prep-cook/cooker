@@ -271,6 +271,10 @@ impl CopilotAuth {
                     tracing::warn!("copilot: poll request failed (retrying)");
                     continue;
                 };
+                if (500..600).contains(&status) {
+                    tracing::warn!(status, "copilot: poll endpoint unavailable (retrying)");
+                    continue;
+                }
                 let answer: PollAnswer = serde_json::from_slice(&answer).unwrap_or_default();
                 if status == 200 && !answer.access_token.is_empty() {
                     return Ok(answer.access_token);
@@ -280,6 +284,7 @@ impl CopilotAuth {
                     "slow_down" => interval += 5,
                     "access_denied" => return Err(failed(403, "copilot: access was denied by user")),
                     "expired_token" => return Err(failed(400, CODE_EXPIRED)),
+                    _ if status == 429 => tracing::warn!(status, "copilot: poll rate limited (retrying)"),
                     "" => return Err(failed(502, format!("copilot: unexpected poll answer (HTTP {status})"))),
                     _ => return Err(failed(400, "copilot: GitHub refused the device authorization")),
                 }

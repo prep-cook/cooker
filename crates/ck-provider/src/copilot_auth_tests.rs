@@ -161,28 +161,48 @@ async fn a_denied_or_expired_code_ends_the_flow() {
 }
 
 #[tokio::test]
-async fn a_poll_answer_without_a_token_or_an_error_ends_the_flow_at_once() {
-    for (status, answer) in [(200, json!({})), (500, json!({"message": "planted-secret"}))] {
+async fn device_poll_stops_on_terminal_answers() {
+    for (status, answer, expected, told) in [
+        (200, json!({}), 502, "copilot: unexpected poll answer (HTTP 200)"),
+        (
+            400,
+            json!({"error": "unknown"}),
+            400,
+            "copilot: GitHub refused the device authorization",
+        ),
+        (
+            429,
+            json!({"error": "access_denied"}),
+            403,
+            "copilot: access was denied by user",
+        ),
+    ] {
         let github = GitHub::default();
         github.answer(DEVICE, 200, device(600));
         github.answer(TOKEN, status, answer);
         github.answer(TOKEN, 200, json!({"access_token": "fake-github-token"}));
-        let told = format!("copilot: unexpected poll answer (HTTP {status})");
-        assert_eq!(refusal(&github).await, (502, told));
+        assert_eq!(refusal(&github).await, (expected, told.to_owned()));
         assert_eq!(github.requests(TOKEN), 1, "{status}");
     }
 }
 
 #[tokio::test]
-async fn a_broken_connection_is_polled_again() {
-    let github = GitHub::default();
-    github.answer(DEVICE, 200, device(600));
-    github.answer(TOKEN, CUT, json!({}));
-    github.answer(TOKEN, 200, json!({"access_token": "fake-github-token"}));
-    github.answer(USER, 200, json!({"id": 7, "login": "octo-fake"}));
-    github.answer(EXCHANGE, 200, copilot_token("fake-copilot-token"));
-    assert!(signed_in(&github).await.is_ok());
-    assert_eq!(github.requests(TOKEN), 2);
+async fn device_poll_retries_transient_failures() {
+    for (status, answer) in [
+        (503, json!({"message": "unavailable"})),
+        (429, json!("rate limited")),
+        (429, json!({"error": "try_again"})),
+        (CUT, json!({})),
+    ] {
+        let github = GitHub::default();
+        github.answer(DEVICE, 200, device(600));
+        github.answer(TOKEN, status, answer);
+        github.answer(TOKEN, 200, json!({"access_token": "fake-github-token"}));
+        github.answer(USER, 200, json!({"id": 7, "login": "octo-fake"}));
+        github.answer(EXCHANGE, 200, copilot_token("fake-copilot-token"));
+        assert!(signed_in(&github).await.is_ok(), "{status}");
+        assert_eq!(github.requests(TOKEN), 2);
+    }
 }
 
 #[tokio::test]

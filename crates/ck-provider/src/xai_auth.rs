@@ -413,13 +413,19 @@ impl XaiAuth {
             ("device_code", device_code.trim()),
             ("grant_type", DEVICE_GRANT),
         ]);
-        let (status, body) = self
-            .post_form(token_endpoint.trim(), body)
-            .await
-            .map_err(|_| auth_error(502, "xai device token request failed"))?;
-        let wire: TokenReply = decode(&body, "xai device token: invalid JSON response")?;
+        let Ok((status, body)) = self.post_form(token_endpoint.trim(), body).await else {
+            tracing::warn!("xai: poll request failed (retrying)");
+            return Ok(None);
+        };
+        if (500..600).contains(&status) {
+            tracing::warn!(status, "xai: poll endpoint unavailable (retrying)");
+            return Ok(None);
+        }
+        let wire: TokenReply = match decode(&body, "xai device token: invalid JSON response") {
+            Err(_) if status == 429 => TokenReply::default(),
+            result => result?,
+        };
         match wire.error.as_deref().unwrap_or_default() {
-            "" => {}
             "authorization_pending" => return Ok(None),
             "slow_down" => {
                 *interval = interval.saturating_add(self.min_poll_interval.unwrap_or(DEFAULT_POLL_INTERVAL));
@@ -427,6 +433,11 @@ impl XaiAuth {
             }
             "expired_token" => return Err(fail("xai device code expired".into())),
             "access_denied" => return Err(auth_error(403, "xai device authorization denied")),
+            _ if status == 429 => {
+                tracing::warn!(status, "xai: poll rate limited (retrying)");
+                return Ok(None);
+            }
+            "" => {}
             other => {
                 let description = wire.error_description.as_deref().unwrap_or_default().trim();
                 return Err(fail(if description.is_empty() {
