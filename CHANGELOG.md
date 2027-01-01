@@ -6,6 +6,65 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.12] - 2027-01-02
+
+### Added
+
+- The limits of signed-in Antigravity, xAI and Kimi accounts are read in the background while an account is in use, at most every 15 minutes, and come with the account list. `oauth.auto-quota: false` turns this off; a reading by hand still works. (#224)
+- Translated Chat completions report upstream cache-write token counts in `usage.prompt_tokens_details`, including in streamed usage. (#192)
+- Claude keys at Anthropic-compatible addresses forward token counts upstream and leave out `max_tokens` when neither the client nor the model supplies a limit. (#212)
+- `GET /v1/models` names the reasoning levels of each model in `thinking.levels`, in the OpenAI and the Anthropic format. (#225)
+- Responses, Messages and Gemini clients can count input tokens through Codex keys on the OpenAI API without spending client-key quota. (#209)
+- Codex and other Responses clients can compact conversations with DeepSeek and with `claude` keys at an address of your own. The conversation can then continue with any model. (#218)
+- Count the input tokens of Grok models on the Claude, Gemini and Responses count routes, for xAI sign-ins and API keys. (#189)
+- xAI sign-ins accept model aliases from their upstream directory without listing them. (#191)
+- Transcribe audio with xAI on `POST /v1/audio/transcriptions` using `grok-stt` or a supported OpenAI transcription model name. (#187)
+- Codex can compact conversations on Grok over HTTP using xAI's native compaction endpoint. (#184)
+- Use Grok voice on the Realtime WebSocket with a Grok sign-in or an official xAI API key. (#186)
+
+### Changed
+
+- Claude, OpenAI and Gemini API keys on official endpoints list and route only models their own keys can use once model discovery succeeds. (#204)
+- Ignore malformed model entries, keep new Gemini models limited to chat and image generation, and warn once per credential when model discovery fails until it succeeds again. (#204)
+- Codex and xAI sign-ins now list and route models by account availability. API keys keep their configured models. (#185)
+- Meta API keys and sign-ins with minted keys list and route only the models their keys can use on Meta's official endpoint. (#208)
+- Claude, Codex, Gemini and Meta API keys at an address of your own serve the models that address lists, also DeepSeek's Anthropic-compatible address. Without a list there they keep the built-in models; name the models in the entry instead. (#220)
+- A WebSocket client that leaves without a close frame is logged as information, no longer as a warning. (#219)
+
+### Fixed
+
+- Count Responses input tokens on Antigravity using the upstream counter, including instructions, tools and conversation history. (#198)
+- Ignore metadata-only stream events with an empty response object on Antigravity, Gemini API, and Vertex routes. Chat streams now finish normally instead of emitting an error and temporarily marking the model unavailable. (#194)
+- Tool calls without upstream IDs no longer reuse IDs across turns in Responses, Chat Completions, or Messages. Responses also assigns unique IDs to output items that lack them. (#217)
+- Translated Chat streams number tool calls consecutively from zero, even when reasoning or a server tool comes before or between calls. (#195)
+- You can switch to Claude after another model searches the web without Claude rejecting the conversation for missing or empty search references. (#206)
+- Claude now receives web search requests from Responses, Chat Completions and Gemini clients and returns search citations in the client’s format. (#202)
+- Compatible endpoints must opt in to hosted web search. Null domain filters leave the search unrestricted. The proxy rejects invalid filters and conflicting tool names. (#202)
+- Responses streams the search action from the first event, marks interrupted searches as failed and sends citations in index order. (#202)
+- Chat Completions links web citations to the cited text with character offsets. (#202)
+- Gemini links sources to the cited text even when the answer spans several stream chunks. (#202)
+- Conversations with tool calls continue with DeepSeek's Anthropic-compatible address, whichever protocol the client speaks. Reasoning effort, thinking switched off and hosted web search work there too. (#216)
+- Context compaction works on ChatGPT sign-ins again, and Responses clients can replay compaction items without an added status field. (#188)
+- Reasoning requests use the nearest effort the destination supports, or the model's default when the effort name is unknown. (#205)
+- Compatible models without declared reasoning levels keep standard effort values, including `none`. (#205)
+- Native Messages requests keep supported Claude effort values and their manual thinking budgets. Chat requests also normalize nested `reasoning.effort` values, and `auto` uses the destination model's default. (#205)
+- An unreadable successful upstream response fails the request without putting its account or model on cooldown. (#196)
+- Conversations with tool calls continue with DeepSeek when the client does not send the earlier reasoning back. (#211)
+- xAI, Kimi, and Copilot device sign-ins keep polling after connection failures, server errors, and rate limits without a recognized OAuth response. (#207)
+- A Gemini model that Google withdrew leaves the model list after its first refusal. Google's own list still names it. (#221)
+- Gemini clients receive web citation URLs from Grok answers that use hosted web search. (#199)
+- Image requests on a ChatGPT sign-in work again: when `gpt-image-2-base-model` is unset they run on `gpt-5.6-luna`, and that model's tokens are priced. (#182)
+- Responses streams close each Claude message before the next tool call or reasoning item. Text after a call starts a new message, in the same order as in buffered answers. (#222)
+- Gemini replies translated from Chat put reasoning before the answer in buffered responses and keep streamed reasoning in arrival order. (#222)
+- Cross-protocol answers no longer include foreign response fields. Messages clients receive native-shaped web search tool blocks and citations from Responses upstreams. (#210)
+- Messages clients receive web search sources when a Responses upstream provides them, without empty search blocks for page opens or text lookups. (#210)
+- A Claude client that uses GPT or Grok keeps the reasoning of earlier turns, as long as the next request goes to a model of the same maker. (#197)
+- Codex and xAI retry once without unreadable reasoning when the conversation can continue without it. (#203)
+- Renew token tells you to sign in again when the credential cannot be renewed. (#200)
+- A conversation too long for a Grok model is refused with the error clients know (`context_length_exceeded`, `prompt is too long: N tokens > M maximum`), so they can shorten it and go on. (#183)
+- A Grok account out of credits is set aside for 30 minutes as used up, and the next account is tried. (#183)
+- Grok answers that search the web more than once arrive instead of failing with a 502 error. (#181)
+
 ## [0.1.0-alpha.11] - 2027-01-01
 
 ### Added
@@ -156,7 +215,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...HEAD
+[0.1.0-alpha.12]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...v0.1.0-alpha.12
 [0.1.0-alpha.11]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...v0.1.0-alpha.11
 [0.1.0-alpha.10]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...v0.1.0-alpha.10
 [0.1.0-alpha.9]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.8...v0.1.0-alpha.9
