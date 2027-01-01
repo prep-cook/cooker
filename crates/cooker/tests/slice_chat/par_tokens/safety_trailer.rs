@@ -103,6 +103,7 @@ fn check_answers(family: &str, cases: &[Case]) {
         "{seen:?}"
     );
     service.wait_remaining(BALANCE - seen.len() as u64 * TOTAL);
+    service.wait_lines("demo", seen.len());
     assert_eq!(service.revision(), seen.len() as u64);
 }
 

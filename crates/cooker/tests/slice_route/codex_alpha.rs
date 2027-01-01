@@ -30,7 +30,8 @@ api-keys:
             plain.base_url(),
             admitted.base_url(),
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     service
@@ -61,12 +62,12 @@ fn a_search_needs_a_client_key_and_is_sent_and_settled_once() {
             upstream_body(&seen[0]),
             json!({"id":"s-1","model":"gpt-5.5","commands":{"search_query":[{"q":"rust"}]}})
         );
+        // The search reports no usage, so the grant is untouched.
+        assert_eq!(s.remaining(), 100);
         assert!(s.terminate().success());
         let log = s.log.lock().unwrap().clone();
         let settled: Vec<_> = log.lines().filter(|line| line.contains(" route=searcher ")).collect();
         assert_eq!(settled.len(), 1, "{path}: {log}");
         assert!(settled[0].contains("usage=unreported charged=0"), "{path}: {settled:?}");
-        // The search reports no usage, so the grant is untouched.
-        assert_eq!(s.remaining(), 100);
     }
 }

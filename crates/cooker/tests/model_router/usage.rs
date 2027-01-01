@@ -14,15 +14,12 @@ fn model_router_chat_charges_choice_total_with_empty_root_usage() {
 #[test]
 fn the_judge_record_names_the_session_of_its_own_messages() {
     let mock = Mock::start(vec![completion("judge", "0", 2, 1), completion("serving", "ok", 7, 3)]);
-    let mut service = setup(
-        &mock,
-        "management: {secret-key: dummy-router-management}\nobservability: {usage: {usage-statistics-enabled: true}}\n",
-    );
+    let mut service = setup(&mock, "observability: {usage: {usage-statistics-enabled: true}}\n");
     service.start();
     let reply = chat(&service, LEGACY_KEY, "smart");
     assert_eq!(reply.status, 200, "{}", reply.body);
     let path = "/admin/v0/usage/queue/drain?count=10";
-    let reply = http::post_to(service.port, path, Some("dummy-router-management"), &[], "");
+    let reply = http::post_to(service.port, path, Some("fixture-manager"), &[], "");
     let records = json_body(&reply);
     let records = records["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "{records:?}");

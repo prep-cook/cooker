@@ -147,6 +147,7 @@ fn deferred_chat_http_pins_job_and_charges_concurrent_completions_once() {
         assert_eq!((completed.status, completed.body.as_str()), (200, COMPLETE));
     }
     service.wait_remaining(95);
+    attempts(&service, 5);
     let revision = service.revision();
     let repeated = poll(port, POLL, CLIENT_KEY);
     assert_eq!((repeated.status, repeated.body.as_str()), (200, COMPLETE));
@@ -171,7 +172,7 @@ fn deferred_chat_http_pins_job_and_charges_concurrent_completions_once() {
     assert_eq!(other.seen().len(), 2);
     service.wait_remaining(81);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 81);
+    assert_eq!(service.saved_remaining(), 81);
 }
 
 #[test]
@@ -204,8 +205,8 @@ fn deferred_chat_http_rechecks_credential_after_config_publication() {
     assert_eq!(revoked.status, 503, "{}", revoked.body);
     assert_eq!(xai.seen().len(), 2);
     assert!(other.seen().is_empty());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 95);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -239,8 +240,8 @@ fn deferred_chat_http_shares_body_and_quota_admission() {
     }
     assert_eq!(xai.seen().len(), 2);
     assert!(other.seen().is_empty());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 0);
+    assert!(service.terminate().success());
 }
 
 #[test]

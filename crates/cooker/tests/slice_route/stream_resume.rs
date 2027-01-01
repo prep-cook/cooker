@@ -33,7 +33,7 @@ fn connect_get(s: &Service, query: &str, key: Option<&str>, headers: &[(&str, &s
 #[test]
 fn finished_sse_resumes_with_the_exact_suffix_after_every_cursor() {
     let mock = Mock::start(vec![sse(Some(7))]);
-    let mut service = Service::new(&mock);
+    let mut service = Service::new(&mock).managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let live = post_with(
@@ -87,14 +87,14 @@ fn finished_sse_resumes_with_the_exact_suffix_after_every_cursor() {
         assert_eq!(get(&service, query, Some(CLIENT_KEY), &headers).status, 400, "{query}");
     }
     assert_eq!(mock.seen().len(), 1);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 #[test]
 fn finished_json_resumes_with_the_exact_byte_suffix() {
     let mock = Mock::start(vec![mock::completion(7)]);
-    let mut service = Service::new(&mock);
+    let mut service = Service::new(&mock).managed();
     service.limit(CLIENT_KEY, 7);
     service.start();
     let live = post_with(
@@ -134,8 +134,8 @@ fn finished_json_resumes_with_the_exact_byte_suffix() {
     );
     assert_error(&service.post(CLIENT_KEY, &http::chat(false)), 429, "insufficient_quota");
     assert_eq!(mock.seen().len(), 1);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 0);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 #[test]
@@ -280,6 +280,6 @@ fn live_resume_follows_the_producer_after_disconnect_without_another_debit() {
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0]["tokens"]["total_tokens"], 7);
     assert_eq!(mock.seen().len(), 1);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 0);
+    assert!(service.terminate().success(), "{}", service.log());
 }

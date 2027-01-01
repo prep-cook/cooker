@@ -201,7 +201,7 @@ fn committed_chat_survives_clean_process_restart() {
         )
     };
     assert_done(&ask(&service, "fast", None, 73));
-    service.wait_remaining(93);
+    service.wait_saved_remaining(93);
     let path = chat_observation_path(&service);
     let committed = read_chat_observation(&service);
     assert_eq!(committed.status, 200);

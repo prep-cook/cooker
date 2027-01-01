@@ -47,8 +47,8 @@ fn codex_http_responses_alias_preserves_exchange_and_usage_endpoint() {
         mock.seen().iter().map(|send| send.path.as_str()).collect::<Vec<_>>(),
         [RESPONSES_PATH, CHAT_PATH, CHAT_PATH]
     );
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 90);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 const COMPACTION: &str = r#"{"id":"c","object":"response.compaction","created_at":4,"model":"model-a","output":[{"id":"i","type":"compaction","encrypted_content":"secret"}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}"#;
@@ -95,8 +95,8 @@ fn responses_compact_native_wire_and_one_debit() {
         seen[0].body,
         r#"{"input":[{"type":"message","role":"user","content":"hello"}],"model":"model-a"}"#
     );
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 96);
+    assert!(service.terminate().success());
     let lines = attempts(&service, 1);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = &lines[0];
@@ -131,8 +131,8 @@ fn responses_compact_streaming_is_rejected_on_both_paths() {
         );
     }
     assert!(mock.seen().is_empty());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -168,8 +168,8 @@ fn responses_compact_codex_alias_uses_the_subagent_marker() {
         "{item}"
     );
     assert!(item.to_string().contains("task-result"), "{item}");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 96);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -207,8 +207,8 @@ fn responses_compact_classifies_availability_client_and_transient_faults() {
         }
         assert_eq!(a.seen().len(), sends_a, "upstream {status}");
         assert_eq!(b.seen().len(), sends_b, "upstream {status}");
-        assert!(service.terminate().success());
         assert_eq!(service.remaining(), remaining, "upstream {status}");
+        assert!(service.terminate().success());
     }
 }
 
@@ -259,8 +259,8 @@ fn responses_compact_claude_signed_item_replays_on_generation() {
         json!({"type":"compaction","content":"summary","signature":"sig-c"})
     );
     assert!(!follow["messages"].to_string().contains("before"));
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 82);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -284,8 +284,8 @@ fn responses_compact_codex_alias_reaches_the_native_codex_endpoint() {
     assert_eq!(seen[0].path, "/v1/responses/compact");
     assert_eq!(seen[0].auth.as_deref(), Some("Bearer sk-fake-codex"));
     assert_eq!(upstream_body(&seen[0])["model"], "gpt-5.4");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 96);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -304,8 +304,8 @@ fn responses_input_tokens_refuses_local_count_and_does_not_generate() {
     );
     assert!(body.get("input_tokens").is_none());
     assert!(mock.seen().is_empty());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -372,9 +372,9 @@ fn responses_input_tokens_counts_owned_history_at_the_upstream_without_debit() {
         upstream_body(&seen[1]),
         json!({"contents":[{"role":"user","parts":[{"text":"first"}]}]})
     );
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 95);
     assert_eq!(service.remaining_of(OTHER_KEY), 10);
+    assert!(service.terminate().success());
 }
 
 fn retained_stream_observation(service: &Service, present: bool) -> Option<Vec<Value>> {
@@ -448,8 +448,8 @@ fn observed_native_stream_excludes_translated_chat() {
         [RESPONSES_PATH, CHAT_PATH]
     );
     service.wait_remaining(93);
-    assert_eq!(service.revision(), before + 1);
     let lines = attempts(&service, 1);
+    assert_eq!(service.revision(), before + 1);
     assert_eq!(lines.len(), 1);
     assert_eq!(number(&lines[0], "charged"), 7);
     assert!(retained_stream_observation(&service, false).is_none());
@@ -480,8 +480,8 @@ fn observed_native_stream_does_not_attribute_anonymous_or_failed_events() {
         let before = service.revision();
         read_content_then_release_error(&service, &mock);
         service.wait_remaining(93);
-        assert_eq!(service.revision(), before + 1);
         let lines = attempts(&service, 1);
+        assert_eq!(service.revision(), before + 1);
         assert_eq!(lines.len(), 1);
         assert_eq!(number(&lines[0], "status"), 502);
         assert_eq!(mock.seen().len(), 1);

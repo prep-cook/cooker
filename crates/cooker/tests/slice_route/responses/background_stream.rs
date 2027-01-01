@@ -101,9 +101,9 @@ fn streamed_background_turns_publish_cancel_or_delete_once() {
             assert!(replay.body.contains("id: v1.e.1\n\n"), "{}", replay.body);
             assert!(replay.body.contains("event: response.completed"), "{}", replay.body);
         }
+        assert_eq!(service.remaining(), 100 - charge, "{action}");
         assert!(service.terminate().success(), "{action}: {}", service.log());
         assert_eq!(mock.seen().len(), 1, "{action}: duplicate dispatch");
-        assert_eq!(service.remaining(), 100 - charge, "{action}");
     }
 }
 

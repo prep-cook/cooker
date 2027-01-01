@@ -106,8 +106,8 @@ fn resp_listener_uses_the_http_listener_and_the_single_usage_queue() {
     assert_eq!(empty.status, 200);
     assert_eq!(empty.body.trim(), r#"{"records":[]}"#);
     assert_eq!(mock.seen().len(), 1);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 93);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 #[test]
@@ -156,8 +156,8 @@ fn resp_subscribers_receive_usage_instead_of_a_second_queue_record() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["tokens"]["total_tokens"], 7);
     assert_ne!(record["execution_id"], records[0]["execution_id"]);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 86);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -184,6 +184,8 @@ fn resp_wrong_keys_share_the_management_ip_ban() {
     let mock = Mock::start(vec![sse(Some(7))]);
     let mut service = start(&mock, MANAGER);
     assert_eq!(ask(&service, "fast", None, 1).status, 200);
+    // The ban below refuses the management read of the counts too.
+    assert_eq!(service.remaining(), 93);
     let mut resp = connect(&service);
     for _ in 0..5 {
         command(resp.get_mut(), &["AUTH", CLIENT_KEY]);
@@ -200,7 +202,6 @@ fn resp_wrong_keys_share_the_management_ip_ban() {
     );
     assert_eq!(denied.status, 403);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 93);
 }
 
 #[test]
@@ -232,7 +233,7 @@ fn resp_and_sniff_shutdown_do_not_cut_a_committed_http_response() {
     http.read_to_string(&mut response).unwrap();
     assert!(response.contains("[DONE]"), "{response}");
     assert!(service.wait_exit(WAIT).success(), "{}", service.log());
-    assert_eq!(service.remaining(), 93);
+    assert_eq!(service.saved_remaining(), 93);
     assert_eq!(mock.seen().len(), 1);
 }
 
@@ -313,8 +314,9 @@ fn failover(subscribed: bool) -> (u64, usize, usize) {
         assert_eq!(message(conn, "errors")["body"], invalid("next"));
     }
     drop(errors);
+    let remaining = service.remaining();
     assert!(service.terminate().success(), "{}", service.log());
-    (service.remaining(), a.seen().len(), b.seen().len())
+    (remaining, a.seen().len(), b.seen().len())
 }
 
 #[test]
@@ -348,8 +350,8 @@ fn resp_errors_are_not_replayed_to_a_new_subscriber() {
     assert_eq!(next(&mut conn), invalid("third"));
     assert_eq!(mock.seen().len(), 3);
     drop(conn);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success(), "{}", service.log());
 }
 
 #[test]
@@ -414,6 +416,6 @@ fn resp_errors_report_a_neutral_count_rejection() {
     assert_eq!(ask(&service, "kimi-k2.8", None, 1).status, 400);
     assert_eq!(message(&mut conn, "errors")["body"], invalid("next"));
     drop(conn);
-    assert!(service.terminate().success(), "{}", service.log());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success(), "{}", service.log());
 }

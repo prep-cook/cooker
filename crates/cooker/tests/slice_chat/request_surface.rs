@@ -52,7 +52,8 @@ fn a_declared_body_over_the_limit_is_refused_before_admission() {
         format!(
             "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 200\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let large = format!(
@@ -103,7 +104,8 @@ fn the_access_log_reaches_stdout_and_main_log() {
             format!(
                 "server:\n  host: 127.0.0.1\n  port: {port}\nobservability:\n  logs:\n    logging-to-file: {to_file}\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
             )
-        });
+        })
+        .managed();
         service.limit(CLIENT_KEY, 100);
         service.start();
         assert_done(&service.post(CLIENT_KEY, &chat(true)));
@@ -142,7 +144,8 @@ fn a_zstd_body_is_decoded_and_its_decoded_size_is_limited() {
         format!(
             "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 400\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let send = |body: &str| {

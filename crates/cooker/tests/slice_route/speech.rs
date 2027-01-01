@@ -167,8 +167,8 @@ fn raw_audio_resumes_from_a_byte_cursor() {
         );
     }
     assert!(backup.seen().is_empty());
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -234,8 +234,8 @@ fn speech_commits_at_its_first_audio_byte() {
         "truncated audio ended cleanly: {tail:?}"
     );
     assert!(backup.seen().is_empty(), "a committed request sent to backup");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 100);
+    assert!(service.terminate().success());
 }
 
 #[test]

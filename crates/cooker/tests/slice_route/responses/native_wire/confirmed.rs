@@ -57,6 +57,6 @@ fn a_confirmed_target_takes_references_of_overlapping_conversations() {
         ]
     );
     assert!(sends.iter().all(|sent| sent["store"] == true), "{sends:?}");
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 75);
+    assert!(service.terminate().success());
 }

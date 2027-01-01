@@ -45,7 +45,7 @@ fn model_router_admission_survives_a_zero_balance_and_a_held_or_failed_save() {
                 (429, "insufficient_quota")
             };
             http::assert_error(&denied, status, code);
-            assert_eq!(service.remaining(), 10, "disk has not caught up");
+            assert_eq!(service.saved_remaining(), 10, "disk has not caught up");
             mock.release();
             call.join().unwrap()
         });
@@ -68,7 +68,7 @@ fn model_router_admission_survives_a_zero_balance_and_a_held_or_failed_save() {
         } else {
             service.allow_saves();
         }
-        service.wait_remaining(0);
+        service.wait_saved_remaining(0);
         assert!(service.revision() > initial);
         assert!(service.terminate().success(), "{}", service.log());
         service.start();
@@ -77,7 +77,7 @@ fn model_router_admission_survives_a_zero_balance_and_a_held_or_failed_save() {
             429,
             "insufficient_quota",
         );
-        assert_eq!(service.remaining(), 0);
+        assert_eq!(service.saved_remaining(), 0);
         assert_eq!(mock.seen().len(), 3);
     }
 }

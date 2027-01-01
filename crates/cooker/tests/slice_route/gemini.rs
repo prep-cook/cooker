@@ -35,7 +35,8 @@ fn start_with_models(mock: &Mock, family: &str, keys: &str, models: &str) -> Ser
             "server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  api-keys: [{CLIENT_KEY}]\napi-keys:\n  {family}:\n    - name: mock-google\n      base-url: {}\n      keys:\n{keys}      models:\n{models}",
             mock.base_url().trim_end_matches("/v1"),
         )
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     service
@@ -431,7 +432,8 @@ fn http_count_uses_the_upstream_and_never_charges_the_client_key() {
 fn gemini_and_anthropic_count_refuse_before_consuming_the_body() {
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!("server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  api-keys: [{CLIENT_KEY}, {OTHER_KEY}]\n",)
-    });
+    })
+    .managed();
     service.limit(CLIENT_KEY, 0);
     service.start();
     let message = "The API key has reached its token limit.";
@@ -570,8 +572,7 @@ fn assert_unavailable_count_observation(body: &str) {
 #[test]
 fn anthropic_count_refuses_a_destination_without_an_upstream_counter() {
     let mock = Mock::start(vec![]);
-    let service = Service::new(&mock);
-    let mut service = service;
+    let mut service = Service::new(&mock).managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let response = http::post_to(

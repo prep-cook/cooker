@@ -34,7 +34,8 @@ fn start(mocks: &[&Mock]) -> Service {
             "routing: {{providers: {{order: [{}]}}}}\nresponses: {{native-continuation-exclude: ['*']}}\napi-keys:\n  openai-compatibility:\n{entries}",
             order.join(", ")
         ),
-    );
+    )
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     service
@@ -126,7 +127,8 @@ fn an_input_count_reads_the_stored_turn() {
             "api-keys:\n  gemini:\n    - name: up\n      base-url: {}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: gemini-2.5-pro, alias: fast}}]\n",
             mock.base_url().trim_end_matches("/v1")
         ),
-    );
+    )
+    .managed();
     service.limit(CLIENT_KEY, 100);
     service.start();
     let first = id_of(&post(&service, RESPONSES, &json!({"model":"fast","input":"hi"})));

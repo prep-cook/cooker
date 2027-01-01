@@ -102,8 +102,8 @@ fn native_wire_requests_storage_only_for_allowed_retained_http_turns() {
             if retained { 200 } else { 404 },
             "{case}"
         );
-        assert!(service.terminate().success(), "{case}");
         assert_eq!(service.remaining(), 95, "{case}");
+        assert!(service.terminate().success(), "{case}");
     }
     assert!(mismatches.is_empty(), "wrong wire storage policy: {mismatches:?}");
 }
@@ -168,8 +168,8 @@ fn native_reference_is_scoped_and_precommit_rejection_repairs_once() {
         }
         assert!(!next.body.contains(UPSTREAM_ID) && !next.body.contains("resp_next_private"));
         assert_ne!(next.json()["id"], local_id);
-        assert!(service.terminate().success());
         assert_eq!(service.remaining(), 90);
+        assert!(service.terminate().success());
     }
 }
 
@@ -249,12 +249,12 @@ fn check_failed_confirmation(overlap: bool) {
     assert!(safe["input"].to_string().contains("other branch"));
     assert_eq!(other.status, 200, "{}", other.body);
     assert_eq!(sends.len(), 5);
-    assert!(service.terminate().success());
     assert_eq!(
         service.remaining(),
         75,
         "reported discarded usage is charged once; no second discard"
     );
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -357,12 +357,12 @@ fn streamed_native_missing_echo_is_repaired_before_any_client_event() {
             reply.body
         );
     }
-    assert!(service.terminate().success());
     assert_eq!(
         service.remaining(),
         88,
         "unreported discarded streaming attempt costs zero"
     );
+    assert!(service.terminate().success());
 }
 
 #[test]
@@ -409,8 +409,8 @@ fn streamed_retention_acquires_a_binding_and_matching_opening_echo_commits() {
     let delta = upstream_body(&sends[1]);
     assert_eq!(delta["previous_response_id"], ID);
     assert!(!delta["input"].to_string().contains("first"));
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 86);
+    assert!(service.terminate().success());
 }
 
 const XAI_ID: &str = "resp_upstream_private";
@@ -554,8 +554,8 @@ fn run_xai_case(excluded: bool, entry_opt_out: bool, next_auth: &str, missing_ec
     assert_eq!(next.status, 200, "{}", next.body);
     assert_xai_sends(&mock, next_auth, enabled, reference, missing_echo);
     assert_xai_replies(&first, &next);
-    assert!(service.terminate().success());
     assert_eq!(service.remaining(), 86);
+    assert!(service.terminate().success());
 }
 
 /// Excluded, entry opt-out, the follow-up's credential, a missing opening echo.

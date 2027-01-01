@@ -157,8 +157,13 @@ async fn two_turns(provider: &'static str, model: &'static str, reject_upgrade: 
     let next = turn(&mut ws, json!({"type":"response.create","model":"fast","input":"second question","store":false,"previous_response_id":id})).await;
     assert_ne!(id, next);
     ws.close(1000, "").await.unwrap();
+    service.wait_remaining(14);
     assert!(service.terminate().success());
-    assert_eq!(service.remaining(), 14, "only the two actual 8-token turns settle");
+    assert_eq!(
+        service.saved_remaining(),
+        14,
+        "only the two actual 8-token turns settle"
+    );
     let seen = mock.seen.lock().unwrap();
     let (first, second) = match (seen.as_slice(), reject_upgrade) {
         ([Seen::Upgrade, Seen::Socket(first), Seen::Socket(second)], false) => (first, second),

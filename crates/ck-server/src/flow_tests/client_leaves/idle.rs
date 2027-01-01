@@ -8,6 +8,8 @@ use super::*;
 #[tokio::test]
 async fn early_close_idle_streams_report_an_upstream_timeout() {
     let logs = tempfile::NamedTempFile::new().unwrap();
+    // With one subscriber alive, a callsite first reached by another test is cached as off.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _subscriber = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
