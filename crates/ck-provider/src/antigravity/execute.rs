@@ -173,6 +173,14 @@ impl AntigravityExecutor {
         let body = ag::gemini_to_antigravity(model, body, project, &derived);
         let body = ag::finish_request(model, body);
         let body = barrier(model, rule_original).apply(cfg, req, body)?;
+        let body = crate::thinking::normalize_after_payload_rules(
+            &crate::payload::Rules::of(cfg),
+            body,
+            model,
+            "antigravity",
+            PROVIDER,
+            || gemini::resolved(req).map(|r| r.caps),
+        );
         let mut headers = GoHeaders::new();
         headers.set("Content-Type", "application/json");
         headers.set("Authorization", format!("Bearer {token}"));

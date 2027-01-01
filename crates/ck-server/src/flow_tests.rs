@@ -258,6 +258,8 @@ mod native_terminal;
 mod probe_recheck;
 #[path = "flow_tests/reasoning_claude.rs"]
 mod reasoning_claude;
+#[path = "flow_tests/reasoning_effort.rs"]
+mod reasoning_effort;
 #[path = "flow_tests/refusal.rs"]
 mod refusal;
 #[path = "flow_tests/request_ingress.rs"]

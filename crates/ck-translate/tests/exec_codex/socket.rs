@@ -142,6 +142,30 @@ async fn a_turn_sends_the_codex_frame_and_handshake() {
     }
 }
 
+#[tokio::test]
+async fn websocket_effort_overrides_are_normalized_before_send() {
+    for (kind, rule, expected) in [
+        (Kind::OAuth, "persistent", Some("max")),
+        (Kind::Siwc, "bogus", None),
+        (Kind::ApiKey, "none", Some("low")),
+    ] {
+        let upstream = CodexSocket::start([act(answer("resp_1", 3))]).await;
+        let mut exchange = Exchange::new(kind.of(&upstream), "gpt-6.2-sol(high)", "/v1/responses");
+        exchange.cfg = ck_config::Config::parse(&format!(
+            "requests:\n  payload:\n    override:\n      - models: [{{name: gpt-6.2-sol}}]\n        params: {{reasoning.effort: '{rule}'}}\n"
+        )).unwrap();
+        let mut body = json!({"model": "alias(high)", "input": [user("hi")], "reasoning": {"summary": "auto"}});
+        body["reasoning"]["effort"] = "minimal".into();
+        let streams = Streams::new();
+        let executor = executor();
+        let (turn, response, _request) = start(&streams, &exchange, &executor, &body.to_string()).await;
+        produce(&streams, turn.unwrap().0, response).await.0.unwrap();
+        let frames = upstream.sent();
+        assert_eq!(frames[0]["reasoning"]["effort"].as_str(), expected, "{kind:?}");
+        assert_eq!(frames[0]["reasoning"]["summary"], "auto");
+    }
+}
+
 /// The upgrade's headers without those each dial picks anew.
 fn handshake(headers: &http::HeaderMap) -> Vec<(String, String)> {
     let mut pairs: Vec<_> = headers

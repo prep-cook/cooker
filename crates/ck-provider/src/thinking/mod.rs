@@ -15,6 +15,10 @@ mod providers;
 mod source;
 mod summary;
 mod validate;
+mod wire;
+
+pub(crate) use validate::wire_level;
+pub(crate) use wire::{normalize_after_payload_rules, normalize_wire_efforts};
 
 pub use apply::*;
 pub use summary::*;
@@ -158,9 +162,9 @@ pub struct ModelCaps {
     /// Go's `Type`.
     pub kind: String,
     pub thinking: Option<ThinkingSupport>,
-    /// Models from config `models[]` arrays: thinking passes through unvalidated.
+    /// Models from config `models[]` arrays.
     pub user_defined: bool,
-    /// The config model set `thinking`: its levels bound a suffix level.
+    /// The model declares its thinking capabilities.
     pub explicit_thinking: bool,
     pub support_configuration_update: bool,
     pub max_completion_tokens: i64,
@@ -168,12 +172,17 @@ pub struct ModelCaps {
 
 impl From<&ModelInfo> for ModelCaps {
     fn from(info: &ModelInfo) -> Self {
+        let explicit_thinking = info.raw.get("explicit_thinking") == Some(&Json::Bool(true));
+        // Compatible listings may advertise levels the operator did not declare.
+        let listing_only = info.kind == "openai-compatibility"
+            && info.raw.contains_key("metadata_model_id")
+            && (!explicit_thinking || info.thinking.as_ref().is_none_or(|s| s.levels.is_empty()));
         Self {
             id: info.id.clone(),
             kind: info.kind.clone(),
             thinking: info.thinking.clone(),
-            user_defined: info.raw.get("user_defined") == Some(&Json::Bool(true)),
-            explicit_thinking: info.raw.get("explicit_thinking") == Some(&Json::Bool(true)),
+            user_defined: listing_only || info.raw.get("user_defined") == Some(&Json::Bool(true)),
+            explicit_thinking: explicit_thinking && !listing_only,
             support_configuration_update: info.raw.get("support_configuration_update") == Some(&Json::Bool(true)),
             max_completion_tokens: info
                 .raw
@@ -244,6 +253,8 @@ pub fn parse_level_suffix(raw: &str) -> Option<&'static str> {
         "high" => Some(LEVEL_HIGH),
         "xhigh" => Some(LEVEL_XHIGH),
         "max" => Some(LEVEL_MAX),
+        "ultra" => Some("ultra"),
+        "persistent" => Some("persistent"),
         _ => None,
     }
 }
@@ -309,7 +320,7 @@ pub(crate) fn detect_capability(info: Option<&ModelCaps>) -> Capability {
 
 /// `IsUserDefinedModel`: unknown models count as user-defined.
 pub fn is_user_defined_model(info: Option<&ModelCaps>) -> bool {
-    info.is_none_or(|i| i.user_defined)
+    info.is_none_or(|i| i.user_defined && !(i.explicit_thinking && i.thinking.is_some()))
 }
 
 /// `StripThinkingConfig`: removes the provider's thinking fields.

@@ -3155,6 +3155,7 @@
         "tools"
       ],
       "thinking": {
+        "zero_allowed": true,
         "levels": [
           "low",
           "medium",
@@ -3623,6 +3624,7 @@
         "tools"
       ],
       "thinking": {
+        "zero_allowed": true,
         "levels": [
           "low",
           "medium",
@@ -4127,6 +4129,7 @@
         "tools"
       ],
       "thinking": {
+        "zero_allowed": true,
         "levels": [
           "low",
           "medium",
@@ -4631,6 +4634,7 @@
         "tools"
       ],
       "thinking": {
+        "zero_allowed": true,
         "levels": [
           "low",
           "medium",

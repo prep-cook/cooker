@@ -365,6 +365,10 @@ fn apply_payload(
         headers: Some(inbound.headers),
     };
     let out = crate::payload::apply(&settings.payload, &rules, body.into_bytes())?;
+    let out =
+        crate::thinking::normalize_after_payload_rules(&settings.payload, out, rules.model, "codex", "codex", || {
+            inbound.resolved.map(|r| crate::thinking::ModelCaps::from(&r.info))
+        });
     Ok(String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 

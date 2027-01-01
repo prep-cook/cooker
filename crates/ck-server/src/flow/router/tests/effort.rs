@@ -19,7 +19,7 @@ async fn measured_service(
         "artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":3}}}]);
     std::fs::write(&cache, serde_json::json!({"fetchedAt":0,"data":rows}).to_string()).unwrap();
     let config = format!(
-        "artificial-analysis: {{cache-file: '{}'}}\napi-keys:\n  openai-compatibility:\n    - name: answer\n      base-url: {}/v1\n      keys: [{{api-key: synthetic-answer}}]\n      models: [{{name: up-cheap, alias: cheap}}, {{name: up-top, alias: top, display-name: Top One}}]\nmodel-routers:\n  - {{name: smart, judge: nobody, models: {models}}}\nrouting:\n  session-affinity: true\n",
+        "artificial-analysis: {{cache-file: '{}'}}\napi-keys:\n  openai-compatibility:\n    - name: answer\n      base-url: {}/v1\n      keys: [{{api-key: synthetic-answer}}]\n      models: [{{name: up-cheap, alias: cheap, thinking: {{levels: [low, medium, high]}}}}, {{name: up-top, alias: top, display-name: Top One, thinking: {{levels: [low, medium, high]}}}}]\nmodel-routers:\n  - {{name: smart, judge: nobody, models: {models}}}\nrouting:\n  session-affinity: true\n",
         cache.display(),
         answer.url(),
     );

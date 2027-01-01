@@ -53,12 +53,10 @@ fn crates/ck-provider/src/signature/claude/cais.rs::inspect_cais_payload 120
 fn crates/ck-provider/src/signature/gemini.rs::validate_gemini_function_call_pairing 124
 fn crates/ck-provider/src/signature/gemini_sanitize.rs::sanitize_gemini_request_thought_signatures 90
 fn crates/ck-provider/src/signature/tests.rs::replay 103
-fn crates/ck-provider/src/thinking/apply.rs::run 142
 fn crates/ck-provider/src/thinking/summary.rs::extract_summary_config 95
-fn crates/ck-provider/src/thinking/tests.rs::replay 92
 fn crates/ck-provider/src/thinking/tests/levels.rs::gemini_thinking_level_case_follows_the_target_provider 111
-fn crates/ck-provider/src/thinking/tests/levels.rs::thinking_off_on_claude_models_that_refuse_disabled 99
-fn crates/ck-provider/src/thinking/validate.rs::validate_config 126
+fn crates/ck-provider/src/thinking/tests/levels.rs::thinking_off_on_claude_models_that_refuse_disabled 94
+fn crates/ck-provider/src/thinking/validate.rs::validate_config 119
 fn crates/ck-provider/src/vertex_auth/private_key.rs::pem_decode 83
 fn crates/ck-provider/src/xai_request/tools.rs::namespace_dispatcher_tool 86
 fn crates/ck-provider/src/xlate/antigravity_claude.rs::thinking_block 82

@@ -233,6 +233,8 @@ fn shape(
         },
         body,
     )?;
+    let body =
+        crate::thinking::normalize_after_payload_rules(&rules, body, &base_model, "codex", PROVIDER, || caps.as_ref());
     Ok((body, bridge))
 }
 

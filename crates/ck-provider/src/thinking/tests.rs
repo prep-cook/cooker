@@ -119,27 +119,38 @@ fn enc(bytes: &[u8]) -> Value {
     crate::recorded_value(bytes)
 }
 
+fn recorded_request<'a>(input: &'a Value, resolved: Option<Option<&'a ModelCaps>>) -> RequestThinking<'a> {
+    RequestThinking {
+        payload: None,
+        original: None,
+        model: s(&input["model"]),
+        from: s(&input["from"]),
+        to: s(&input["to"]),
+        provider: s(&input["provider"]),
+        resolved,
+        has_request_transformer: false,
+        updates_changed: input["updates_changed"].as_bool().unwrap(),
+    }
+}
+
+fn replay_thinking(input: &Value) -> Value {
+    let info = caps(&input["info"]);
+    let resolved = input["resolved"].as_bool().unwrap().then_some(info.as_ref());
+    match run(
+        b(&input["body"]),
+        Some(&b(&input["source"])),
+        &recorded_request(input, resolved),
+        summary(&input["summary"]),
+    ) {
+        Ok(body) => serde_json::json!({"body": enc(&body), "err": null}),
+        Err(e) => serde_json::json!({"err": err_json(&e)}),
+    }
+}
+
 /// Runs one thinking record; `None` when the record is not a thinking call.
 fn replay(fn_name: &str, input: &Value) -> Option<Value> {
     let out = match fn_name {
-        "apply_thinking" => {
-            let info = caps(&input["info"]);
-            let result = run(
-                b(&input["body"]),
-                Some(&b(&input["source"])),
-                s(&input["model"]),
-                s(&input["from"]),
-                s(&input["to"]),
-                s(&input["provider"]),
-                input["resolved"].as_bool().unwrap().then_some(info.as_ref()),
-                summary(&input["summary"]),
-                input["updates_changed"].as_bool().unwrap(),
-            );
-            match result {
-                Ok(body) => serde_json::json!({"body": enc(&body), "err": null}),
-                Err(e) => serde_json::json!({"err": err_json(&e)}),
-            }
-        }
+        "apply_thinking" => replay_thinking(input),
         "validate_config" => {
             let info = caps(&input["info"]);
             match validate_config(
@@ -274,13 +285,8 @@ fn the_body_as_its_own_source_matches_a_copy() {
                 run(
                     body.clone(),
                     source,
-                    s(&input["model"]),
-                    s(&input["from"]),
-                    s(&input["to"]),
-                    s(&input["provider"]),
-                    resolved,
+                    &recorded_request(input, resolved),
                     summary(&input["summary"]),
-                    input["updates_changed"].as_bool().unwrap(),
                 )
             })
         };
@@ -349,13 +355,21 @@ fn replay_all(lines: impl Iterator<Item = String>, suite: &str) -> std::collecti
         let Some(got) = got else { continue };
         *ran.entry(fn_name.clone()).or_default() += 1;
         let mut want = snapping[suite].get(index.to_string()).unwrap_or(&record["out"]).clone();
-        if fn_name == "apply_thinking" && !want["err"].is_null() {
-            want.as_object_mut().unwrap().remove("body");
+        if fn_name == "apply_thinking" {
+            let target = s(&record["in"]["to"]);
+            let model = s(&record["in"]["model"]);
+            if !want["err"].is_null() {
+                want.as_object_mut().unwrap().remove("body");
+            } else if model.ends_with("(bogus)") {
+                omit_legacy_effort(&mut want, target, None);
+            } else if model.ends_with("(auto)") && matches!(target, "openai" | "codex" | "xai") {
+                omit_legacy_effort(&mut want, target, Some("auto"));
+            }
         }
         let missed = MISSED.with(|m| m.borrow().clone());
         if got != want || !missed.is_empty() {
             failures.push(format!(
-                "{fn_name}\n  in:   {}\n  want: {want}\n  got:  {got}\n  unrecorded lookups: {missed:?}",
+                "{index}: {fn_name}\n  in:   {}\n  want: {want}\n  got:  {got}\n  unrecorded lookups: {missed:?}",
                 record["in"]
             ));
         }
@@ -365,9 +379,29 @@ fn replay_all(lines: impl Iterator<Item = String>, suite: &str) -> std::collecti
         "{} of {} thinking records differ from Go:\n{}",
         failures.len(),
         ran.values().sum::<usize>(),
-        failures.iter().take(15).cloned().collect::<Vec<_>>().join("\n")
+        failures.join("\n")
     );
     ran
+}
+
+// The recorded unknown suffix kept the body effort. It now leaves the model's default.
+fn omit_legacy_effort(want: &mut Value, target: &str, effort: Option<&str>) {
+    let (path, parent) = match target {
+        "codex" | "openai-response" | "xai" => ("reasoning.effort", "reasoning"),
+        "openai" => ("reasoning_effort", ""),
+        "claude" => ("output_config.effort", "output_config"),
+        "gemini" => ("generationConfig.thinkingConfig.thinkingLevel", ""),
+        "kimi" => ("thinking.effort", ""),
+        _ => return,
+    };
+    let mut body = b(&want["body"]);
+    if effort.is_some_and(|effort| json::get(&body, path).str() != effort) {
+        return;
+    }
+    if json::delete(&mut body, path) && !parent.is_empty() && json::get(&body, parent).raw() == b"{}" {
+        json::delete(&mut body, parent);
+    }
+    want["body"] = enc(&body);
 }
 
 /// The Kimi thread's Go-derived ApplyRequestThinking vectors

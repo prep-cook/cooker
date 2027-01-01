@@ -53,8 +53,7 @@ impl Facts {
     }
 }
 
-/// Encodes `request` into the request stream's scratch and copies it out as the upload with
-/// its effort snapped; the pipeline edits the Messages body as text.
+/// Copies out the encoded upload so the pipeline can edit the Messages body as text.
 pub(super) fn encode(
     request: &ValidatedRequest<'_>,
     owner: &mut Writer,
@@ -66,8 +65,5 @@ pub(super) fn encode(
         upstream_stream,
         default_max_tokens,
     };
-    Ok(snap_effort(
-        &request.anthropic_budget,
-        copy(&egress.encode(request, owner).map_err(encoding)?)?,
-    ))
+    copy(&egress.encode(request, owner).map_err(encoding)?)
 }

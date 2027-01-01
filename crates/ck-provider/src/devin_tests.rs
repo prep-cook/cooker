@@ -84,16 +84,41 @@ fn catalog_store_loads_like_go() {
 
 #[test]
 fn model_uids_match_go() {
+    let mut mismatches = Vec::new();
     for case in vectors()["resolve_uid"].as_array().unwrap() {
         let (model, level, budget) = (
             case["model"].as_str().unwrap(),
             case["level"].as_str().unwrap_or_default(),
             case["budget"].as_i64().unwrap_or(0),
         );
+        let got = resolve_chat_model_uid(model, level, budget);
+        if case["want"] != got {
+            mismatches.push(format!("{case} -> {got}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn effort_variants_use_the_nearest_wire_level() {
+    let catalog = crate::registry::devin::Store::empty();
+    let raw = br#"{"devin":[{"id":"sample","thinking":{"levels":["high","low","ultra","persistent"]}}]}"#;
+    assert_eq!(catalog.load(raw, "test"), Ok(true));
+    for (requested, expected) in [
+        ("minimal", "sample-low"),
+        ("none", "sample-low"),
+        ("medium", "sample-low"),
+        ("ultra", "sample-high"),
+        ("persistent", "sample-high"),
+        ("bogus", "sample-high"),
+    ] {
         assert_eq!(
-            resolve_chat_model_uid(model, level, budget),
-            case["want"].as_str().unwrap(),
-            "ResolveDevinChatModelUID({model:?}, {level:?}, {budget})"
+            crate::devin_models::resolve_in(&catalog, "sample", requested, 0),
+            expected
+        );
+        assert_eq!(
+            crate::devin_models::resolve_in(&catalog, &format!("sample({requested})"), "", 0),
+            expected
         );
     }
 }

@@ -282,8 +282,9 @@ impl<'r> Shape<'r> {
     ) -> Result<Vec<u8>, ExecError> {
         let client = &self.request.client;
         client.usage.request_for("kimi", &body);
-        crate::payload::apply(
-            &crate::payload::Rules::of(self.attempt.cfg),
+        let rules = crate::payload::Rules::of(self.attempt.cfg);
+        let body = crate::payload::apply(
+            &rules,
             &crate::payload::Request {
                 target_executor: "",
                 model: &self.base_model,
@@ -296,7 +297,21 @@ impl<'r> Shape<'r> {
                 headers: Some(client.headers),
             },
             body,
-        )
+        )?;
+        let target = if protocol == Format::OpenAI {
+            "kimi"
+        } else {
+            protocol.as_str()
+        };
+        let target = kimi::thinking_target(self.attempt.credential, &self.base_model, target);
+        Ok(crate::thinking::normalize_after_payload_rules(
+            &rules,
+            body,
+            &self.base_model,
+            target,
+            "kimi",
+            || self.attempt.resolved_model.map(|r| ModelCaps::from(&r.info)),
+        ))
     }
 }
 

@@ -6,7 +6,7 @@ use crate::codec::{
     document::{Document, Value},
     encode::Encoder,
 };
-use crate::thinking::{convert_budget_to_level, convert_level_to_budget, snap_level};
+use crate::thinking::{convert_budget_to_level, convert_level_to_budget, snap_level, wire_level};
 
 pub(in crate::codec::anthropic) enum Thinking {
     Unset,
@@ -47,10 +47,7 @@ impl Thinking {
         };
         let config = config.filter(|_| native);
         let level = match effort {
-            Some(n) if !matches!(doc.node(n)?.value, Value::Null) => match level(doc, n) {
-                Err(Error::Schema) if matches!(policy, Budget::BestEffort(_)) => None,
-                result => Some(result?),
-            },
+            Some(n) if !matches!(doc.node(n)?.value, Value::Null) => level(doc, n)?,
             _ => None,
         };
         let budget = doc.member(t, "budget_tokens")?.map(|n| doc.unsigned(n)).transpose()?;
@@ -72,9 +69,10 @@ impl Thinking {
         {
             return Ok(match support {
                 Some(s) if s.disable_type == "between_tools" => Self::BetweenTools,
-                Some(s) if !s.zero_allowed && !levels.is_empty() => {
-                    Self::Adaptive(Some(snap_level("low", levels)), None)
-                }
+                Some(s) if !s.zero_allowed && !levels.is_empty() => match snap_level("none", levels).as_str() {
+                    "none" => Self::Disabled,
+                    lowest => Self::Adaptive(Some(lowest.to_owned()), None),
+                },
                 _ => Self::Disabled,
             });
         }
@@ -85,7 +83,10 @@ impl Thinking {
         {
             let level = level.or_else(|| budget.and_then(|n| convert_budget_to_level(i64::try_from(n).ok()?)));
             return Ok(Self::Adaptive(
-                level.filter(|l| *l != "auto").map(|l| snap_level(l, levels)),
+                level
+                    .filter(|l| *l != "auto")
+                    .and_then(|l| wire_level(l, levels))
+                    .map(str::to_owned),
                 config,
             ));
         }
@@ -104,7 +105,8 @@ impl Thinking {
             (None | Some("auto"), Some(budget)) => budget,
             (level, _) => {
                 let level = level.filter(|&l| l != "auto").unwrap_or("medium");
-                convert_level_to_budget(level).ok_or(Error::Schema)? as u64
+                let level = wire_level(level, &[]).expect("known effort");
+                convert_level_to_budget(level).expect("wire effort has a budget") as u64
             }
         };
         let root = doc.root();
@@ -209,18 +211,18 @@ fn finish_config(doc: &Document, config: Option<usize>, e: &mut Encoder<'_, '_>)
     e.bytes(b"}")
 }
 
-fn level(doc: &Document, n: usize) -> Result<&'static str> {
+fn level(doc: &Document, n: usize) -> Result<Option<&'static str>> {
     let mut token = String::new();
     let mut chars = doc.chars(n)?;
     while let Some(c) = chars.next_scalar()? {
-        if token.len() >= "minimal".len() {
-            return Err(Error::Schema);
+        if token.len() >= "persistent".len() {
+            return Ok(None);
         }
         token.push(c.to_ascii_lowercase());
     }
-    match token.as_str() {
-        "none" => Ok("none"),
-        "auto" => Ok("auto"),
-        _ => crate::thinking::parse_level_suffix(&token).ok_or(Error::Schema),
-    }
+    Ok(match token.as_str() {
+        "none" => Some("none"),
+        "auto" => Some("auto"),
+        _ => crate::thinking::parse_level_suffix(&token),
+    })
 }

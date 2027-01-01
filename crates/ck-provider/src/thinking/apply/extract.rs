@@ -154,7 +154,10 @@ fn extract_claude_config(body: &[u8], translated: bool) -> Config {
         }
         return Config::auto();
     }
-    Config::default()
+    match effort().filter(|v| !v.is_empty()) {
+        Some(value) => level_or_special(&value),
+        None => Config::default(),
+    }
 }
 
 /// Gemini/Antigravity: `thinkingLevel` (Gemini 3) before `thinkingBudget` (2.5).
