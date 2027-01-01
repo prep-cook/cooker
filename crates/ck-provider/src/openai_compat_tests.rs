@@ -10,6 +10,16 @@ fn provider_keys() {
     assert!(!handles("codex"));
 }
 
+#[test]
+fn deepseek_uses_the_exact_host_or_a_model_prefix() {
+    assert!(is_deepseek("https://api.deepseek.com:443/v1", "other-model"));
+    assert!(is_deepseek("http://127.0.0.1:1", "deepseek-flash"));
+    assert!(is_deepseek("http://127.0.0.1:1", "deepseek-v4-pro"));
+    assert!(!is_deepseek("https://api.deepseek.com.example/v1", "other-model"));
+    assert!(!is_deepseek("https://api.deepseek.com@other.example/v1", "other-model"));
+    assert!(!is_deepseek("https://other.example/api.deepseek.com", "other-deepseek"));
+}
+
 fn b64(s: &Value) -> Vec<u8> {
     base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, s.as_str().unwrap()).unwrap()
 }

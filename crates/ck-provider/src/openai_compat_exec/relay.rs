@@ -13,14 +13,17 @@ pub(super) struct Relay<'r> {
     pub(super) base_model: String,
     /// The client's protocol, named as payload rules and cache keys name it.
     source: Format,
+    deepseek: bool,
 }
 
 impl<'r> Relay<'r> {
-    pub(super) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>) -> Result<Self, ExecError> {
+    pub(super) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, base_url: &str) -> Result<Self, ExecError> {
+        let base_model = parse_suffix(attempt.model).model_name.trim().to_owned();
         Ok(Self {
             attempt,
             request,
-            base_model: parse_suffix(attempt.model).model_name.trim().to_owned(),
+            deepseek: compat::is_deepseek(base_url, &base_model),
+            base_model,
             source: source(request.validated().view().document).map_err(encoding)?,
         })
     }
@@ -42,7 +45,12 @@ impl<'r> Relay<'r> {
         if stream {
             payload::set_bool_if_different(&mut body, "stream_options.include_usage", true);
         }
-        self.rules(Format::OpenAI, original, &requested, body)
+        let body = self.rules(Format::OpenAI, original, &requested, body)?;
+        Ok(if self.deepseek {
+            deepseek::chat_history(body)
+        } else {
+            body
+        })
     }
 
     pub(super) fn responses(
@@ -57,8 +65,9 @@ impl<'r> Relay<'r> {
             body = payload::normalize_tool_results_text_only(body);
         }
         if operation == Operation::Compact {
-            body = payload::sanitize_reasoning_encrypted_content(body);
-            return self.rules(target, original, &requested, body);
+            body = payload::sanitize_reasoning_encrypted_content(body, self.deepseek);
+            let body = self.rules(target, original, &requested, body)?;
+            return Ok(self.responses_history(body));
         }
         self.prompt_cache_key(compat, &mut body);
         let mut body = self.rules(target, original, &requested, body)?;
@@ -69,7 +78,16 @@ impl<'r> Relay<'r> {
         if gj::get(&body, "store").raw() != b"false" {
             gj::delete(&mut body, "store");
         }
-        Ok(payload::sanitize_reasoning_encrypted_content(body))
+        let body = payload::sanitize_reasoning_encrypted_content(body, self.deepseek);
+        Ok(self.responses_history(body))
+    }
+
+    fn responses_history(&self, body: Vec<u8>) -> Vec<u8> {
+        if self.deepseek {
+            deepseek::responses_history(body)
+        } else {
+            body
+        }
     }
 
     /// Sets the upstream model and applies the suffix's thinking. Returns the body, the
@@ -134,7 +152,7 @@ impl<'r> Relay<'r> {
         }
     }
 
-    /// The configured payload rules, the last change to the body.
+    /// The configured payload rules; only what the upstream demands of the history comes after them.
     fn rules(
         &self,
         target: Format,

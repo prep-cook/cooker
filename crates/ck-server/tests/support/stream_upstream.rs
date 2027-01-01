@@ -41,6 +41,7 @@ pub struct Reply {
     /// Request body bytes per read and the pause after each read.
     slow_read: Option<(usize, Duration)>,
     before_reply: Option<Arc<tokio::sync::Notify>>,
+    accepts_body: Option<fn(&[u8]) -> bool>,
 }
 
 impl Reply {
@@ -73,7 +74,14 @@ impl Reply {
             reset: false,
             slow_read: None,
             before_reply: None,
+            accepts_body: None,
         }
+    }
+
+    /// Returns a 400 instead of this reply if the request body fails the check.
+    pub fn require_body(mut self, accepts: fn(&[u8]) -> bool) -> Self {
+        self.accepts_body = Some(accepts);
+        self
     }
 
     /// Closes the connection after reading the request, with no status line: a transport
@@ -300,6 +308,11 @@ async fn serve(socket: TcpStream, replies: Arc<[Reply]>, state: watch::Sender<St
             Some("request body ended early".into()),
         );
         return;
+    };
+    let reply = if reply.accepts_body.is_none_or(|accepts| accepts(&body)) {
+        reply
+    } else {
+        Reply::status(400, "text/plain", "request body rejected by loopback upstream")
     };
     state.send_modify(|s| {
         s.captured.push(Captured {
