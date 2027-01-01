@@ -112,7 +112,7 @@ impl<'a> Ctx<'a> {
         if self.rebuild_mid_system() {
             body = rebuild_mid_system(&body);
         }
-        Ok(body)
+        Ok(body::sanitize_search_history(body))
     }
 
     /// The cloak's system blocks and billing continuity.

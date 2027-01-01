@@ -496,3 +496,34 @@ async fn chat_registered_web_search() {
 async fn gemini_registered_web_search() {
     registered_web_search(Client::Gemini, json!({"tools":[{"googleSearch":{}}]})).await;
 }
+
+#[tokio::test]
+async fn claude_continues_after_a_foreign_search() {
+    let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
+    let (addr, server) = gateway(&upstream).await;
+    let extra = json!({"messages":[
+        {"role":"user","content":"search"},
+        {"role":"assistant","content":[
+            {"type":"server_tool_use","id":"srvtoolu_x","name":"web_search","input":{"query":"weather"}},
+            {"type":"web_search_tool_result","tool_use_id":"srvtoolu_x","content":[
+                {"type":"web_search_result","url":"https://example.invalid","title":"weather","encrypted_content":""}
+            ]},
+            {"type":"text","text":"Sunny.","citations":[
+                {"type":"web_search_result_location","url":"https://example.invalid","title":"weather","cited_text":"Sunny"}
+            ]}
+        ]},
+        {"role":"user","content":"And tomorrow?"}
+    ]});
+    let (status, answer) = Client::Claude.post(addr, NEW, false, &extra).await;
+    assert_eq!(status, 200, "{answer}");
+    let sent: Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    let parts = &sent["messages"][1]["content"];
+    assert_eq!(parts[0], extra["messages"][1]["content"][0]);
+    assert_eq!(
+        parts[1],
+        json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_x","content":[]})
+    );
+    assert_eq!(parts[2]["text"], "Sunny.");
+    assert!(parts[2].get("citations").is_none());
+    server.abort();
+}

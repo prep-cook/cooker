@@ -288,9 +288,9 @@ impl<'a> Ctx<'a> {
         } else {
             String::new()
         };
-        // A confirmed count uses the client's bytes.
+        // Confirmed counts bypass upstream_form but need the same search history as generation.
         let (body, cloak) = if confirmed {
-            (utf8(translated).into_owned(), false)
+            (body::sanitize_search_history(utf8(translated).into_owned()), false)
         } else {
             self.count_body(req, translated, baseline)?
         };
