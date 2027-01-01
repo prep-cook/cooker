@@ -1,6 +1,7 @@
 //! The cases of the credential operations.
 
 use super::super::credentials::account_test::{GOOGLE_OK, MODEL, TEST, google};
+use super::super::credentials::refresh::renewal_example;
 use super::super::credentials::{A, B, hash_of, seeded, with};
 use super::*;
 
@@ -197,7 +198,7 @@ pub(super) const CREDENTIALS: &[Case] = &[
         200,
         "/admin/v0/credentials/a.json/refresh",
         "",
-        plain,
+        || renewal_example(true).boxed(),
     ),
     case(
         "refreshCredential",
@@ -208,10 +209,17 @@ pub(super) const CREDENTIALS: &[Case] = &[
     ),
     case(
         "refreshCredential",
-        502,
-        "/admin/v0/credentials/b.json/refresh",
+        409,
+        "/admin/v0/credentials/a.json/refresh",
         "",
         plain,
+    ),
+    case(
+        "refreshCredential",
+        502,
+        "/admin/v0/credentials/a.json/refresh",
+        "",
+        || renewal_example(false).boxed(),
     ),
     case(
         "resetCredentialCooldown",

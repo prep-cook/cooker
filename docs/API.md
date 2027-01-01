@@ -4,7 +4,7 @@
 
 ## Version
 
-The current version is `0.18`.
+The current version is `0.19`.
 
 `GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
 
@@ -102,7 +102,7 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `GET /admin/v0/credentials/{id}/download` | Download the document with its secrets. | |
 | `GET /admin/v0/credentials/{id}/models` | List the credential's models, including excluded ones. | |
 | `POST /admin/v0/credentials/{id}/test` | Send one billable text request with this credential, even during cooldown. | No document hash. Optional body: `{"model":"name"}` |
-| `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. | Nothing: the refresh takes the stored document |
+| `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. Returns `409 not_renewable` without contacting the provider if the credential cannot be renewed. Sign in again. | Nothing: the refresh takes the stored document |
 | `POST /admin/v0/credentials/{id}/cooldown/reset` | End the credential's cooldowns. | Nothing: no document changes |
 
 A credential identifies its provider with `provider`. For a stored document, `updated_at` is the last write time. For credentials that live only in memory, `created_at` records when the server first saw them. `next_retry_after` is the credential cooldown's `retry_at` in UTC.

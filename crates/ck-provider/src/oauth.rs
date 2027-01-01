@@ -488,7 +488,7 @@ pub(crate) fn needs_identity(credential: &Credential) -> bool {
             || credential.str("account_uuid").unwrap_or_default().trim().is_empty())
 }
 
-fn refresh_token(credential: &Credential) -> &str {
+pub(crate) fn refresh_token(credential: &Credential) -> &str {
     credential
         .str("refresh_token")
         .filter(|s| !s.is_empty())

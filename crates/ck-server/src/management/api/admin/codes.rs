@@ -65,6 +65,7 @@ pub(crate) const CODES: &[(&str, &[u16], &str)] = &[
     ("log_failed", &[500], "the logs cannot be read or changed"),
     ("logging_disabled", &[400], "logging to file is turned off"),
     ("not_found", &[404], "the resource or revision does not exist"),
+    ("not_renewable", &[409], "the credential cannot be renewed"),
     (
         "passkey_exists",
         &[409],

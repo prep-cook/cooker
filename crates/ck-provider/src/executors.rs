@@ -390,6 +390,22 @@ impl Executors {
             || antigravity::handles(provider)
     }
 
+    /// Whether this sign-in has an input for renewal, independent of whether it is due.
+    /// Request preparation can also fetch identity or account details without renewing a token.
+    pub fn can_renew(credential: &Credential) -> bool {
+        let filled = |token: &str| !token.trim().is_empty();
+        let has_token = || credential.str("refresh_token").is_some_and(filled);
+        match credential.provider.as_str() {
+            "claude" => filled(oauth::refresh_token(credential)),
+            "codex" => has_token() || codex_siwc::refresh_due(credential, chrono::Utc::now()).is_some(),
+            meta::PROVIDER => meta::dca_token(credential).is_some(),
+            xai::PROVIDER => !crate::xai_auth::metadata_string(credential, "refresh_token").is_empty(),
+            copilot::PROVIDER | antigravity::PROVIDER => has_token(),
+            p if kimi::PROVIDERS.contains(&p) => has_token(),
+            _ => false,
+        }
+    }
+
     /// Go `authHasRefreshCredential`: whether an upstream 401 on `credential` should be
     /// followed by one forced [`Self::prepare`] and a retry (Go
     /// `tryRefreshAfterUnauthorized`). A refresh token qualifies for every provider;

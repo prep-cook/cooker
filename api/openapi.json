@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.18"
+    "version": "0.19"
   },
   "paths": {
     "/admin": {
@@ -2399,7 +2399,7 @@
           "credentials"
         ],
         "summary": "Refresh a credential",
-        "description": "Renews the tokens of a credential now. Needs no precondition: it changes only the tokens of\nthe document as it is stored, and the answer has the new hash.",
+        "description": "Renews the tokens of a credential now. Needs no precondition: it changes only the tokens of\nthe document as it is stored, and the answer has its hash. If the sign-in cannot be renewed,\nreturns 409 (`not_renewable`) without contacting the provider.",
         "operationId": "refreshCredential",
         "parameters": [
           {
@@ -2417,7 +2417,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The credential with its new tokens, which are not shown.",
+            "description": "The credential after renewal, without its tokens.",
             "headers": {
               "Ck-API-Version": {
                 "$ref": "#/components/headers/ApiVersion"
@@ -2426,7 +2426,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "description": "Its new `document_hash`, quoted."
+                "description": "Its `document_hash`, quoted."
               },
               "X-Request-Id": {
                 "schema": {
@@ -2453,6 +2453,9 @@
             "$ref": "#/components/responses/Errors"
           },
           "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
             "$ref": "#/components/responses/Errors"
           },
           "413": {
@@ -4891,7 +4894,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.18"
+          "0.19"
         ]
       },
       "BatchResult": {

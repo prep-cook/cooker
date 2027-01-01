@@ -187,6 +187,34 @@ fn prepare_due_finds_each_providers_deadline() {
     assert_eq!(executors.prepare_due(&api_key, &cfg, now, horizon), None);
 }
 
+#[test]
+fn renewal_requires_an_input_the_provider_can_use() {
+    for (metadata, renewable) in [
+        (json!({"type":"claude", "refreshToken":"fake"}), true),
+        (json!({"type":"claude", "refresh_token":"  "}), false),
+        (json!({"type":"codex", "refresh_token":"fake"}), true),
+        (
+            json!({"type":"codex", "siwc":{"refresh_token":"fake", "client_id":"c"}}),
+            true,
+        ),
+        (json!({"type":"codex", "siwc":{"refresh_token":"fake"}}), false),
+        (json!({"type":"meta", "access_token":"dca:fake"}), true),
+        (json!({"type":"meta", "access_token":"fake-key"}), false),
+        (json!({"type":"kimi", "refresh_token":"fake"}), true),
+        (json!({"type":"kimi", "refreshToken":"fake"}), false),
+        (json!({"type":"xai", "refresh_token":"fake"}), true),
+        (json!({"type":"copilot", "refresh_token":"fake"}), true),
+        (json!({"type":"antigravity", "refresh_token":"fake"}), true),
+        (json!({"type":"devin", "refresh_token":"fake"}), false),
+    ] {
+        assert_eq!(
+            Executors::can_renew(&credential(metadata.clone())),
+            renewable,
+            "{metadata}"
+        );
+    }
+}
+
 /// Go `authHasRefreshCredential`.
 #[test]
 fn refresh_credentials_follow_go() {

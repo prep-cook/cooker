@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use ck_provider::credential::Credential as Held;
 use ck_provider::credentials::auth_index;
+use ck_provider::executors::Executors;
 use ck_provider::gostr::GoStr as _;
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -450,7 +451,8 @@ pub(crate) async fn download(
 /// Refresh a credential
 ///
 /// Renews the tokens of a credential now. Needs no precondition: it changes only the tokens of
-/// the document as it is stored, and the answer has the new hash.
+/// the document as it is stored, and the answer has its hash. If the sign-in cannot be renewed,
+/// returns 409 (`not_renewable`) without contacting the provider.
 #[utoipa::path(
     post,
     path = "/admin/v0/credentials/{id}/refresh",
@@ -458,14 +460,15 @@ pub(crate) async fn download(
     tag = "credentials",
     params(("id" = String, Path, description = "Its `id`, percent-encoded.")),
     responses(
-        (status = 200, description = "The credential with its new tokens, which are not shown.", body = Credential,
+        (status = 200, description = "The credential after renewal, without its tokens.", body = Credential,
             headers(
                 ("X-Request-Id" = String, description = "Id of this request, also in the access log."),
-                ("ETag" = String, description = "Its new `document_hash`, quoted."),
+                ("ETag" = String, description = "Its `document_hash`, quoted."),
             )),
         (status = 401, response = Errors),
         (status = 403, response = Errors),
         (status = 404, response = Errors),
+        (status = 409, response = Errors),
         (status = 502, response = Errors),
         (status = 503, response = Errors),
     ),
@@ -474,7 +477,15 @@ pub(crate) async fn refresh(
     State(state): State<Arc<Management>>,
     CredentialId(id): CredentialId,
 ) -> Result<Response, AdminError> {
-    held(&state, &id)?;
+    let credential = held(&state, &id)?;
+    if !Executors::can_renew(&credential) {
+        return Err(AdminError::new(
+            &state,
+            409,
+            "not_renewable",
+            "This credential cannot be renewed. Sign in again.",
+        ));
+    }
     match state.rt.refresh_credential(&id).await {
         Ok((c, Some(stored))) => Ok(shown(&state, &c, Some(auth_files::hex(&stored)), View::Summary)),
         // Nothing was stored, so the credential is what a read finds.

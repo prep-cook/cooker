@@ -453,6 +453,10 @@ fn examples(answers: &[Answer]) -> String {
             };
             let mut body = serde_json::from_str(&answer.body).unwrap_or_else(|_| text());
             fix(&mut body);
+            if answer.operation == "refreshCredential" && answer.status == 200 {
+                // The renewed document includes the time of the grant.
+                body["document_hash"] = "0".repeat(64).into();
+            }
             body
         });
     }
