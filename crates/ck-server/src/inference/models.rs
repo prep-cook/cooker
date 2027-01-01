@@ -18,7 +18,7 @@ use crate::{
     runtime::config_publication::RoutingSnapshot,
 };
 use ck_config::Config;
-use ck_model_catalog::listing::{openai_list, token_limits};
+use ck_model_catalog::listing::{Listed, listed, openai_list};
 use ck_provider::credential::Credential;
 use ck_provider::exec::Caller;
 use ck_provider::registry::dynamic::{Registry, Spec};
@@ -301,9 +301,9 @@ struct ClaudeShown<'a> {
     detail: Option<&'a str>,
 }
 
-/// One entry with its sort keys: the display name, then the listed id. `limits` are the
-/// context and output token limits, 0 where unknown.
-fn claude_entry(m: &Spec, limits: (i64, i64), disable_cloaking: bool) -> (String, String, Value) {
+/// One entry with its sort keys: the display name, then the listed id. `facts` holds
+/// what the metadata says of the model.
+fn claude_entry(m: &Spec, facts: Listed, disable_cloaking: bool) -> (String, String, Value) {
     let id = if disable_cloaking {
         m.id.clone()
     } else {
@@ -322,8 +322,11 @@ fn claude_entry(m: &Spec, limits: (i64, i64), disable_cloaking: bool) -> (String
     entry.insert("type".into(), "model".into());
     entry.insert("display_name".into(), display.clone().into());
     let or = |known: i64, default: i64| if known > 0 { known } else { default };
-    entry.insert("max_input_tokens".into(), or(limits.0, CLAUDE_MAX_INPUT).into());
-    entry.insert("max_tokens".into(), or(limits.1, CLAUDE_MAX_OUTPUT).into());
+    entry.insert("max_input_tokens".into(), or(facts.context, CLAUDE_MAX_INPUT).into());
+    entry.insert("max_tokens".into(), or(facts.output, CLAUDE_MAX_OUTPUT).into());
+    if let Some(thinking) = facts.thinking {
+        entry.insert("thinking".into(), thinking);
+    }
     (display, id, Value::Object(entry))
 }
 
@@ -339,11 +342,11 @@ fn claude_list<'a>(
     page: Option<&ClaudePage>,
 ) -> Result<Option<String>, String> {
     let models: Vec<&Spec> = models.collect();
-    let limits = token_limits(shown.config, &models);
+    let facts = listed(shown.config, &models);
     let mut data: Vec<(String, String, Value)> = models
         .into_iter()
-        .zip(limits)
-        .map(|(m, limits)| claude_entry(m, limits, shown.disable_cloaking))
+        .zip(facts)
+        .map(|(m, facts)| claude_entry(m, facts, shown.disable_cloaking))
         .collect();
     data.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     if let Some(id) = shown.detail {

@@ -3,7 +3,7 @@
 //! fields reach it. Fake keys only; nothing is sent upstream.
 
 use super::{Service, header, management_http};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn get(path: &str, cfg: &str) -> (u16, String, Value) {
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
@@ -146,12 +146,19 @@ fn codex_builtins_match_go_models_list() {
     assert!(want.iter().any(|m| m["id"] == "gpt-image-2"), "Go lists the built-ins");
     let gpt = got.iter().find(|m| m["id"] == "gpt-5.5").unwrap();
     assert_eq!(gpt["context_length"], 272000);
-    // The Go list shows none of the registry's limits and modalities.
+    assert_eq!(gpt["thinking"], json!({"levels": ["low", "medium", "high", "xhigh"]}));
+    let image = got.iter().find(|m| m["id"] == "gpt-image-2").unwrap();
+    assert_eq!(image.get("thinking"), None, "no reasoning, no key");
+    // The Go list shows none of the registry's limits, modalities and reasoning levels.
     for entry in &mut got {
         entry.as_object_mut().unwrap().retain(|key, _| {
             !matches!(
                 key.as_str(),
-                "context_length" | "max_completion_tokens" | "supportedInputModalities" | "supportedOutputModalities"
+                "context_length"
+                    | "max_completion_tokens"
+                    | "supportedInputModalities"
+                    | "supportedOutputModalities"
+                    | "thinking"
             )
         });
     }

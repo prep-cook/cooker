@@ -24,9 +24,15 @@ pub(crate) fn metadata_edits<'a>(
     fallback.listing_edits(&rows)
 }
 
-/// The context and output token limits to list for each model: the configured `metadata`
-/// decision where there is one, else the registry's. 0 where neither says.
-pub fn token_limits(cfg: &Config, models: &[&Spec]) -> Vec<(i64, i64)> {
+/// What an entry of another format shows of a model: the configured `metadata` decision where
+/// there is one, else the registry's. The token limits are 0 where neither says.
+pub struct Listed {
+    pub context: i64,
+    pub output: i64,
+    pub thinking: Option<Value>,
+}
+
+pub fn listed(cfg: &Config, models: &[&Spec]) -> Vec<Listed> {
     let rows: Vec<_> = models.iter().map(|model| model.listing_info()).collect();
     metadata_edits(&fallback(cfg), rows.iter())
         .iter()
@@ -37,15 +43,25 @@ pub fn token_limits(cfg: &Config, models: &[&Spec]) -> Vec<(i64, i64)> {
                 Some(edit) => edit.value.as_ref().and_then(Value::as_f64).unwrap_or_default() as i64,
                 None => registry,
             };
-            (
-                limit(["context_length", "inputTokenLimit"], model.context_length),
-                limit(
+            Listed {
+                context: limit(["context_length", "inputTokenLimit"], model.context_length),
+                output: limit(
                     ["max_completion_tokens", "outputTokenLimit"],
                     model.max_completion_tokens,
                 ),
-            )
+                thinking: match edits.iter().find(|edit| edit.key == "thinking") {
+                    Some(edit) => edit.value.as_ref().map(|names| json!({ "levels": names })),
+                    None => registry_levels(model),
+                },
+            }
         })
         .collect()
+}
+
+/// The reasoning levels a request may name. A model steered by a token budget has none.
+fn registry_levels(model: &Spec) -> Option<Value> {
+    let names = &model.thinking.as_ref()?.levels;
+    (!names.is_empty()).then(|| json!({ "levels": names }))
 }
 
 /// The OpenAI list: each model's identity and registry facts, then what the configured
@@ -74,6 +90,9 @@ pub fn openai_list<'a>(models: impl Iterator<Item = &'a Spec>, cfg: Option<&Conf
                 }) {
                     entry.insert(key.into(), value.clone());
                 }
+            }
+            if let Some(thinking) = registry_levels(m) {
+                entry.insert("thinking".into(), thinking);
             }
             for edit in edits.iter().flat_map(|edits| &edits[i]) {
                 apply(&mut entry, edit);

@@ -513,7 +513,7 @@ A limit the client sends is never changed, and token counts need none. A config 
 
 ## metadata
 
-`metadata` says where model lists take the facts that the model catalog lacks, such as context length and modalities. It shapes the OpenAI and Codex lists, and in the Anthropic list the token limits `max_input_tokens` and `max_tokens`. `/v1beta/models` and the Grok Shell catalog do not read it, and requests never do.
+`metadata` says where model lists take the facts that the model catalog lacks, such as context length and modalities. It shapes the OpenAI and Codex lists, and in the Anthropic list the token limits `max_input_tokens` and `max_tokens` and the reasoning levels `thinking.levels`. `/v1beta/models` and the Grok Shell catalog do not read it, and requests never do.
 
 ```yaml
 metadata:
