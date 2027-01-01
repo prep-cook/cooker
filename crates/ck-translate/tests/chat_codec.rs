@@ -138,18 +138,38 @@ fn response_with_usage(
     fragment: usize,
     include_usage: bool,
 ) -> (Vec<u8>, Vec<serde_json::Value>) {
-    use codec::{ResponseEgress, ResponseIngress};
+    response_from(
+        input,
+        downstream,
+        fragment,
+        include_usage,
+        |d| panic!("unexpected projection loss: {}", d.reason),
+        |mapped| {
+            codec::chat::response::Ingress::new(
+                &mut mapped.writer,
+                &mapped.store,
+                identity(Direction::Response),
+                Operation::Generate,
+                upstream,
+                1024 * 1024,
+            )
+            .unwrap()
+        },
+    )
+}
+
+fn response_from<I: codec::ResponseIngress>(
+    input: &[u8],
+    downstream: codec::BodyMode,
+    fragment: usize,
+    include_usage: bool,
+    diagnostic: fn(ck_translate::chat::egress::Diagnostic),
+    ingress: impl FnOnce(&mut Mapped) -> I,
+) -> (Vec<u8>, Vec<serde_json::Value>) {
+    use codec::ResponseEgress;
     use std::task::Poll;
     let mut mapped = Mapped::new();
-    let mut ingress = codec::chat::response::Ingress::new(
-        &mut mapped.writer,
-        &mapped.store,
-        identity(Direction::Response),
-        Operation::Generate,
-        upstream,
-        1024 * 1024,
-    )
-    .unwrap();
+    let mut ingress = ingress(&mut mapped);
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
     let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
@@ -157,7 +177,7 @@ fn response_with_usage(
         Operation::Generate,
         downstream,
         include_usage,
-        |_| panic!("unexpected projection loss"),
+        diagnostic,
     )
     .unwrap();
     let mut result = Vec::new();
