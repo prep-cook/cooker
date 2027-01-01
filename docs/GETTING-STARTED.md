@@ -28,7 +28,7 @@ On a new server, the Overview shows a Get started card with three steps: connect
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/connect-dark.webp">
-  <img src="img/connect-light.webp" alt="The Add an account dialog: sign in to Claude, Codex, Antigravity, xAI, Devin, Meta or Kimi, or add Vertex AI or an API key" width="880">
+  <img src="img/connect-light.webp" alt="The Add an account dialog: sign in to Claude, Codex, Antigravity, xAI, Devin, Meta, Kimi or Copilot, or add Vertex AI or an API key" width="880">
 </picture>
 
 On the dashboard's Accounts page, choose Add account, then select a provider. Claude, ChatGPT (Codex) and Devin open the provider's own sign-in page; Kimi, Meta, xAI and GitHub Copilot show a device code to enter on their site. A GitHub Copilot account serves the models listed under [Models of account sign-ins](PROVIDERS.md#models-of-account-sign-ins). The proxy stores sign-in and refresh tokens in SQLite, not in files. It never sees your password.
@@ -49,7 +49,7 @@ Check each provider's terms before using a subscription. This setup is for one p
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/use-dark.webp">
-  <img src="img/use-light.webp" alt="The Set up a tool dialog at its last step, Test connection: the key works and can use 17 models" width="880">
+  <img src="img/use-light.webp" alt="The Set up a tool dialog at its last step, Test connection: the key works and can use 19 models" width="880">
 </picture>
 
 On the dashboard's Client keys page, choose Set up a tool beside a key. The dialog gives you the settings for the tool you choose, with this server's address and your key, and then tests the key. For example, to configure Claude Code:
