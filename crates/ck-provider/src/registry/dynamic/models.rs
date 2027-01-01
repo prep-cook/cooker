@@ -7,20 +7,23 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 use super::*;
 use crate::credential::AccountId;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct AntigravityModels {
+/// Names that qualify built-ins, and provider rows that can also introduce new models.
+#[derive(Debug, Default, PartialEq)]
+pub struct ProbedModels {
+    pub provider: &'static str,
+    pub listed: Vec<Spec>,
     pub available: HashSet<String>,
     pub web_search: HashSet<String>,
 }
 
-type AccountModels = (AccountId, Arc<AntigravityModels>);
+type AccountModels = (AccountId, Arc<ProbedModels>);
 
-static ANTIGRAVITY_MODELS: LazyLock<RwLock<HashMap<String, AccountModels>>> = LazyLock::new(Default::default);
+static PROBED_MODELS: LazyLock<RwLock<HashMap<String, AccountModels>>> = LazyLock::new(Default::default);
 static CAPABILITIES_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Publish availability and search support together so a registry never mixes two probe answers.
-pub fn set_antigravity_models(credential: &str, answer: Option<AccountModels>) -> bool {
-    let mut models = ANTIGRAVITY_MODELS.write().unwrap_or_else(PoisonError::into_inner);
+pub fn set_probed_models(credential: &str, answer: Option<AccountModels>) -> bool {
+    let mut models = PROBED_MODELS.write().unwrap_or_else(PoisonError::into_inner);
     let changed = match answer {
         Some((account, answer)) => {
             let changed = !models
@@ -42,19 +45,47 @@ pub fn capabilities_generation() -> u64 {
     CAPABILITIES_GENERATION.load(Ordering::Acquire)
 }
 
-fn antigravity_models(credential: &Credential) -> Vec<Spec> {
-    let mut models = channel("antigravity");
-    let answers = ANTIGRAVITY_MODELS.read().unwrap_or_else(PoisonError::into_inner);
-    if let Some((account, answer)) = answers.get(&credential.id)
-        && account.same(&AccountId::of(credential))
+fn discovered(c: &Credential, mut models: Vec<Spec>) -> Vec<Spec> {
+    let answers = PROBED_MODELS.read().unwrap_or_else(PoisonError::into_inner);
+    let Some((account, answer)) = answers.get(&c.id) else {
+        return models;
+    };
+    if answer.provider != c.provider || !account.same(&AccountId::of(c)) {
+        return models;
+    }
+    let answer = answer.clone();
+    drop(answers);
+    if c.provider == "antigravity" {
         // An answer that names none of our models says nothing about the account.
-        && models.iter().any(|model| answer.available.contains(&model.id))
-    {
-        models.retain_mut(|model| {
-            model.supports_web_search |= answer.web_search.contains(&model.id.go_lower());
-            answer.available.contains(&model.id)
+        if models.iter().any(|model| answer.available.contains(&model.id)) {
+            models.retain_mut(|model| {
+                model.supports_web_search |= answer.web_search.contains(&model.id.go_lower());
+                answer.available.contains(&model.id)
+            });
+        }
+        return models;
+    }
+    let mut configured = HashSet::new();
+    if let Some(raw) = c.metadata.get("models") {
+        for_each_model_name(raw, |name| {
+            configured.insert(name.trim().go_lower());
         });
     }
+    models.retain(|m| {
+        answer.available.contains(&m.id)
+            || configured.contains(&m.id.go_lower())
+            || match answer.provider {
+                "codex" => m.id.starts_with("gpt-image-"),
+                "xai" => matches!(
+                    m.id.as_str(),
+                    "grok-tts" | "grok-voice-tts-1.0" | crate::xai_media::IMAGE_QUALITY_MODEL
+                ),
+                _ => false,
+            }
+    });
+    // Keep the richer built-in facts when the two lists overlap.
+    let mut seen: HashSet<_> = models.iter().map(|m| m.id.clone()).collect();
+    models.extend(answer.listed.iter().filter(|m| seen.insert(m.id.clone())).cloned());
     models
 }
 
@@ -131,7 +162,7 @@ fn register(
         }
         "vertex" => vertex_service_account_models(aliases, c, channel("vertex"), now),
         "aistudio" => channel("aistudio"),
-        "antigravity" => antigravity_models(c),
+        "antigravity" => discovered(c, channel("antigravity")),
         "claude" => with_config(channel("claude"), "anthropic", "claude", "claude"),
         "codex" if api_key => {
             if configured.is_empty() {
@@ -144,8 +175,9 @@ fn register(
                 build_config_models(&configured, "openai", "openai", "codex", now)
             }
         }
-        "codex" => codex_sign_in(c),
+        "codex" => discovered(c, codex_sign_in(c)),
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
+        "xai" if !api_key && configured.is_empty() => discovered(c, static_channel("xai")),
         "xai" => with_config(static_channel("xai"), "xai", "xai", "xai"),
         "meta" => with_config(channel("meta"), "meta", "meta", "meta"),
         // Some presets need the account to name an endpoint before they can be offered.

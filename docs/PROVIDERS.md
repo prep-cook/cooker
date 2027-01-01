@@ -105,6 +105,13 @@ A `models` entry with an `alias` sets a per-file model alias in any auth file, t
 
 These settings are under `oauth` and apply to account sign-ins, not to API keys. Each is a map keyed by provider, such as `claude`, `codex`, `vertex` or `kimi`.
 
+For a Codex (`codex`) or xAI (`xai`) sign-in, the proxy reads the account's model list in the background at startup, at sign-in and every three hours. After a failure, it retries once a minute up to three times before returning to the three-hour interval. It uses the built-in list until the first successful read. A failed, empty or unreadable response leaves the last good list in use. The proxy applies exclusions and aliases to each account's list and routes requests only to accounts that serve the requested model.
+
+- Codex: `GET https://chatgpt.com/backend-api/codex/models?client_version=99.99.99` includes models that require a newer client than the version in the user agent. The request headers stay the same. The proxy keeps named built-ins and adds new models marked `list`. The account's plan still determines which `gpt-image-*` models it serves.
+- xAI: the proxy combines `GET https://api.x.ai/v1/models` and `GET https://cli-chat-proxy.grok.com/v1/models`. Provider aliases count for built-ins, but only main IDs add new models. The proxy keeps `grok-tts`, `grok-voice-tts-1.0` and `grok-imagine-image-quality` even though neither endpoint lists them.
+
+Both providers use the account's proxy. With a custom `base_url`, the proxy asks only that address for `/models`.
+
 A GitHub Copilot account (`copilot`) can sign in from the dashboard's API, the TUI or `cooker --copilot-login`. Its token is renewed five minutes before it expires, and an account whose GitHub token is refused has to sign in again.
 
 Use `GET /v1/models` to find Copilot models. Their names start with `copilot/`, for example `copilot/gemini-4-argon`, `copilot/gpt-5.3-codex` and `copilot/claude-sonnet-5`. Use the full names in `oauth.model-alias.copilot` and `oauth.excluded-models.copilot`.

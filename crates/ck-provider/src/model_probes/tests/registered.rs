@@ -45,11 +45,11 @@ fn registered_models_carry_the_hints_through_aliases_and_prefixes() {
     };
     let before = flagged();
     let names = ["claude-sonnet-4-6", "gpt-oss-120b-medium"];
-    assert!(set_antigravity_models(
+    assert!(set_probed_models(
         &c.id,
         Some((AccountId::of(&c), models(&names, &names)))
     ));
-    assert!(!set_antigravity_models(
+    assert!(!set_probed_models(
         &c.id,
         Some((AccountId::of(&c), models(&names, &names)))
     ));
@@ -65,7 +65,7 @@ fn registered_models_carry_the_hints_through_aliases_and_prefixes() {
             "my-prefix/gpt-oss-120b-medium",
         ])
     );
-    assert!(set_antigravity_models(&c.id, None));
+    assert!(set_probed_models(&c.id, None));
     assert_eq!(flagged(), before);
 }
 
@@ -78,8 +78,8 @@ async fn registration_probes_each_new_revision_once() {
         )
     })
     .await;
-    let probes = Arc::new(Probes::default());
-    let cfg = Config::default();
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let cfg = Arc::new(Config::default());
     let mut c = credential("ag-registration", "ya29.registration", &[("base_url", &up.base)]);
     c.metadata.insert("refresh_token".into(), "fake-stable-refresh".into());
     c.provider = crate::antigravity::PROVIDER.into();
@@ -88,8 +88,8 @@ async fn registration_probes_each_new_revision_once() {
     disabled.disabled = true;
     let creds = vec![Arc::new(c.clone()), Arc::new(disabled)];
     let generation = crate::registry::dynamic::capabilities_generation();
-    probes.registered(&GoClients::new(Default::default()), &creds, &cfg);
-    probes.registered(&GoClients::new(Default::default()), &creds, &cfg);
+    probes.registered(&executors(), &creds, &cfg);
+    probes.registered(&executors(), &creds, &cfg);
     let flagged = || {
         crate::registry::dynamic::models_for(&cfg, &HashMap::new(), &c, 0)
             .into_iter()
@@ -103,7 +103,7 @@ async fn registration_probes_each_new_revision_once() {
     }
     assert!(flagged());
     assert!(crate::registry::dynamic::capabilities_generation() > generation);
-    // The same revision is not probed again.
+    // The same revision is not probed again before its deadline.
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
     // A refreshed token within the cache time sends nothing.
     let mut refreshed = c.clone();
@@ -111,12 +111,12 @@ async fn registration_probes_each_new_revision_once() {
     refreshed
         .metadata
         .insert("access_token".into(), "ya29.refreshed".into());
-    probes.registered(&GoClients::new(Default::default()), &[Arc::new(refreshed)], &cfg);
+    probes.registered(&executors(), &[Arc::new(refreshed)], &cfg);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
     assert!(flagged());
     // A credential that left the set loses its hints.
-    probes.registered(&GoClients::new(Default::default()), &[], &cfg);
+    probes.registered(&executors(), &[], &cfg);
     assert!(!flagged());
 }
 
@@ -128,11 +128,11 @@ async fn a_stale_probe_never_replaces_a_newer_one() {
     let held = gate.clone();
     let old = upstream(move |_| Reply::Gated(held.clone(), 200, OSS_ANSWER)).await;
     let new = upstream(|_| Reply::Answer(200, SONNET_ANSWER)).await;
-    let probes = Arc::new(Probes::default());
-    let cfg = Config::default();
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let cfg = Arc::new(Config::default());
     let mut c = credential("ag-stale-probe", "ya29.stale", &[("base_url", &old.base)]);
     c.provider = crate::antigravity::PROVIDER.into();
-    probes.registered(&GoClients::new(Default::default()), &[Arc::new(c.clone())], &cfg);
+    probes.registered(&executors(), &[Arc::new(c.clone())], &cfg);
     for _ in 0..500 {
         if old.hits.load(Ordering::SeqCst) == 1 {
             break;
@@ -141,7 +141,7 @@ async fn a_stale_probe_never_replaces_a_newer_one() {
     }
     c.revision += 1;
     c.attributes.insert("base_url".into(), new.base.clone());
-    probes.registered(&GoClients::new(Default::default()), &[Arc::new(c.clone())], &cfg);
+    probes.registered(&executors(), &[Arc::new(c.clone())], &cfg);
     let flagged = |id: &str| {
         crate::registry::dynamic::models_for(&cfg, &HashMap::new(), &c, 0)
             .into_iter()
@@ -159,18 +159,7 @@ async fn a_stale_probe_never_replaces_a_newer_one() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(flagged("claude-sonnet-4-6") && !flagged("gpt-oss-120b-medium"));
-    probes.registered(&GoClients::new(Default::default()), &[], &cfg);
-}
-
-/// Waits up to a second for `done`.
-async fn until(done: impl Fn() -> bool) {
-    for _ in 0..500 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-    panic!("the probe never landed");
+    probes.registered(&executors(), &[], &cfg);
 }
 
 #[tokio::test]
@@ -178,9 +167,9 @@ async fn a_failed_probe_keeps_the_mark_and_a_new_proxy_probes_again() {
     let up = upstream(|_| Reply::Answer(200, SONNET_ANSWER)).await;
     let failing = upstream(|_| Reply::Answer(500, "")).await;
     let proxy = upstream(|_| Reply::Answer(200, OSS_ANSWER)).await;
-    let probes = Arc::new(Probes::default());
-    let clients = GoClients::new(Default::default());
-    let cfg = Config::default();
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let clients = executors();
+    let cfg = Arc::new(Config::default());
     let mut c = credential("ag-failed-probe", "ya29.failed", &[("base_url", &up.base)]);
     c.provider = crate::antigravity::PROVIDER.into();
     let flagged = |c: &Credential, id: &str| {
@@ -200,7 +189,7 @@ async fn a_failed_probe_keeps_the_mark_and_a_new_proxy_probes_again() {
 
     // The same revision under another global proxy.
     let proxied = Config::parse(&format!("requests: {{proxy-url: '{}'}}\n", proxy.base)).unwrap();
-    probes.registered(&clients, &[Arc::new(c.clone())], &proxied);
+    probes.registered(&clients, &[Arc::new(c.clone())], &Arc::new(proxied));
     until(|| flagged(&c, "gpt-oss-120b-medium")).await;
     assert_eq!(proxy.hits.load(Ordering::SeqCst), 1);
     probes.registered(&clients, &[], &cfg);
@@ -220,9 +209,9 @@ async fn each_account_lists_and_routes_only_its_available_builtin_models() {
         _ => Reply::Answer(401, ""),
     })
     .await;
-    let probes = Arc::new(Probes::default());
-    let clients = GoClients::new(Default::default());
-    let cfg = Config::default();
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let clients = executors();
+    let cfg = Arc::new(Config::default());
     let free = Arc::new(credential("ag-free-models", "free", &[("base_url", &up.base)]));
     let paid = Arc::new(credential("ag-paid-models", "paid", &[("base_url", &up.base)]));
     let creds = [free.clone(), paid.clone()];
@@ -286,10 +275,10 @@ async fn failed_answers_keep_the_list_until_a_refresh_succeeds() {
     let (capabilities, now) = clock();
     let probes = Arc::new(Probes {
         capabilities,
-        ..Probes::default()
+        ..Probes::new(CACHE_TTL)
     });
-    let cfg = Config::default();
-    let clients = GoClients::new(Default::default());
+    let cfg = Arc::new(Config::default());
+    let clients = executors();
     let mut c = credential("ag-models-refresh", "ya29.refresh", &[("base_url", &up.base)]);
     let key = ProbeKey::new(&c, "", 0);
     let listed = |c: &Credential| Registry::build(&cfg, &[Arc::new(c.clone())]);
@@ -337,10 +326,10 @@ fn an_answer_without_a_known_model_keeps_the_builtin_list() {
     };
     let all = listed();
     for (available, count) in [(["tab_flash_lite_preview"], all), (["gemini-3-flash"], 1)] {
-        set_antigravity_models(&c.id, Some((AccountId::of(&c), models(&available, &[]))));
+        set_probed_models(&c.id, Some((AccountId::of(&c), models(&available, &[]))));
         assert_eq!(listed(), count, "{available:?}");
     }
-    set_antigravity_models(&c.id, None);
+    set_probed_models(&c.id, None);
 }
 
 #[tokio::test]
@@ -351,9 +340,9 @@ async fn replacing_an_account_does_not_reuse_its_old_list() {
         _ => Reply::Answer(401, ""),
     })
     .await;
-    let probes = Arc::new(Probes::default());
-    let cfg = Config::default();
-    let clients = GoClients::new(Default::default());
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let cfg = Arc::new(Config::default());
+    let clients = executors();
     let mut c = credential("ag-replaced-account", "first", &[("base_url", &up.base)]);
     let listed = |c: &Credential| {
         crate::registry::dynamic::models_for(&cfg, &HashMap::new(), c, 0)

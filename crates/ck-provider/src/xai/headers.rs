@@ -55,8 +55,18 @@ pub(crate) fn request_headers(
     client: (&HeaderMap, Option<&str>),
     chat: bool,
 ) -> GoHeaders {
+    let cli = chat && !using_api(c) && is_cli_chat_proxy(&chat_base_url(c));
+    headers_for(c, (token, stream, session), client, cli)
+}
+
+pub(crate) fn headers_for(
+    c: &Credential,
+    (token, stream, session): (&str, bool, &str),
+    client: (&HeaderMap, Option<&str>),
+    cli: bool,
+) -> GoHeaders {
     let mut h = default_headers(token, stream, session);
-    if chat && !using_api(c) && is_cli_chat_proxy(&chat_base_url(c)) {
+    if cli {
         h.set("X-XAI-Token-Auth", "xai-grok-cli");
         h.set("x-grok-client-version", CLIENT_VERSION);
         h.set("User-Agent", format!("xai-grok-workspace/{CLIENT_VERSION}"));

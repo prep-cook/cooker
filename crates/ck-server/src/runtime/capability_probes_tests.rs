@@ -82,6 +82,33 @@ async fn logins_are_probed_at_start_and_once_enabled_and_lose_the_mark_when_remo
 }
 
 #[tokio::test]
+async fn antigravity_refreshes_without_a_store_or_config_change() {
+    let rt = crate::testing::runtime("").await;
+    let up = Mock::start(Vec::new());
+    up.searchable(&[MODEL]);
+    let account = login(&rt, &up.base_url());
+    let id = account.id.clone();
+    rt.store().reconcile(vec![account]);
+    rt.start_capability_probes();
+    until(|| serves_search(&rt, &id)).await;
+
+    const NEXT: &str = "gemini-3.8-flash-tiered";
+    assert!(!rt.registry().client_supports(&id, NEXT));
+    up.searchable(&[NEXT]);
+    tokio::time::pause();
+    let margin = Duration::from_secs(60);
+    tokio::time::advance(super::REFRESH_INTERVAL - margin).await;
+    tokio::task::yield_now().await;
+    assert_eq!(up.probes().len(), 1);
+    tokio::time::advance(margin).await;
+    tokio::time::resume();
+    until(|| rt.registry().client_supports(&id, NEXT)).await;
+    assert_eq!(up.probes().len(), 2);
+    assert!(!rt.registry().client_supports(&id, MODEL));
+    rt.finish_shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn antigravity_discovery_changes_client_lists_and_routing() {
     const ALLOWED: &str = "gemini-3.8-flash-tiered";
     let _catalogs = crate::testing::CATALOGS.lock().await;

@@ -257,7 +257,7 @@ pub(crate) enum ErrorBody {
     Strict,
 }
 
-fn go_headers(headers: &HeaderMap) -> crate::proxy::GoHeaders {
+pub(crate) fn go_headers(headers: &HeaderMap) -> crate::proxy::GoHeaders {
     let mut out = crate::proxy::GoHeaders::new();
     for (name, value) in headers {
         out.add_raw(

@@ -30,7 +30,7 @@ pub(crate) use body::{
     declares_web_search, ensure_image_tool, ensure_web_search_for_history, explicit_instructions,
     normalize_parallel_tool_calls, sanitize_reasoning, siwc_body,
 };
-pub(crate) use headers::{custom_headers, http_headers, image_headers, ws_headers};
+pub(crate) use headers::{custom_headers, http_headers, image_headers, model_headers, ws_headers};
 pub(crate) use input_ids::sanitize_input_ids;
 pub(crate) use schema::normalize_tool_schemas;
 

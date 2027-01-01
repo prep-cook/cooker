@@ -32,7 +32,6 @@ use http::HeaderMap;
 
 use crate::antigravity_auth as auth;
 use crate::antigravity_credits as credits;
-use crate::antigravity_models as models;
 use crate::antigravity_replay as replay;
 use crate::antigravity_request as ag;
 use crate::devin_wire::SensitiveWords;
@@ -70,15 +69,13 @@ pub struct AntigravityExecutor {
     /// first, so OAuth identities never share a connection (`antigravityHTTP11Transport`).
     pools: Mutex<Vec<(String, PoolSettings, Arc<GoClients>)>>,
     /// Go's standard clients for grounding redirects (`NewProxyAwareHTTPClient`).
-    plain: GoClients,
+    pub(crate) plain: GoClients,
     /// Short quota cooldowns by `auth|model|sc` (`antigravityShortCooldownByAuth`).
     cooldowns: Mutex<HashMap<String, Instant>>,
     #[cfg(test)]
     cooldown_now: Option<Instant>,
     /// The sensitive-word matcher for the configured word list.
     matcher: Mutex<Option<(String, Option<Arc<SensitiveWords>>)>>,
-    /// Capability probes of registered credentials (`asyncProbeAntigravityCapabilities`).
-    probes: Arc<models::Probes>,
 }
 
 impl Default for AntigravityExecutor {
@@ -196,14 +193,7 @@ impl AntigravityExecutor {
             #[cfg(test)]
             cooldown_now: None,
             matcher: Mutex::default(),
-            probes: Arc::default(),
         }
-    }
-
-    /// Starts the model capability probe of each
-    /// Antigravity credential that is new, or has a new revision or proxy.
-    pub fn models_registered(&self, credentials: &[Arc<Credential>], cfg: &Config) {
-        self.probes.registered(&self.plain, credentials, cfg);
     }
 
     /// A project ID missing, or an access token inside the 30-minute refresh lead, as
