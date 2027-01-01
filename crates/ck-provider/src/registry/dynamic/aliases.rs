@@ -115,6 +115,12 @@ pub(super) fn excluded_for(cfg: &Config, c: &Credential) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Check a name that need not appear in the provider's catalog.
+pub fn excluded(cfg: &Config, c: &Credential, model: &str) -> bool {
+    let id = model.trim().go_lower();
+    excluded_for(cfg, c).iter().any(|p| wildcard(&p.trim().go_lower(), &id))
+}
+
 /// Go `applyExcludedModels`: patterns and model IDs both go through `strings.ToLower`.
 pub(super) fn apply_excluded(models: Vec<Spec>, excluded: &[String]) -> Vec<Spec> {
     let patterns: Vec<String> = excluded

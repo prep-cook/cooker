@@ -1,5 +1,4 @@
-//! Realtime and Live: OpenAI Realtime over the ChatGPT/Codex OAuth upstream
-//! (internal/client/codex/live, realtime middleware in internal/api/server_middleware.go).
+//! Realtime and Live: Codex calls and sockets, and Grok voice sockets.
 //!
 //! - `POST /v1/live`, `/v1/realtime`, `/v1/realtime/calls`: WebRTC SDP negotiation with the
 //!   Codex realtime calls endpoint ([`http::call`]). A successful call is remembered
@@ -35,6 +34,7 @@ mod media;
 mod policy;
 #[cfg(test)]
 mod policy_tests;
+mod provider;
 #[cfg(test)]
 mod quota_tests;
 mod relay;
@@ -61,7 +61,7 @@ use ck_data_control::{
 };
 
 pub(crate) use policy::can_select_live;
-use policy::{oauth_candidate, oauth_route};
+use provider::LiveModel;
 
 use crate::flow::Lease;
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
@@ -415,14 +415,12 @@ impl Rejection {
     }
 }
 
-/// `selectOAuth`: `SelectAuthByKind(codex, "", oauth)`, optionally pinned to one
-/// credential (`PinnedAuthMetadataKey`). Session affinity follows the request's session
-/// identity. The lease records no outcome (Go marks none for live traffic).
+/// A sideband or hangup pins the call's credential. A live lease records no outcome.
 fn select_oauth(
     rt: &Arc<Runtime>,
     principal: &Principal,
     pinned: Option<&str>,
-    model: Option<&str>,
+    model: &LiveModel<'_>,
     headers: &HeaderMap,
     body: &[u8],
     execution_session: Option<&str>,
@@ -432,7 +430,7 @@ fn select_oauth(
     let bound = |s: String| (!s.is_empty()).then(|| ck_provider::session::bound_session_identity(&s));
     let routed = Arc::new(Routed {
         routing: Arc::new(snapshot.view.config().routing.clone()),
-        route: oauth_route(),
+        route: model.route(),
         session: SessionKeys {
             caller: ck_provider::session::caller_scope(&principal.key),
             subagent: ck_provider::session::is_subagent_session(&primary, &parent),
@@ -446,10 +444,10 @@ fn select_oauth(
         .credentials
         .iter()
         .filter(|c| pinned.is_none_or(|id| id == c.id))
-        .filter_map(|c| oauth_candidate(rt, snapshot, c).map(Arc::new))
+        .filter_map(|c| model.candidate(rt, snapshot, c).map(Arc::new))
         .collect();
     if principal.request.cost_limited()
-        && let Some(model) = model
+        && let Some(model) = model.upstream()
     {
         candidates.retain(|c| rt.costs.priced(snapshot.view.config(), &c.credential, model));
         if candidates.is_empty() {
@@ -466,7 +464,7 @@ fn select_oauth(
         .control
         .selector()
         .pick(routed.selection(&[]), &refs, std::time::Instant::now())
-        .map_err(selection_error)?;
+        .map_err(|error| selection_error(error, model.provider()))?;
     let candidate = candidates[picked.index].clone();
     let lease = Lease::live_hold(rt.control.clone(), rt.store.clone(), routed, candidate, picked);
     if !rt.store.can_dispatch(lease.credential()) {
@@ -479,7 +477,7 @@ fn select_oauth(
     Ok(lease)
 }
 
-fn selection_error(error: AcquireError) -> Rejection {
+fn selection_error(error: AcquireError, provider: &str) -> Rejection {
     match error {
         AcquireError::Unavailable { retry_after: None, .. } => Rejection {
             status: 503,
@@ -501,7 +499,7 @@ fn selection_error(error: AcquireError) -> Rejection {
             }
             let failure = crate::inference::dispatch::Failure::Unavailable {
                 code: "auth_unavailable",
-                providers: vec!["codex".into()],
+                providers: vec![provider.into()],
                 model: String::new(),
                 cause: None,
                 retry_after: Some(wait),
@@ -515,7 +513,7 @@ fn selection_error(error: AcquireError) -> Rejection {
         AcquireError::Cooldown { wait, cause } => {
             let failure = crate::inference::dispatch::Failure::Cooldown {
                 model: String::new(),
-                provider: "codex".into(),
+                provider: provider.into(),
                 wait,
                 cause,
             };

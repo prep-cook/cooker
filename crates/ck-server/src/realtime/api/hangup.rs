@@ -49,7 +49,7 @@ pub(super) async fn hangup(
         &rt,
         &principal,
         Some(&stored.auth_id),
-        None,
+        &super::LiveModel::Codex(None),
         &selection_headers,
         &[],
         Some(&call_id),

@@ -13,7 +13,6 @@ fn crates/ck-provider/src/claude/tests.rs::cloaked_conversation_prefix_holds_for
 fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_snapshot 84
 fn crates/ck-provider/src/codec/images/request_multipart.rs::form_body 87
 fn crates/ck-provider/src/codec/images/response.rs::State::image 140
-fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
 fn crates/ck-provider/src/codex_quota.rs::event_headers 81
 fn crates/ck-provider/src/codex_siwc.rs::CodexOAuth::siwc_token_request 82
 fn crates/ck-provider/src/codex_siwc_bind.rs::bind_with 103

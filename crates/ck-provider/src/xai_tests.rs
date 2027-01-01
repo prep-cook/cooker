@@ -130,3 +130,24 @@ fn oauth_speech_stays_on_the_official_api() {
         CLI_CHAT_PROXY_BASE_URL
     );
 }
+
+#[test]
+fn voice_uses_the_native_api_for_both_kinds_of_credential() {
+    for attrs in [
+        serde_json::json!({"auth_kind":"oauth", "base_url":CLI_CHAT_PROXY_BASE_URL}),
+        serde_json::json!({"auth_kind":"oauth"}),
+        serde_json::json!({"api_key":"test-key", "base_url":DEFAULT_API_BASE_URL}),
+    ] {
+        let spec = serde_json::json!({
+            "config_auth": -1,
+            "metadata": {"access_token": "test-token"},
+            "attributes": attrs,
+        });
+        let account = credential(&spec, &Config::default());
+        assert!(supports_voice(&account));
+        assert_eq!(
+            voice_url(&account, "grok-voice-latest"),
+            "wss://api.x.ai/v1/realtime?model=grok-voice-latest"
+        );
+    }
+}

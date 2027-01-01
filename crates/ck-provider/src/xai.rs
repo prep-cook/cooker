@@ -147,6 +147,60 @@ pub(crate) fn compact_base_url(c: &Credential) -> String {
     }
 }
 
+/// Voice runs on the native API, even when the sign-in uses the chat proxy.
+pub fn supports_voice(c: &Credential) -> bool {
+    if c.provider != PROVIDER {
+        return false;
+    }
+    let (token, base) = creds(c);
+    let Some(kind) = crate::registry::dynamic::auth_kind(c) else {
+        return false;
+    };
+    if token.is_empty() {
+        return false;
+    }
+    #[cfg(any(test, feature = "testing"))]
+    if url::Url::parse(&base).is_ok_and(|url| matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))) {
+        return true;
+    }
+    base.is_empty() || is_default_api(&base) || (kind == "oauth" && is_cli_chat_proxy(&base))
+}
+
+fn voice_url(credential: &Credential, model: &str) -> String {
+    let base = compact_base_url(credential).replacen("http", "ws", 1);
+    crate::codex_live::direct_url(&base, model)
+}
+
+impl XaiExecutor {
+    /// Client headers and other subprotocols stay here: they may carry a downstream key. A browser
+    /// that offers `realtime` needs it answered, and xAI selects it.
+    pub async fn voice_websocket(
+        &self,
+        credential: &Credential,
+        cfg: &Config,
+        model: &str,
+        realtime: bool,
+    ) -> Result<crate::codex_live::LiveSocket, crate::codex_live::DialError> {
+        use crate::codex_live::{DialError, dial};
+        use http::{HeaderValue, header};
+
+        let (token, _) = creds(credential);
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| DialError {
+            response: None,
+            status: Some(401),
+            message: "Invalid Grok credential".into(),
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, bearer);
+        headers.insert(header::USER_AGENT, HeaderValue::from_static("cooker"));
+        if realtime {
+            headers.insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("realtime"));
+        }
+        let client = self.clients.for_credential(credential, scoped(credential, cfg));
+        dial(client, &voice_url(credential, model), headers).await
+    }
+}
+
 /// `TrackHTTPClient` on a response: the first body byte marks TTFT (the caller marked
 /// the round-trip start before sending).
 pub(crate) fn track_first_byte(mut upstream: wire::Upstream, usage: &crate::exec::UsageSink) -> wire::Upstream {

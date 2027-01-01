@@ -1,6 +1,5 @@
 //! The call sideband (sideband.go `HandleSideband`) and the standard Realtime WebSocket
-//! (websocket.go `HandleDirectWebsocket`): both dial an upstream socket with a Codex
-//! OAuth credential, then run a live session over both sockets ([`super::session`]) until
+//! both dial an upstream socket and run a live session ([`super::session`]) until
 //! either side closes. The credential is chosen before the upstream session opens and stays
 //! pinned to it; a sideband reuses the call's own.
 //!
@@ -25,7 +24,7 @@ use wreq::ws::message as up;
 use super::calls::{Claim, ClaimGuard};
 use super::http::{HANDSHAKE_HEADERS, copy_headers, header_text};
 use super::session::{self, Opened};
-use super::{Live, Principal, header_session, live_error, realtime_error, select_oauth, trace, with_trace};
+use super::{Live, LiveModel, Principal, header_session, live_error, realtime_error, select_oauth, trace, with_trace};
 use crate::runtime::state::Runtime;
 
 /// gorilla `tokenListContainsValue`: `token` is one of the comma-separated values.
@@ -67,7 +66,7 @@ pub(super) async fn normalize_upgrade(mut req: axum::extract::Request, next: axu
 }
 
 /// gorilla `Subprotocols`: the first `Sec-WebSocket-Protocol` header, comma separated.
-fn subprotocols(headers: &HeaderMap) -> Vec<String> {
+pub(super) fn subprotocols(headers: &HeaderMap) -> Vec<String> {
     let value = header_text(headers, header::SEC_WEBSOCKET_PROTOCOL);
     let value = value.trim();
     if value.is_empty() {
@@ -211,7 +210,8 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
     };
     // Go: a pick pinned to the call's credential that lasts as long as this relay.
     let pinned = Some(call.auth_id.as_str());
-    let lease = match select_oauth(&rt, &principal, pinned, None, &selection_headers, &[], Some(&call_id)) {
+    let model = LiveModel::Codex(None);
+    let lease = match select_oauth(&rt, &principal, pinned, &model, &selection_headers, &[], Some(&call_id)) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -345,9 +345,9 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         ));
     }
     let requested = requested_model(model);
-    let selection_model = live::codex_model(&requested);
+    let model = LiveModel::direct(&requested);
     let secret_session = principal.secret.as_ref().map(|g| g.session.clone()).unwrap_or_default();
-    if let Some(refusal) = refused_model(&principal, &requested, &secret_session) {
+    if let Some(refusal) = refused_model(&principal, &requested) {
         return refusal;
     }
     let Some(slot) = live.sockets.take(&principal.key) else {
@@ -359,8 +359,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         Err(response) => return *response,
     };
     let selection_headers = principal.selection_headers(&headers);
-    let upstream_model = Some(selection_model.as_str());
-    let lease = match select_oauth(&rt, &principal, None, upstream_model, &selection_headers, &[], None) {
+    let lease = match select_oauth(&rt, &principal, None, &model, &selection_headers, &[], None) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -374,16 +373,15 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         session: header_session(&selection_headers, &[], None, ""),
         capture: Default::default(),
     };
-    let url = live::direct_url(&rt.executors.codex.live_endpoints().api_base, &requested);
-    let dial = rt
-        .executors
-        .codex
-        .live_websocket(&target, &url, live::direct_headers(&headers), subprotocols(&headers));
-    let meter = principal.meter(&rt, &credential, &selection_model);
+    let upstream_model = model.upstream().unwrap_or_default();
+    let meter = principal.meter(&rt, &credential, upstream_model);
     let connect = async {
-        let mut upstream = dial
-            .await
-            .map_err(|error| Box::new(dial_failed(error, direct_dial_failure)))?;
+        let mut upstream = model.dial(&rt, &target, &requested, &headers).await.map_err(|error| {
+            Box::new(match model {
+                LiveModel::Grok { .. } => grok_dial_failed(error),
+                LiveModel::Codex(_) => dial_failed(error, direct_dial_failure),
+            })
+        })?;
         apply_session(&mut upstream, &secret_session, &meter).await?;
         Ok(upstream)
     };
@@ -398,7 +396,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         rt: rt.clone(),
         settings: live.settings,
         events: Events::Realtime,
-        upstream_model: selection_model.clone(),
+        upstream_model: upstream_model.to_owned(),
         credential: credential.clone(),
         call_id: None,
         facts: socket_facts(&principal, &headers, &requested, &lease),
@@ -409,9 +407,10 @@ async fn direct(inbound: Inbound, model: String) -> Response {
 }
 
 /// The refusal of a direct session with the model `requested`, by its client secret or its key.
-fn refused_model(principal: &Principal, requested: &str, secret_session: &[u8]) -> Option<Response> {
-    let secret_model = || live::codex_model(&live::model_from_json(secret_session));
-    if !secret_session.is_empty() && secret_model() != live::codex_model(requested) {
+fn refused_model(principal: &Principal, requested: &str) -> Option<Response> {
+    if let Some(secret) = &principal.secret
+        && LiveModel::direct(&secret.asked) != LiveModel::direct(requested)
+    {
         return Some(realtime_error(
             403,
             "Realtime client secret is not valid for the requested model",
@@ -429,6 +428,24 @@ fn requested_model(model: String) -> String {
     }
 }
 
+fn grok_dial_failed(error: DialError) -> Response {
+    let status = error
+        .response
+        .as_ref()
+        .map(|r| r.status)
+        .or(error.status)
+        .unwrap_or(502);
+    let mut response = realtime_error(
+        status,
+        "Grok Realtime WebSocket upstream unavailable",
+        dial_code(status),
+    );
+    if let Some(handshake) = error.response {
+        copy_headers(response.headers_mut(), &handshake.headers, &HANDSHAKE_HEADERS);
+    }
+    response
+}
+
 fn direct_dial_failure(status: u16) -> Response {
     if matches!(status, 404 | 501) {
         return crate::http::errors::openai(
@@ -439,12 +456,19 @@ fn direct_dial_failure(status: u16) -> Response {
             Some("realtime_capability_not_supported"),
         );
     }
-    let code = if status == 401 {
+    realtime_error(
+        status,
+        "Codex Realtime WebSocket upstream unavailable",
+        dial_code(status),
+    )
+}
+
+fn dial_code(status: u16) -> &'static str {
+    if status == 401 {
         "realtime_upstream_unauthorized"
     } else {
         "realtime_websocket_upstream_unavailable"
-    };
-    realtime_error(status, "Codex Realtime WebSocket upstream unavailable", code)
+    }
 }
 
 async fn apply_session(
