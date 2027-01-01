@@ -94,6 +94,50 @@ pub(super) fn prepare_content(mut body: String, first_party: bool, caller: &[u8]
     cloak::apply_ttls(body, &utf8(caller), default_hour)
 }
 
+/// Only the upstream can issue the encrypted references it requires on replay.
+/// Keep the tool call paired with its result even if none of the entries survive.
+pub(super) fn sanitize_search_history(body: String) -> String {
+    if !body.contains("web_search_") && !body.contains(r"\u") {
+        return body;
+    }
+    let messages = rawjson::get(&body, "messages");
+    let edited = edit_array(&messages, |message| {
+        if message.get("role").str() != "assistant" {
+            return None;
+        }
+        let parts = edit_array(&message.get("content"), sanitize_search_block)?;
+        Some(rawjson::set_raw(message.json(), "content", &parts))
+    });
+    match edited {
+        Some(edited) => rawjson::set_raw(&body, "messages", &edited),
+        None => body,
+    }
+}
+
+fn sanitize_search_block(block: &rawjson::Value) -> Option<String> {
+    let mut edited = None;
+    if block.get("type").str() == "web_search_tool_result"
+        && let Some(entries) = edit_array(&block.get("content"), |entry| {
+            matches!(entry.get("encrypted_content").json(), "" | r#""""#).then(String::new)
+        })
+    {
+        edited = Some(rawjson::set_raw(block.json(), "content", &entries));
+    }
+    if let Some(citations) = edit_array(&block.get("citations"), |citation| {
+        (citation.get("type").str() == "web_search_result_location"
+            && matches!(citation.get("encrypted_index").json(), "" | r#""""#))
+        .then(String::new)
+    }) {
+        let raw = edited.as_deref().unwrap_or(block.json());
+        edited = Some(if citations[1..citations.len() - 1].trim().is_empty() {
+            rawjson::delete(raw, "citations")
+        } else {
+            rawjson::set_raw(raw, "citations", &citations)
+        });
+    }
+    edited
+}
+
 /// `sanitizeClaudeMessagesForClaudeUpstreamWithDebug`: Claude-family targets (and
 /// compat models, which keep empty thinking blocks) go through the shared Messages
 /// signature sanitizer; then empty web_search domain lists are removed.

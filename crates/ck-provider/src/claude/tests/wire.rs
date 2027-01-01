@@ -176,10 +176,7 @@ async fn private_headers_cannot_set_billing_or_cache_labels() {
     assert_eq!(telemetry.base_request_type, "subagent");
 }
 
-#[tokio::test]
-async fn confirmed_count_preserves_client_bytes() {
-    let body = r#"{ "model":"claude-opus-5-5", "thinking":{"type":"adaptive"}, "messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"old"},{"type":"text","text":"y"}]},{"role":"user","content":"z"}] }"#;
-    let mut req = client_request(body.into());
+fn confirm_count(req: &mut ClientRequest) {
     req.count = true;
     for (name, value) in [
         ("user-agent", "claude-cli/2.1.280 (external, cli)"),
@@ -188,6 +185,13 @@ async fn confirmed_count_preserves_client_bytes() {
     ] {
         req.headers.insert(name, value.parse().unwrap());
     }
+}
+
+#[tokio::test]
+async fn confirmed_count_preserves_client_bytes() {
+    let body = r#"{ "model":"claude-opus-5-5", "thinking":{"type":"adaptive"}, "messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"old"},{"type":"text","text":"y"}]},{"role":"user","content":"z"}] }"#;
+    let mut req = client_request(body.into());
+    confirm_count(&mut req);
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let credential = harness_credential();
     let cfg = Config::parse("").unwrap();
@@ -196,4 +200,80 @@ async fn confirmed_count_preserves_client_bytes() {
     let sent = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
     assert!(!rawjson::get(&sent.body, "thinking.block_binding").exists());
     assert!(sent.body == body);
+}
+
+#[tokio::test]
+async fn foreign_search_history_on_generation_and_count() {
+    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
+    let credential = api_key_credential(&[]);
+    let cfg = Config::parse("").unwrap();
+    let cases = [
+        ("", "", ""),
+        ("", r#","citations":[]"#, r#","citations":[]"#),
+        (r#"{"type":"web_search_result","encrypted_content":""}"#, "", ""),
+        (r#"{"type":"web_search_result"}"#, "", ""),
+        (
+            "",
+            r#","citations":[{"type":"web_search_result_location","encrypted_index":""}]"#,
+            "",
+        ),
+        ("", r#","citations":[{"type":"web_search_result_location"}]"#, ""),
+    ];
+    let blocks = |entries: &str, citations: &str| {
+        format!(
+            r#"[{{"type":"web_search_tool_result","tool_use_id":"srvtoolu_x","content":[{entries}]}},{{"type":"text","text":"answer"{citations}}}]"#
+        )
+    };
+    for (entries, citations, keep) in cases {
+        let parts = blocks(entries, citations);
+        let body = format!(
+            r#"{{"model":"claude-haiku-5-5","max_tokens":64,"prompt_cache_options":{{"mode":"explicit"}},"messages":[{{"role":"user","content":"search"}},{{"role":"assistant","content":{parts}}},{{"role":"user","content":"next"}}]}}"#
+        );
+        let mut req = client_request(body);
+        let mut ctx = req.ctx(&executor, &credential, &cfg);
+        ctx.contract = true;
+        let sent = ctx
+            .prepare_messages(&req.input(), &req.body, &req.body, false)
+            .await
+            .unwrap();
+        req.count = true;
+        let count = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
+        confirm_count(&mut req);
+        ctx.contract = false;
+        let confirmed = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
+        for (path, prepared) in [("generation", sent), ("count", count), ("confirmed count", confirmed)] {
+            assert_eq!(
+                rawjson::get(&prepared.body, "messages.1.content").json(),
+                blocks("", keep),
+                "{path}: {parts}"
+            );
+        }
+    }
+}
+
+#[test]
+fn foreign_search_keeps_opaque_references_and_stable_history_bytes() {
+    let clean = r#"{ "messages": [
+        {"role":"user","content":[{"type":"text","text":"hi","citations":[{"type":"web_search_result_location"}]}]},
+        {"role":"assistant","content":[
+            {"type":"web_search_tool_result","content":[{"encrypted_content":"a\u002fb", "title":"x"}]},
+            {"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error"}},
+            {"type":"text","text":"a\nb", "citations":[{"type":"char_location"}, {"type":"web_search_result_location","encrypted_index":" x "}],"cache_control":{"type":"ephemeral"}}
+        ]}
+    ] }"#;
+    let body = clean.to_owned();
+    let ptr = body.as_ptr();
+    let sent = body::sanitize_search_history(body);
+    assert_eq!(sent.as_ptr(), ptr);
+    assert_eq!(sent, clean);
+
+    let mixed = clean
+        .replace(r#""title":"x"}"#, r#""title":"x"},{},{"encrypted_content":""}"#)
+        .replace(
+            r#"{"type":"char_location"}"#,
+            r#"{"type":"web_search_result_location"},{"type":"char_location"}"#,
+        );
+    assert_eq!(body::sanitize_search_history(mixed.clone()), clean);
+    let next = |s: &str| s.replace("\n    ] }", ",\n    {\"role\":\"user\",\"content\":\"next\"}] }");
+    assert_eq!(body::sanitize_search_history(next(&mixed)), next(clean));
 }
