@@ -178,8 +178,9 @@ def tools(probe, slots, stream=False):
     prompt = (LOOKUP_PROMPT
               if slots == [1] else "In this one answer, call lookup twice, once for slot 1 and once for slot 2.")
     history = [wire.user(prompt)]
-    # Newer Claude models refuse a forced call.
-    choice = "auto" if is_claude(probe) else "required"
+    # Newer Claude models refuse a forced call, and Meta's models take no choice but `auto`.
+    meta = probe.model.family == "muse"
+    choice = "auto" if meta or is_claude(probe) else "required"
     controls = {"tools": [LOOKUP], "tool_choice": choice, "max_completion_tokens": 1024}
     if len(slots) == 2:
         controls["parallel_tool_calls"] = True
@@ -213,7 +214,7 @@ def tools(probe, slots, stream=False):
     if len(slots) == 1:
         word = "lapwing-" + secrets.token_hex(4)
         history.extend([first, {"role": "tool", "tool_call_id": calls[0]["id"], "content": word}])
-        controls.update(tool_choice="none")
+        controls.update(tool_choice="auto" if meta else "none")
         follow = wire.chat(probe.model.id, history, **controls)
         reply = probe.http("Chat", wire.CHAT, "return the function result", follow)
         text = wire.TEXT["Chat"](reply)
@@ -263,7 +264,7 @@ def effort_minimal(probe):
     if not probe.model.minimal:
         raise NotApplicable("the model does not list minimal effort")
     tool = {"type": "function", **LOOKUP["function"]}
-    body = wire.responses(probe.model.id, "Reply with OK.", tools=[tool], max_output_tokens=256,
+    body = wire.responses(probe.model.id, "Reply with OK.", tools=[tool], max_output_tokens=wire.LIMIT,
                           **response_effort(probe, "minimal"))
     probe.http("Responses", wire.RESPONSES, "request minimal effort with one function tool", body)
 
@@ -273,7 +274,7 @@ def schema(probe):
              "required": ["sum"], "additionalProperties": False}
     fmt = {"type": "json_schema", "json_schema": {"name": "result", "strict": True, "schema": shape}}
     request = wire.chat(probe.model.id, [wire.user("Compute 17 + 26. Put the result in the JSON field sum.")],
-                        response_format=fmt, max_completion_tokens=256, **chat_effort(probe))
+                        response_format=fmt, max_completion_tokens=wire.LIMIT, **chat_effort(probe))
     answer = probe.http("Chat", wire.CHAT, "compute a JSON schema result", request, optional=True)
     text = wire.TEXT["Chat"](answer)
     try:
@@ -288,7 +289,7 @@ def red_png():
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
-    size = 32
+    size = 64  # some models see nothing but white in a smaller picture
     scanlines = (b"\0" + bytes((255, 0, 0)) * size) * size
     header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b"")
@@ -298,7 +299,7 @@ def vision(probe):
     picture = base64.b64encode(red_png()).decode("ascii")
     turn = wire.user([{"type": "input_image", "image_url": "data:image/png;base64," + picture},
                       {"type": "input_text", "text": "What solid color fills this image? One word only."}])
-    body = wire.responses(probe.model.id, [turn], max_output_tokens=256, **response_effort(probe))
+    body = wire.responses(probe.model.id, [turn], max_output_tokens=wire.LIMIT, **response_effort(probe))
     reply = probe.http("Responses", wire.RESPONSES, "name the color of a solid PNG", body, optional=True)
     text = wire.response_text(reply)
     if text.strip().lower().rstrip(".") != "red":
@@ -384,7 +385,7 @@ def compact(probe, trigger):
     compacted = [item for item in output if item.get("type") == "compaction"
                  or (item.get("role") == "user" and word not in json.dumps(item))]
     follow = wire.responses(probe.model.id, compacted + [wire.user("Repeat the exact code word only.")],
-                            max_output_tokens=256, **response_effort(probe))
+                            max_output_tokens=wire.LIMIT, **response_effort(probe))
     second = probe.http("Responses", wire.RESPONSES, "recall the code word from the compacted history", follow)
     text = wire.response_text(second)
     require(text.strip().lower().rstrip(".") == word, f"compaction forgot the code word: {text}")
@@ -400,7 +401,7 @@ def search(probe):
     prompt = ("Search the web on official sites: find the latest stable Rust release "
               "and the latest stable Python release. Give both version numbers with their sources.")
     body = wire.responses(probe.model.id, prompt, tools=[{"type": "web_search"}],
-                          max_output_tokens=512, **response_effort(probe))
+                          max_output_tokens=wire.LIMIT, **response_effort(probe))
     reply = probe.http("Responses", wire.RESPONSES, "search for two release versions", body, optional=True)
     queries, searches = set(), 0
     for item in reply["output"]:

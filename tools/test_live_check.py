@@ -35,6 +35,7 @@ GEMINI = "gemini-3-fixture"
 GEMINI_PICTURE = "gemini-3-image-fixture"
 GEMINI_SPEECH = "gemini-2.5-tts-fixture"
 PICTURE = "grok-imagine-image"
+GPT_PICTURE = "gpt-image-2"
 SPEECH = "grok-tts"
 VOICE = "gpt-realtime"
 GROK_VOICE = "grok-voice-latest"
@@ -149,7 +150,8 @@ class Fixture(ToolFixture, BaseHTTPRequestHandler):
         elif self.path.startswith("/v1beta/models/"):
             self.gemini(body)
         elif self.path == "/v1/images/generations":
-            self.check(model == PICTURE and body["n"] == 1 and body["response_format"] == "b64_json")
+            named = None if model == GPT_PICTURE else "b64_json"
+            self.check(model in {PICTURE, GPT_PICTURE} and body["n"] == 1 and body.get("response_format") == named)
             self.send({"data": [{"b64_json": PNG}], "usage": USAGE, "model": model})
         elif self.path == "/v1/audio/speech":
             self.check(model == SPEECH and body["input"] == "Blue birds fly over quiet hills.")
@@ -509,9 +511,9 @@ class LiveCheck(ToolCases, unittest.TestCase):
             self.assertEqual({(c["state"], c["detail"]) for c in row["checks"]}, {(expected, reason)}, row)
 
     def test_expected_count_and_vision_exceptions(self):
-        rows = ROWS + [{"id": name} for name in ("codex-auto-review", "grok-4.5", "grok-4.7")]
+        rows = ROWS + [{"id": name} for name in ("codex-auto-review", "grok-4.5", "grok-4.7", "muse-spark-1.3", "deepseek-flash")]
         for check, fault, states in (("count", "no-count", {TEXT: "n/a", GEMINI: "n/a", "codex-auto-review": "n/a",
-                                                          "grok-4.7": "FAIL"}),
+                                                          "muse-spark-1.3": "n/a", "deepseek-flash": "n/a", "grok-4.7": "FAIL"}),
                 ("count", None, {"grok-4.7": "ok"}), ("vision", "wrong-color", {"grok-4.5": "n/a", "grok-4.7": "FAIL"})):
             with self.subTest(check=check, fault=fault):
                 run, report = self.run_probe("--models", ",".join(states), "--only", check, fault=fault, rows=rows)
@@ -563,14 +565,15 @@ class LiveCheck(ToolCases, unittest.TestCase):
                 self.assertEqual(process.returncode, 0, out + err)
                 self.assertIn(f"{TEXT} chat=ok chat-stream=ok", out)
 
-    def test_native_gemini_media(self):
-        rows = ROWS + [{"id": GEMINI_PICTURE}, {"id": GEMINI_SPEECH}]
-        run, report = self.run_probe("--models", f"{GEMINI_PICTURE},{GEMINI_SPEECH}", "--only", "picture,speech", rows=rows)
+    def test_gpt_and_native_gemini_media(self):
+        models = (GPT_PICTURE, GEMINI_PICTURE, GEMINI_SPEECH)
+        rows = ROWS + [{"id": name} for name in models]
+        run, report = self.run_probe("--models", ",".join(models), "--only", "picture,speech", rows=rows)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("picture=ok", run.stdout)
         self.assertIn("speech=ok", run.stdout)
-        self.assertEqual(report["requests"], 4)
-        self.assertEqual(report["tokens"], 15)
+        self.assertEqual(report["requests"], 5)
+        self.assertEqual(report["tokens"], 20)
 
     def test_cli_hides_unexpected_arguments(self):
         run = invoke("http://127.0.0.1:0", ["--unknown", KEY, MAIL, TOKEN], {})
