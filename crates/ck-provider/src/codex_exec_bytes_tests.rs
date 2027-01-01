@@ -500,16 +500,16 @@ impl Fixture {
 
 /// Recorded from the code that edited every member on the whole upload.
 const WANT: [&str; CASES / BLOCK] = [
-    "e7964f03da398b4f",
-    "6de31a1b4d34e75e",
-    "ca63c7e2c06ea711",
-    "750c2a2a746320db",
-    "26be1ba902e74dbd",
-    "9ae19452a208ebcf",
-    "a0a21c5c8c055b27",
-    "53a064eecccf37dd",
-    "1281a87f01dc398a",
-    "e00713799e97d8ac",
+    "e4868bbb01773908",
+    "fc9630489d6b4b08",
+    "d53c089b4558d76d",
+    "3c33f570d51ac180",
+    "a53152584a8cc85c",
+    "28816007b6bac1fb",
+    "e549a5eb4ba6bec8",
+    "6ec03cd6d2509000",
+    "b48449a03f90fbb8",
+    "8408abed78330bcd",
 ];
 
 #[test]

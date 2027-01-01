@@ -139,7 +139,9 @@ pub(crate) fn shape_body(
             let keep_effort = crate::thinking::has_thinking_suffix(inbound.model);
             siwc_rules(&mut body, call, explicit, keep_effort);
         }
-    } else if !inbound.native() {
+    } else if openai_itself(view.siwc, view.api_key, view.base_url) && !inbound.native() {
+        // The ChatGPT backend needs the field. A relay turns an empty one into an empty system
+        // message, which some models refuse.
         body.top(|mut body| {
             crate::wire_codex_client::normalize_codex_instructions(&mut body);
             body
@@ -163,7 +165,7 @@ pub(crate) fn shape_body(
         };
         normalize_tool_schemas(body)
     }));
-    if takes_audio_url(view.siwc, view.api_key, view.base_url) {
+    if openai_itself(view.siwc, view.api_key, view.base_url) {
         crate::codex_upload::audio_as_data_url(&mut body);
     }
     let optimized = optimize_client(&mut body, inbound, settings, is_compat);
@@ -207,7 +209,7 @@ fn optimize_client(body: &mut Upload, inbound: &Inbound<'_>, settings: &Settings
     optimized
 }
 
-fn takes_audio_url(siwc: bool, api_key: bool, base_url: &str) -> bool {
+fn openai_itself(siwc: bool, api_key: bool, base_url: &str) -> bool {
     !(siwc || api_key)
         || base_url.trim().parse::<http::Uri>().is_ok_and(|url| {
             let Some(host) = url.host() else { return false };
@@ -435,14 +437,13 @@ pub(crate) fn replay_turn(scope: &codex_replay::Scope, items: impl Iterator<Item
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, call_rules, takes_audio_url};
+    use super::{Call, ClientBody, Format, Inbound, Settings, View, call_rules, openai_itself, shape_body};
+    use crate::credential::Credential;
+    use serde_json::{Value, json};
+    use std::path::Path;
 
-    #[test]
-    fn image_tool_policy_by_credential_setting_and_call() {
-        use super::{ClientBody, Format, Inbound, Settings, View, shape_body};
-        use serde_json::{Value, json};
-        use std::path::Path;
-
+    /// A ChatGPT sign-in and an API key.
+    fn credentials() -> [Credential; 2] {
         let account = crate::credentials::from_document(
             Path::new("/auth"),
             Path::new("/auth/codex.json"),
@@ -456,6 +457,72 @@ mod tests {
         let mut key = account.clone();
         key.attributes.insert("api_key".into(), "test".into());
         key.attributes.insert("auth_kind".into(), "api_key".into());
+        [account, key]
+    }
+
+    fn send(view: &View<'_>, settings: &Settings, call: Call, body: &Value) -> Value {
+        let body = body.to_string();
+        let inbound = Inbound {
+            model: "gpt-5",
+            requested_model: "gpt-5",
+            source: Format::OpenAIResponse,
+            client_body: ClientBody::Whole(body.as_bytes()),
+            headers: &http::HeaderMap::new(),
+            request_path: if call == Call::Compact {
+                "/v1/responses/compact"
+            } else {
+                "/v1/responses"
+            },
+            resolved: None,
+            execution_session: None,
+            derived_session: None,
+            principal: "test",
+        };
+        let upload = super::Upload::park(body.clone().into_bytes());
+        let shaped = shape_body(&inbound, view, settings, call, upload, body.as_bytes().to_vec());
+        let sent = crate::codex_upload::utf8(shaped.body.join());
+        let sent = shaped.finalize.finish(&inbound, settings, sent).unwrap();
+        serde_json::from_str(&sent).unwrap()
+    }
+
+    #[test]
+    fn a_relay_gets_no_instructions_the_client_left_out() {
+        let config = ck_config::Config::parse("{}").unwrap();
+        let [account, key] = credentials();
+        let at = |base: &str| {
+            let mut key = key.clone();
+            key.attributes.insert("base_url".into(), base.into());
+            key
+        };
+        let relay = at("https://relay.invalid/v1");
+        let backend = at("https://chatgpt.com/backend-api/codex");
+        let official = at("https://api.openai.com/v1");
+        for (credential, filled) in [(&account, true), (&backend, true), (&official, true), (&relay, false)] {
+            let view = View::new(credential);
+            let settings = Settings::scoped(&config, &view);
+            for call in [Call::Stream, Call::NonStream, Call::Websocket, Call::Compact] {
+                let sent = send(&view, &settings, call, &json!({"input": "hi"}));
+                let want = filled.then(|| json!(""));
+                assert_eq!(
+                    sent.get("instructions"),
+                    want.as_ref(),
+                    "{call:?}, {}: {sent}",
+                    view.base_url
+                );
+                let sent = send(
+                    &view,
+                    &settings,
+                    call,
+                    &json!({"input": "hi", "instructions": "Be brief."}),
+                );
+                assert_eq!(sent["instructions"], "Be brief.", "{call:?}: {sent}");
+            }
+        }
+    }
+
+    #[test]
+    fn image_tool_policy_by_credential_setting_and_call() {
+        let [account, key] = credentials();
         let client_tool = json!([{"type":"image_generation","output_format":"webp"}]);
         let default_tool = json!([{"type":"image_generation","output_format":"png"}]);
         for (credential, signed_in) in [(&account, true), (&key, false)] {
@@ -470,28 +537,7 @@ mod tests {
                         if with_tool {
                             body["tools"] = client_tool.clone();
                         }
-                        let body = body.to_string();
-                        let inbound = Inbound {
-                            model: "gpt-5",
-                            requested_model: "gpt-5",
-                            source: Format::OpenAIResponse,
-                            client_body: ClientBody::Whole(body.as_bytes()),
-                            headers: &http::HeaderMap::new(),
-                            request_path: if call == Call::Compact {
-                                "/v1/responses/compact"
-                            } else {
-                                "/v1/responses"
-                            },
-                            resolved: None,
-                            execution_session: None,
-                            derived_session: None,
-                            principal: "test",
-                        };
-                        let upload = super::Upload::park(body.clone().into_bytes());
-                        let shaped = shape_body(&inbound, &view, &settings, call, upload, body.as_bytes().to_vec());
-                        let sent = crate::codex_upload::utf8(shaped.body.join());
-                        let sent = shaped.finalize.finish(&inbound, &settings, sent).unwrap();
-                        let sent: Value = serde_json::from_str(&sent).unwrap();
+                        let sent = send(&view, &settings, call, &body);
                         let want = if with_tool && matches!(mode, "false" | "passthrough") {
                             &client_tool
                         } else if !with_tool && signed_in && mode == "false" && call != Call::Compact {
@@ -522,10 +568,10 @@ mod tests {
     #[test]
     fn the_chatgpt_backend_takes_audio_urls_under_any_credential() {
         let backend = "https://chatgpt.com/backend-api/codex";
-        assert!(takes_audio_url(false, true, backend));
-        assert!(takes_audio_url(true, false, backend));
-        assert!(!takes_audio_url(false, true, "https://chatgpt.com/other"));
-        assert!(!takes_audio_url(true, false, "https://gateway.invalid/v1"));
-        assert!(takes_audio_url(false, false, "https://gateway.invalid/v1"));
+        assert!(openai_itself(false, true, backend));
+        assert!(openai_itself(true, false, backend));
+        assert!(!openai_itself(false, true, "https://chatgpt.com/other"));
+        assert!(!openai_itself(true, false, "https://gateway.invalid/v1"));
+        assert!(openai_itself(false, false, "https://gateway.invalid/v1"));
     }
 }
