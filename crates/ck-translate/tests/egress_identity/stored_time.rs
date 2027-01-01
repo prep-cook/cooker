@@ -7,7 +7,7 @@ use codec::event::{Emitter, Kind, Scope};
 /// synthetic, as a source without one leaves it.
 fn replayed(client: Client, mode: BodyMode) -> Vec<u8> {
     let mut m = Mapped::new();
-    let mut egress = client_egress(&mut m, client, mode);
+    let mut egress = client_egress(&mut m, client, mode, LocalId::new("resp_test").unwrap(), identity());
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
     let mut emitter = Emitter::new(identity());
     for (kind, members, extension) in [

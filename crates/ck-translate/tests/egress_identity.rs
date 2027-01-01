@@ -2,15 +2,20 @@
 //! gateway's internal stream id, and a buffered body carries a source id that arrived late. A
 //! Chat body from a Responses stream keeps no Responses member.
 
+#[path = "egress_identity/call_ids.rs"]
+mod call_ids;
 #[path = "egress_identity/egress.rs"]
 mod egress;
+#[allow(dead_code)]
+#[path = "overreach/harness.rs"]
+mod harness;
 #[path = "semantic/mod.rs"]
 mod semantic;
 #[path = "egress_identity/stored_time.rs"]
 mod stored_time;
 
 use ck_provider::codec;
-use ck_translate::{anthropic, responses};
+use ck_translate::{anthropic, gemini, responses};
 use codec::{
     BodyMode, Operation, ResponseIngress,
     event::{Direction, Identity, LocalId},
@@ -55,6 +60,7 @@ enum Source {
     Anthropic,
     /// A Chat Completions chunk stream.
     Chat,
+    Gemini(BodyMode),
 }
 
 /// Client egress under test.
@@ -63,6 +69,7 @@ enum Client {
     Chat,
     Anthropic,
     Responses,
+    Gemini,
 }
 
 /// One translation: client bytes, the writer id each egress derives its own ids from, and the
@@ -82,10 +89,22 @@ fn run(source: Source, input: &[u8], client: Client, mode: BodyMode) -> Run {
 
 /// [`run`], feeding the ingress `step` bytes per advance.
 fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: usize) -> Run {
+    run_answer(source, input, client, mode, step, "resp_test", identity())
+}
+
+fn run_answer(
+    source: Source,
+    input: &[u8],
+    client: Client,
+    mode: BodyMode,
+    step: usize,
+    id: &str,
+    identity: Identity,
+) -> Run {
     let mut m = Mapped::new();
-    let mut ingress = response_ingress(source, &mut m);
+    let mut ingress = response_ingress(source, &mut m, identity);
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
-    let mut egress = client_egress(&mut m, client, mode);
+    let mut egress = client_egress(&mut m, client, mode, LocalId::new(id).unwrap(), identity);
     for chunk in input.chunks(step) {
         ingress(&mut m.writer, Some(chunk));
     }
@@ -102,12 +121,21 @@ fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: us
     }
 }
 
-fn response_ingress(source: Source, m: &mut Mapped) -> Feed {
+fn response_ingress(source: Source, m: &mut Mapped, identity: Identity) -> Feed {
     match source {
+        Source::Gemini(mode) => {
+            let mut ingress =
+                codec::gemini::response::Ingress::new(&mut m.writer, identity, Operation::Generate, mode, 1 << 20)
+                    .unwrap();
+            Box::new(move |writer, chunk| match chunk {
+                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
+                None => ingress.finish(writer).unwrap(),
+            })
+        }
         Source::Responses(upstream) => {
             let mut ingress = ck_provider::codec::responses::response::Ingress::new(
                 &mut m.writer,
-                identity(),
+                identity,
                 Operation::Generate,
                 upstream,
                 1 << 20,
@@ -121,7 +149,7 @@ fn response_ingress(source: Source, m: &mut Mapped) -> Feed {
         Source::Anthropic => {
             let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
                 &mut m.writer,
-                identity(),
+                identity,
                 Operation::Generate,
                 BodyMode::Streaming,
                 1 << 20,
@@ -136,7 +164,7 @@ fn response_ingress(source: Source, m: &mut Mapped) -> Feed {
             let mut ingress = codec::chat::response::Ingress::new(
                 &mut m.writer,
                 &m.store,
-                identity(),
+                identity,
                 Operation::Generate,
                 BodyMode::Streaming,
                 1 << 20,

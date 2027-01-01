@@ -1,4 +1,5 @@
 use super::*;
+use ck_provider::codec::identity::{answer_id, source_call};
 
 impl Egress {
     pub(super) fn block_start(
@@ -87,21 +88,11 @@ impl Egress {
         let body = &mut block.document;
         let from = body.absorb(doc)?;
         let x = body.required(from, "x_ck")?;
-        let id = if let Some(source) = body.member(x, "source")? {
-            if let Some(ids) = body.member(source, "ids")? {
-                // A Responses call is answered by its `call_id`, not its item id.
-                body.member(ids, "call_id")?.or(body.member(ids, "id")?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some(id) = id {
+        if let Some(id) = source_call(body, x)? {
             copy_value(body, body.root(), "id", id)?;
         } else {
             let id = local(body, body.required(x, "tool_call_id")?)?;
-            body.set_id(body.root(), "id", id)?;
+            body.set_id(body.root(), "id", answer_id("toolu_", self.identity.request_id, id)?)?;
         }
         let name = body.required(from, "name")?;
         copy_value(body, body.root(), "name", name)?;

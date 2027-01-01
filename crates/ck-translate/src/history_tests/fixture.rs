@@ -34,13 +34,17 @@ impl Rig {
         Self { store, directory }
     }
 
-    /// The canonical response a source's buffered `body` decodes to, fed in `width`-byte chunks.
+    /// The canonical response a source's body decodes to, fed in `width`-byte chunks.
     pub(super) fn stored(&self, source: Source, width: usize) -> Writer {
         let mut w = self.store.create().unwrap();
         let (id, op, mode, limit) = (
             identity(Direction::Response),
             source.operation(),
-            BodyMode::Buffered,
+            if matches!(source, Source::LateCall) {
+                BodyMode::Streaming
+            } else {
+                BodyMode::Buffered
+            },
             1 << 20,
         );
         let body = source.body();
@@ -56,6 +60,7 @@ impl Rig {
                 feed(&mut i, &mut w);
             }
             Source::Responses
+            | Source::LateCall
             | Source::Namespaced
             | Source::Compaction
             | Source::SignedCompaction
@@ -127,6 +132,7 @@ impl Rig {
         let stored = Stored {
             request: (request, &mut request_records),
             response: (response, &mut response_records),
+            answer: LocalId::new("resp_test").unwrap(),
             producer,
         };
         expand(&mut target, identity(Direction::Request), new, stored).unwrap();
@@ -164,7 +170,8 @@ impl Rig {
             let stored = self.stored(source, width);
             let mut allocator = stored.allocator();
             let mut reader = self.store.reader(stored.id(), 0).unwrap();
-            project(&mut owner, &mut doc, &mut allocator, &mut reader, producer).unwrap();
+            let answer = LocalId::new("resp_test").unwrap();
+            project(&mut owner, &mut doc, &mut allocator, &mut reader, producer, answer).unwrap();
         }
         (owner, doc, media)
     }
@@ -190,6 +197,7 @@ pub(super) fn identity(direction: Direction) -> Identity {
 pub(super) enum Source {
     Anthropic,
     Responses,
+    LateCall,
     /// A Responses call of a tool in a namespace.
     Namespaced,
     Gemini,
@@ -211,6 +219,12 @@ pub(super) enum Source {
     /// [`Source::AntigravityTwoCalls`] with both calls under one call ID.
     AntigravitySharedCallId,
 }
+
+const LATE_CALL: &str = concat!(
+    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_native\",\"name\":\"f\",\"arguments\":\"\"}}\n\n",
+    "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_native\",\"call_id\":\"call_native\",\"name\":\"f\",\"arguments\":\"{}\"}}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_up\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_native\",\"call_id\":\"call_native\",\"name\":\"f\",\"arguments\":\"{}\"}]}}\n\n",
+);
 
 impl Source {
     fn operation(self) -> Operation {
@@ -249,6 +263,7 @@ impl Source {
                 ],
                 "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}
             }),
+            Self::LateCall => return LATE_CALL.as_bytes().to_vec(),
             Self::Namespaced => json!({
                 "id": "resp_1", "object": "response", "model": "gpt", "status": "completed",
                 "output": [
@@ -273,9 +288,8 @@ impl Source {
                 "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
             }),
             Self::GeminiText => json!({
-                "candidates": [{"content": {"role": "model", "parts": [
-                    {"text": "hi", "thoughtSignature": "TSIG=="}
-                ]}, "finishReason": "STOP"}],
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "hi", "thoughtSignature": "TSIG=="}]},
+                    "finishReason": "STOP"}],
                 "modelVersion": "gemini"
             }),
             Self::GeminiTrailing => json!({
@@ -533,6 +547,7 @@ fn continuation_still_refuses_binary_payloads_in_either_turn() {
         let stored = Stored {
             request: (&request, &mut requests),
             response: (&response, &mut responses),
+            answer: LocalId::new("resp_test").unwrap(),
             producer: CLAUDE_A,
         };
         let new = OwnedRequest {
@@ -562,4 +577,16 @@ fn continuation_does_not_charge_another_readers_exchange() {
             .count()
             > 180
     );
+}
+
+#[test]
+fn retained_native_call_keeps_the_id_from_its_final_snapshot() {
+    let rig = Rig::new();
+    let request = rig.request(json!({"model":"m","input":"look up"}));
+    let response = rig.stored(Source::LateCall, 13);
+    let result = json!({"model":"m","previous_response_id":"resp_test","input":[{"type":"function_call_output","call_id":"call_native","output":"done"}]});
+    let (mut owner, mut doc, media) = rig.expand(result, &request, &response, CODEX_A);
+    let out = attempt(&mut owner, &mut doc, &media, CODEX_A, To::Responses).unwrap();
+    assert_eq!(out["input"][1]["call_id"], "call_native");
+    assert_eq!(out["input"][2]["call_id"], "call_native");
 }

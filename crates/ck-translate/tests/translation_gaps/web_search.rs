@@ -109,6 +109,9 @@ fn responses_items_citations_and_next_turn() {
             let items = &final_response(&events, mode)["output"];
             assert_eq!(items[0]["content"][0]["text"], "Before search.", "{items}");
             assert_eq!(items[1]["type"], "web_search_call", "{items}");
+            assert_eq!(items[0]["id"], "msg_test_i0");
+            assert_eq!(items[1]["id"], "ws_test_t0");
+            assert_eq!(items[2]["id"], "msg_test_t0");
             assert_eq!(items[1]["status"], "completed");
             assert_eq!(items[1]["action"], json!({"type":"search","query":"query"}));
             let citation = json!({"type":"url_citation","url":"https://example.com/order","title":"T","start_index":0,"end_index":13});
@@ -129,6 +132,7 @@ fn responses_items_citations_and_next_turn() {
                     ]
                 );
                 assert_eq!(search[0]["item"]["action"], json!({"type":"search"}));
+                assert!(search[1..4].iter().all(|event| event["item_id"] == items[1]["id"]));
                 assert_eq!(search[4]["item"], items[1]);
                 assert!(
                     events

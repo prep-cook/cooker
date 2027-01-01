@@ -11,6 +11,7 @@ use ck_stream::{ScratchLease, Writer};
 
 mod delta;
 mod envelope;
+mod ids;
 mod item;
 mod media;
 mod reasoning;
@@ -28,6 +29,7 @@ struct At {
 
 pub struct Egress<F: FnMut(&'static str, u64)> {
     owner: u64,
+    id: LocalId,
     mode: BodyMode,
     document: Document,
     /// The strings of `document` that are still arriving, and its latest usage.
@@ -93,6 +95,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         })?;
         Ok(Self {
             owner: owner.id(),
+            id,
             mode,
             document,
             strings: Pieces::new(owner)?,

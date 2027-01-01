@@ -21,6 +21,46 @@ pub fn synthetic(doc: &Document, node: usize, field: &str) -> Result<bool> {
     Ok(false)
 }
 
+/// Names a client-visible item or call without changing its canonical correlation key.
+/// `answer` is the exchange's random id, not a native response id.
+pub fn answer_id(prefix: &str, answer: LocalId, local: LocalId) -> Result<LocalId> {
+    let answer = answer.as_str();
+    let answer = answer.strip_prefix("resp_").unwrap_or(answer);
+    let mut bytes = [0; 64];
+    let mut len = 0;
+    for part in [prefix, answer, "_", local.as_str()] {
+        let end = len + part.len();
+        bytes
+            .get_mut(len..end)
+            .ok_or(Error::Limit)?
+            .copy_from_slice(part.as_bytes());
+        len = end;
+    }
+    LocalId::new(std::str::from_utf8(&bytes[..len]).map_err(|_| Error::Schema)?)
+}
+
+/// The provider's call id, distinct from a Responses item's own id.
+pub fn source_call(doc: &Document, x: usize) -> Result<Option<usize>> {
+    let Some(source) = doc.member(x, "source")? else {
+        return Ok(None);
+    };
+    let Some(ids) = doc.member(source, "ids")? else {
+        return Ok(None);
+    };
+    let call = doc.member(ids, "call_id")?;
+    if call.is_some() {
+        return Ok(call);
+    }
+    // A hosted Responses tool uses its item id rather than a client call id.
+    if matches!(doc.member(source, "protocol")?, Some(protocol) if doc.string_is(protocol, "responses")?)
+        && let Some(event) = doc.node(x)?.parent
+        && !matches!(doc.member(event, "kind")?, Some(kind) if doc.string_is(kind, "server")?)
+    {
+        return Ok(None);
+    }
+    doc.member(ids, "id")
+}
+
 /// The response id the Chat and Anthropic egress show their client. The Responses egress shows
 /// the exchange's own id instead and never a source id. The rule:
 ///

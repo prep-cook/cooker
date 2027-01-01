@@ -22,24 +22,26 @@ impl<E: ResponseEgress> ResponseEgressDyn for E {
 }
 
 /// The `client` egress under test.
-pub(super) fn client_egress(m: &mut Mapped, client: Client, mode: BodyMode) -> Box<dyn ResponseEgressDyn> {
+pub(super) fn client_egress(
+    m: &mut Mapped,
+    client: Client,
+    mode: BodyMode,
+    answer: LocalId,
+    identity: Identity,
+) -> Box<dyn ResponseEgressDyn> {
     match client {
+        Client::Gemini => {
+            Box::new(gemini::egress::Egress::new(&mut m.writer, identity, Operation::Generate, mode, |_| {}).unwrap())
+        }
         Client::Chat => Box::new(
-            ck_translate::chat::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, true, |_| {})
+            ck_translate::chat::egress::Egress::new(&mut m.writer, identity, Operation::Generate, mode, true, |_| {})
                 .unwrap(),
         ),
         Client::Anthropic => Box::new(
-            anthropic::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, |_| {}).unwrap(),
+            anthropic::egress::Egress::new(&mut m.writer, identity, Operation::Generate, mode, |_| {}).unwrap(),
         ),
         Client::Responses => Box::new(
-            responses::egress::Egress::new(
-                &mut m.writer,
-                codec::event::LocalId::new("resp_test").unwrap(),
-                Operation::Generate,
-                mode,
-                |_, _| {},
-            )
-            .unwrap(),
+            responses::egress::Egress::new(&mut m.writer, answer, Operation::Generate, mode, |_, _| {}).unwrap(),
         ),
     }
 }

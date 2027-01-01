@@ -96,7 +96,8 @@ enum Slot {
 
 /// Appends the stored response that `reader` reads from its start to `doc`, a Responses
 /// client's canonical request. `stored` is an allocation handle of the stored response stream;
-/// `owner` is the writer of `doc`'s stream. Opaque members are tagged with `producer`.
+/// `owner` is the writer of `doc`'s stream. `answer` is the response id shown to the client.
+/// Opaque members are tagged with `producer`.
 ///
 /// Only choice 0 is projected. A response that did not end with `done`, or holds content a
 /// Responses request cannot carry back (server tool results, code execution, media, refusals),
@@ -107,8 +108,10 @@ pub fn project(
     stored: &mut Writer,
     reader: &mut Reader,
     producer: Producer<'_>,
+    answer: LocalId,
 ) -> Result<()> {
     let mut reduction = Reduction {
+        answer,
         staging: Document::streaming(stored)?,
         items: Table::new(stored)?,
         blocks: Table::new(stored)?,
@@ -177,6 +180,7 @@ fn marked(doc: &Document, node: usize) -> Result<bool> {
 }
 
 struct Reduction {
+    answer: LocalId,
     /// Holds copies of the stored records' texts, in the stored stream's generation.
     staging: Document,
     items: Table<Item>,
@@ -203,10 +207,10 @@ impl Reduction {
                 self.copy_into(event, &[(self.blocks[block].text, data)])
             }
             Kind::ToolStart => self.tool(event, x),
+            Kind::ItemEnd => self.finished_item(event, x),
             Kind::Compact => self.compact(event),
             // Lifecycle, accounting and metadata records carry nothing a request sends back.
             Kind::ResponseStart
-            | Kind::ItemEnd
             | Kind::BlockEnd
             | Kind::ToolEnd
             | Kind::Usage
@@ -359,21 +363,20 @@ impl Reduction {
             return Err(Error::Unsupported);
         }
         let block = event.member(x, "block_index")?.map(|b| event.unsigned(b)).transpose()?;
-        // The call id a Responses client was shown (`responses::egress`): the source's own id,
-        // else the canonical one.
-        let ids = match event.member(x, "source")? {
-            Some(source) => event.member(source, "ids")?,
-            None => None,
-        };
-        let id = match ids {
-            Some(ids) => event.member(ids, "call_id")?.or(event.member(ids, "id")?),
-            None => None,
-        }
-        .unwrap_or(event.required(x, "tool_call_id")?);
+        let source_id = identity::source_call(event, x)?;
         let name = event.required(root, "name")?;
         let namespace = event.member(root, "namespace")?;
         let adopted = self.staging.adopt_record(event)?;
-        let id = self.staging.copy_adopted(event, id, adopted, None)?;
+        let id = match source_id {
+            Some(id) => self.staging.copy_adopted(event, id, adopted, None)?,
+            None => {
+                let issued = identity::answer_id("call_", self.answer, local)?;
+                let root = self.staging.root();
+                let id = self.staging.set_id(root, "id", issued)?;
+                self.staging.detach(root, id)?;
+                id
+            }
+        };
         let name = self.staging.copy_adopted(event, name, adopted, None)?;
         let namespace = namespace
             .map(|namespace| self.staging.copy_adopted(event, namespace, adopted, None))
@@ -389,6 +392,21 @@ impl Reduction {
             custom,
             arguments,
         })?;
+        Ok(())
+    }
+
+    /// A native call may first state its call id in the final item snapshot.
+    fn finished_item(&mut self, event: &mut Document, x: usize) -> Result<()> {
+        if let Some(attrs) = event.member(event.root(), "attributes")?
+            && let Some(id) = event.member(attrs, "call_id")?
+            && event.member(x, "tool_call_id")?.is_some()
+        {
+            let target = self.find_call(event, x)?;
+            if matches!(self.staging.node(self.calls[target].id)?.value, Value::Id(_)) {
+                let adopted = self.staging.adopt_record(event)?;
+                self.calls[target].id = self.staging.copy_adopted(event, id, adopted, None)?;
+            }
+        }
         Ok(())
     }
 
