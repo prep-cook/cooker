@@ -7,7 +7,7 @@ use super::Table;
 use crate::codec::{
     self, BodyMode, Error, Operation, Result,
     client_tools::ClientTools,
-    document::{Document, Value},
+    document::{Document, Node, Value},
     encode::Encoder,
     event::{Emitter, Identity, Kind, Scope},
     json,
@@ -406,6 +406,19 @@ impl State {
             return Ok(());
         }
         let doc = super::mapped(owner, |e| event.write_data(source, |bytes| e.bytes(bytes)))?;
+        // Metadata-only envelopes must not start or annotate a native answer.
+        let root = doc.root();
+        if matches!(doc.node(root)?.value, Value::Object)
+            && let Some(response) = doc.member(root, "response")?
+            && let Node {
+                value: Value::Object,
+                first: None,
+                ..
+            } = doc.node(response)?
+            && doc.member(root, "error")?.is_none()
+        {
+            return Ok(());
+        }
         // The event's other fields precede its body, so SSE egress writes them with its data.
         if event
             .fields()
