@@ -166,3 +166,40 @@ async fn unknown_translated_levels_use_the_models_default() {
         assert!(!sent.to_string().contains("ultra"), "{sent}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reasoning_claude_copilot_responses_carries_matching_reasoning() {
+    let signatures: Value = serde_json::from_str(include_str!(
+        "../../../../ck-translate/tests/fixtures/reasoning-signatures.json"
+    ))
+    .unwrap();
+    let server = Server::new(HOST, |path, _, body| reply(path, body)).await;
+    for model in [GPT, CLAUDE, MODEL] {
+        let history = json!({"model":model,"max_tokens":4096,"messages":[
+            {"role":"user","content":"question"},
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"first thought","signature":signatures["gpt"]},
+                {"type":"thinking","thinking":"second thought","signature":signatures["grok"]},
+                {"type":"text","text":"answer"}
+            ]},
+            {"role":"user","content":"next"}
+        ]});
+        let (status, text) = server.post(MESSAGES, history).await;
+        assert_eq!(status, StatusCode::OK, "{model}: {text}");
+        let seen = server.seen.lock().unwrap();
+        let sent = seen.last().unwrap();
+        if model == GPT {
+            assert_eq!(
+                sent.body["input"][1],
+                json!({"type":"reasoning","summary":[],"encrypted_content":signatures["gpt"]})
+            );
+            assert_eq!(sent.body["input"][2]["role"], "assistant");
+            assert_eq!(sent.body["include"], json!(["reasoning.encrypted_content"]));
+            assert_eq!(sent.body["store"], false);
+        }
+        // The native Messages route already forwards both signatures unchanged.
+        let body = sent.body.to_string();
+        assert_eq!(body.contains(signatures["gpt"].as_str().unwrap()), model != MODEL);
+        assert_eq!(body.contains(signatures["grok"].as_str().unwrap()), model == CLAUDE);
+    }
+}

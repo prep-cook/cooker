@@ -254,3 +254,15 @@ async fn a_responses_client_receives_the_upstream_signatures_as_sent() {
         );
     }
 }
+
+#[tokio::test]
+async fn reasoning_claude_antigravity_withholds_other_makers() {
+    let signatures: Value = serde_json::from_str(include_str!("../fixtures/reasoning-signatures.json")).unwrap();
+    for signature in signatures.as_object().unwrap().values() {
+        assert!(
+            sent_signatures("claude", &anthropic_history(signature.as_str()))
+                .await
+                .is_empty()
+        );
+    }
+}

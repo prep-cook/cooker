@@ -55,9 +55,11 @@ async fn recorded_meta_stream_reaches_every_client() {
             );
             let out = egress(&streams, protocol, &mut stream, id, mode).await;
             assert_reply(protocol, streaming, &out);
-            // A stream shows the item twice, at its end and in the final response.
+            // A Responses stream shows the item twice, at its end and in the final response. A
+            // Claude client gets it once, as the signature of the thinking block.
             let shown = match (protocol, encrypted) {
                 ("responses", true) => 1 + usize::from(streaming),
+                ("anthropic", true) => 1,
                 _ => 0,
             };
             assert_eq!(out.matches("seal-0").count(), shown, "{protocol}: {out}");

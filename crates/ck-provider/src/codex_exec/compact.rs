@@ -14,7 +14,7 @@ impl CodexExecutor {
         streams: Streams<'_>,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         let (view, settings) = response_view(attempt, request)?;
-        let upload = Upload::park(encode(&request.validated(), streams.request, false)?);
+        let upload = Upload::park(encode(&request.validated(), streams.request, false, attempt.model)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let response = streams.response;
         let identity = attempt.identity;

@@ -78,7 +78,11 @@ impl Egress {
             if let Some(value) = doc.member(delta, field)?
                 && !matches!(doc.node(value)?.value, Value::Null)
             {
-                let index = self.find_or_text(owner, doc, x, native)?;
+                let index = match self.reasoning_block(doc, x)? {
+                    Some(index) if native == "thinking" && !doc.string_is(value, "")? => index,
+                    Some(_) => continue,
+                    None => self.find_or_text(owner, doc, x, native)?,
+                };
                 self.fragment(owner, doc, value, index, (native, delta_kind), output)?;
             }
         }

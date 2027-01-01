@@ -254,6 +254,8 @@ mod long_context;
 mod native_terminal;
 #[path = "flow_tests/probe_recheck.rs"]
 mod probe_recheck;
+#[path = "flow_tests/reasoning_claude.rs"]
+mod reasoning_claude;
 #[path = "flow_tests/refusal.rs"]
 mod refusal;
 #[path = "flow_tests/request_ingress.rs"]

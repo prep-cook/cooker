@@ -114,7 +114,7 @@ fn reasoning_turn() -> String {
     )
 }
 
-/// A Claude client drops Codex's encrypted reasoning from its history. The executor caches a
+/// If a Messages client omits encrypted reasoning from its history, the executor caches a
 /// completed turn per execution session and puts its reasoning back into the next request of
 /// that session only.
 #[tokio::test]

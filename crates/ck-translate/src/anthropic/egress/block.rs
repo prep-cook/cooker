@@ -142,15 +142,24 @@ impl Egress {
     ) -> Result<()> {
         let root = doc.root();
         let x = doc.required(root, "x_ck")?;
-        if !is(&doc, root, "kind", "anthropic")? {
+        let index = if is(&doc, root, "kind", "responses_encrypted")? {
+            let Some(index) = self.reasoning_block(&doc, x)? else {
+                return Ok(());
+            };
+            if doc.string_is(doc.required(root, "fragment")?, "")? {
+                return Ok(());
+            }
+            index
+        } else if is(&doc, root, "kind", "anthropic")? {
+            self.find(&doc, x)?
+        } else {
             self.drop_event(
                 kind,
                 choice,
                 "foreign encrypted or signed reasoning has no Anthropic carrier",
             );
             return Ok(());
-        }
-        let index = self.find(&doc, x)?;
+        };
         self.fragment(
             owner,
             &doc,
@@ -214,8 +223,12 @@ impl Egress {
             self.drop_event(kind, choice, "annotation has no native citation carrier");
             return Ok(());
         }
-        // Looked up only now: other annotations belong to a candidate, not to a block.
-        let index = self.find(&doc, x)?;
+        // A citation cannot start an otherwise empty thinking block.
+        let index = match self.reasoning_block(&doc, x)? {
+            Some(index) if self.blocks[index].started => index,
+            Some(_) => return Ok(()),
+            None => self.find(&doc, x)?,
+        };
         if many {
             if self.mode == BodyMode::Buffered {
                 let body = &mut self.blocks[index].document;
@@ -539,7 +552,7 @@ impl Egress {
 }
 /// Adds the streamed `native` field of a text or thinking block, and the empty signature the API
 /// gives a thinking block before any `signature_delta`.
-fn text_fields(body: &mut Document, native: &'static str) -> Result<()> {
+pub(super) fn text_fields(body: &mut Document, native: &'static str) -> Result<()> {
     let root = body.root();
     body.set(root, native, Value::Fragments)?;
     if native == "thinking" {

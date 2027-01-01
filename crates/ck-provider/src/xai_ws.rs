@@ -447,7 +447,7 @@ impl Turns for XaiExecutor {
     ) -> Result<Turn<XaiIngress, Cancel>, ExecError> {
         let session_id = session_id(&request.client)?;
         let credential = attempt.credential;
-        let upload = encode(&request.validated(), true, streams.request)?;
+        let upload = encode(&request.validated(), true, streams.request, attempt.model)?;
         let call = Call::new(attempt, request)?;
         let mut prepared = call.shape(&upload, Some(&self.replay), true)?;
         call.report(&prepared.body);

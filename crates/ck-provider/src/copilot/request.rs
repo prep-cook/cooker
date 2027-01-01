@@ -60,7 +60,11 @@ pub(super) fn body(
                 gj::set_raw(&mut body, "stream_options.include_usage", "true");
             }
         }
-        Endpoint::Responses => responses(&mut body),
+        Endpoint::Responses => {
+            let can_replay = source == Format::Claude.as_str()
+                && crate::signature::provider_from_model_name(model).supports_responses_replay();
+            responses(&mut body, can_replay);
+        }
         Endpoint::Messages => {
             let mut text = String::from_utf8(body).map_err(|_| crate::exec::encoding(crate::codec::Error::Schema))?;
             if crate::claude::count_cache_controls(&text) == 0 {
@@ -107,13 +111,13 @@ fn reasoning(model: &str, caps: Option<&ModelCaps>, body: Vec<u8>, format: &str)
 }
 
 /// The server replays stored turns locally. Request encrypted reasoning for that replay.
-fn responses(body: &mut Vec<u8>) {
+fn responses(body: &mut Vec<u8>, can_replay: bool) {
     gj::set_raw(body, "store", "false");
     gj::delete(body, "previous_response_id");
     if !gj::get(body, "tools").exists() {
         gj::set_raw(body, "tools", "[]");
     }
-    if !matches!(gj::get(body, "reasoning.effort").str().as_ref(), "" | "none") {
+    if can_replay || !matches!(gj::get(body, "reasoning.effort").str().as_ref(), "" | "none") {
         let include = gj::get(body, "include").array();
         if !include.iter().any(|item| item.str() == "reasoning.encrypted_content") {
             let mut values: Vec<_> = include.iter().map(|item| item.raw().to_vec()).collect();
