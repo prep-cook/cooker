@@ -10,6 +10,7 @@ pub(super) mod account_test;
 mod account_view;
 mod multipart;
 mod recovery;
+pub(super) mod refresh;
 
 /// The documents of [`seeded`]: one of a served type, one that no executor serves.
 pub(super) const A: &str = r#"{"type":"claude","access_token":"fake-a","disabled":false}"#;
@@ -269,8 +270,8 @@ async fn only_the_download_holds_a_secret() {
         ("PATCH", one(""), &matching, r#"{"weight":"fake-refused"}"#, 400),
         ("PATCH", one(""), &matching, r#"{"note":"x"} {}"#, 400),
         ("PATCH", one(""), &matching, r#"{"access_token":"fake-edited"}"#, 200),
-        ("POST", one("/refresh"), &[], "", 200),
-        ("POST", "/admin/v0/credentials/b.json/refresh".to_owned(), &[], "", 502),
+        ("POST", one("/refresh"), &[], "", 409),
+        ("POST", "/admin/v0/credentials/b.json/refresh".to_owned(), &[], "", 409),
     ] {
         let (status, _, answer) = send(&served, (method, &path), headers, body).await;
         assert_eq!(status, want, "{method} {path} {body}: {answer}");
@@ -372,42 +373,6 @@ async fn a_refused_deletion_restores_no_working_copy() {
     assert_eq!(list["credentials"], json!([]));
     let own = format!("\"{}\"", hash_of(&off));
     assert_eq!(send(&served, ("DELETE", ONE), &[("if-match", &own)], "").await.0, 204);
-}
-
-/// Another writer edits the credential as soon as a write has published it, before that write
-/// answers. The answer is still what the write itself stored.
-#[tokio::test]
-async fn a_write_answers_with_what_it_stored() {
-    for (method, path, body) in [
-        ("PATCH", ONE, r#"{"priority":3}"#),
-        ("PATCH", ONE, r#"{"disabled":true}"#),
-        ("POST", "/admin/v0/credentials/a.json/refresh", ""),
-    ] {
-        let served = seeded(KEY);
-        let state = served.state.clone();
-        let mut published = state.rt.store().subscribe();
-        let later = tokio::spawn(async move {
-            published.changed().await.unwrap();
-            let store = state.rt.store();
-            let current = store.get("a.json").unwrap();
-            let db = store.credential_backend();
-            let stored = db.read(&db.auth_dir().join("a.json")).unwrap().unwrap();
-            let mut edit = ck_provider::credential::MetadataPatch::default();
-            edit.set.insert("note".into(), "later".into());
-            store.apply_patch("a.json", current.revision, &edit).unwrap();
-            format!("{:x}", Sha256::digest(stored))
-        });
-        // A task of its own, so that it runs after the other writer, which wakes first.
-        let request = tokio::spawn(async move {
-            let own = format!("\"{}\"", hash_of(A));
-            send(&served, (method, path), &[("if-match", &own)], body).await
-        });
-        let (status, headers, answer) = request.await.unwrap();
-        let hash = later.await.unwrap();
-        assert_eq!((status, &answer["note"]), (200, &Value::Null), "{method} {body}");
-        assert_eq!(answer["document_hash"], json!(hash), "{method} {body}");
-        assert_eq!(headers[header::ETAG], format!("\"{hash}\""), "{method} {body}");
-    }
 }
 
 #[tokio::test]

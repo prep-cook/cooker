@@ -23,6 +23,7 @@ key_changed
 log_failed
 logging_disabled
 not_found
+not_renewable
 passkey_exists
 passkey_limit
 passkey_refused
