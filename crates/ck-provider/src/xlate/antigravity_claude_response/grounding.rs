@@ -1,6 +1,10 @@
 //! Web-search grounding as Claude search results and cited text.
 
 use super::*;
+use crate::codec::{
+    anthropic::search,
+    encode::{Encoder, owned},
+};
 
 // ---------------------------------------------------------------------------------------
 // Web search grounding (web_search.go)
@@ -69,12 +73,24 @@ fn search_results(gm: &Res<'_>) -> Vec<u8> {
         if uri.is_empty() || !seen.insert(uri.clone()) {
             continue;
         }
-        let mut result = br#"{"type":"web_search_result","page_age":null}"#.to_vec();
         let title = web.get("title");
-        if title.exists() {
-            gj::set_str(&mut result, "title", title.bytes());
-        }
-        gj::set_str(&mut result, "url", &uri);
+        let title = title.exists().then(|| gj::stringify(&title.bytes()));
+        let url = gj::stringify(&uri);
+        let result = owned(
+            |e| {
+                search::result(
+                    e,
+                    title
+                        .as_ref()
+                        .map(|title| move |e: &mut Encoder<'_, '_>| e.bytes(title)),
+                    |e| e.bytes(&url),
+                    None,
+                )
+            },
+            |_| true,
+        )
+        .expect("result encodes to a vector")
+        .expect("result admitted");
         gj::set_raw(&mut results, "-1", result);
     }
     results
@@ -182,17 +198,21 @@ fn cited_blocks(text: &[u8], supports: &[Support]) -> Vec<CitedBlock> {
             }
         }
         if !cited.is_empty() && !s.urls.is_empty() {
-            // json.Marshal of the citation map: sorted keys.
-            let citation = [
-                &b"{\"cited_text\":"[..],
-                &gj::quote(cited),
-                b",\"title\":",
-                &gj::quote(&s.title),
-                b",\"type\":\"web_search_result_location\",\"url\":",
-                &gj::quote(&s.urls[0]),
-                b"}",
-            ]
-            .concat();
+            let (cited_json, title, url) = (gj::quote(cited), gj::quote(&s.title), gj::quote(&s.urls[0]));
+            let citation = owned(
+                |e| {
+                    search::location(
+                        e,
+                        |e| e.bytes(&cited_json),
+                        |e| e.bytes(&title),
+                        |e| e.bytes(&url),
+                        None,
+                    )
+                },
+                |_| true,
+            )
+            .expect("citation encodes to a vector")
+            .expect("citation admitted");
             blocks.push(CitedBlock {
                 text: cited.to_vec(),
                 citation: Some(citation),

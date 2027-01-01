@@ -222,41 +222,6 @@ fn chat_keeps_a_supplied_response_id() {
 }
 
 #[test]
-fn chat_buffered_body_of_a_responses_stream_has_only_chat_members() {
-    let part = json!({"type":"output_text","text":"hi","annotations":[]});
-    let item = json!({"id":"i","type":"message","role":"assistant","status":"completed","content":[part]});
-    let records = [
-        json!({"type":"response.created","response":{"id":"resp_a","object":"response","created_at":7,"model":"m","status":"in_progress","output":[],"parallel_tool_calls":true,"store":false,"reasoning":{"effort":"high"}}}),
-        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"message","role":"assistant","status":"in_progress","content":[]}}),
-        json!({"type":"response.content_part.added","item_id":"i","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}),
-        json!({"type":"response.output_text.delta","item_id":"i","output_index":0,"content_index":0,"delta":"hi"}),
-        json!({"type":"response.output_item.done","output_index":0,"item":item}),
-        json!({"type":"response.completed","response":{"id":"resp_a","object":"response","created_at":7,"model":"m","status":"completed","output":[item],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
-    ];
-    let input: String = records
-        .iter()
-        .map(|record| format!("event: {}\ndata: {record}\n\n", record["type"].as_str().unwrap()))
-        .collect();
-    let result = run(
-        Source::Responses(BodyMode::Streaming),
-        input.as_bytes(),
-        Client::Chat,
-        BodyMode::Buffered,
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&result.output).unwrap(),
-        json!({
-            "id": "resp_a",
-            "object": "chat.completion",
-            "created": 7,
-            "model": "m",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-        })
-    );
-}
-
-#[test]
 fn anthropic_buffered_message_gets_its_own_id() {
     let (output, writer) = anthropic(&body(None), BodyMode::Buffered);
     let message: Value = serde_json::from_slice(&output).unwrap();

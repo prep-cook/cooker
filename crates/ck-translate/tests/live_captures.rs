@@ -3,6 +3,10 @@
 
 #[path = "live_captures/chat.rs"]
 mod chat;
+#[path = "live_captures/schema.rs"]
+mod schema;
+#[path = "live_captures/search.rs"]
+mod search;
 #[allow(dead_code)]
 #[path = "semantic/mod.rs"]
 mod semantic;
@@ -31,19 +35,21 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 /// Upstream protocol of a fixture.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Source {
     Anthropic,
     Chat,
     Responses,
+    Gemini,
 }
 
 /// Client egress under test.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Client {
     Anthropic,
     Chat,
     Gemini,
+    Responses,
 }
 
 /// Feeds an ingress one fragment, or finishes it on `None`.
@@ -83,6 +89,13 @@ fn run_in(
                 None => i.finish(w).unwrap(),
             })
         }
+        Source::Gemini => {
+            let mut i = codec::gemini::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit).unwrap();
+            Box::new(move |w, chunk| match chunk {
+                Some(chunk) => i.advance(w, chunk).unwrap(),
+                None => i.finish(w).unwrap(),
+            })
+        }
         Source::Responses => {
             let mut i =
                 ck_provider::codec::responses::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit)
@@ -99,6 +112,10 @@ fn run_in(
         }
         Client::Chat => Box::new(
             ck_translate::chat::egress::Egress::new(&mut m.writer, identity(), op, mode, true, |_| {}).unwrap(),
+        ),
+        Client::Responses => Box::new(
+            ck_translate::responses::egress::Egress::new(&mut m.writer, identity().request_id, op, mode, |_, _| {})
+                .unwrap(),
         ),
         Client::Gemini => Box::new(gemini::egress::Egress::new(&mut m.writer, identity(), op, mode, |_| {}).unwrap()),
     };
@@ -166,6 +183,15 @@ fn accumulate(raw: &[u8]) -> Value {
                 let delta = &event["delta"];
                 match delta["type"].as_str().unwrap() {
                     "signature_delta" => block["signature"] = delta["signature"].clone(),
+                    "citations_delta" => {
+                        if block.get("citations").is_none() {
+                            block["citations"] = json!([]);
+                        }
+                        block["citations"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(delta["citation"].clone());
+                    }
                     "input_json_delta" => json[index].push_str(delta["partial_json"].as_str().unwrap()),
                     kind => {
                         let field = if kind == "text_delta" { "text" } else { "thinking" };
@@ -446,35 +472,6 @@ fn chat_usage_counts_an_omitted_anthropic_cache_component_as_zero() {
             usage["prompt_tokens_details"]["cached_tokens"], cache["cache_read_input_tokens"],
             "{usage}"
         );
-    }
-}
-
-#[test]
-fn messages_usage_defaults_missing_output_tokens_to_zero() {
-    let input = br#"{"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#;
-    let render = |mode| run(Source::Chat, BodyMode::Buffered, input, Client::Anthropic, mode);
-    let message: Value = serde_json::from_slice(&render(BodyMode::Buffered)).unwrap();
-    let rows = events(&render(BodyMode::Streaming));
-    let delta = rows.iter().find(|row| row["type"] == "message_delta").unwrap();
-    let expected = json!({"input_tokens":9,"output_tokens":0});
-    assert_eq!([&message["usage"], &delta["usage"]], [&expected, &expected]);
-}
-
-#[test]
-fn message_start_always_carries_token_counts() {
-    for (source, upstream, name) in [
-        (Source::Chat, BodyMode::Buffered, "ds-chat-text.json"),
-        (Source::Responses, BodyMode::Streaming, "relay-medium-resp-reason1.sse"),
-    ] {
-        let output = run(source, upstream, &fixture(name), Client::Anthropic, BodyMode::Streaming);
-        let events = events(&output);
-        let usage = &events[0]["message"]["usage"];
-        assert!(
-            usage["input_tokens"].is_u64() && usage["output_tokens"].is_u64(),
-            "{name}: {usage}"
-        );
-        let delta = events.iter().rfind(|e| e["type"] == "message_delta").unwrap();
-        assert!(delta["usage"]["output_tokens"].as_u64() > Some(0), "{name}: {delta}");
     }
 }
 

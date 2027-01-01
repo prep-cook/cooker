@@ -22,33 +22,18 @@ impl Egress {
         if found.is_some() {
             return Err(Error::Schema);
         }
-        let native = if is(&doc, root, "kind", "text")? {
-            "text"
-        } else if is(&doc, root, "kind", "thinking")?
-            || is(&doc, root, "kind", "reasoning")?
-            || is(&doc, root, "kind", "reasoning_summary")?
-        {
-            "thinking"
-        } else if is(&doc, root, "kind", "redacted")? {
-            "redacted_thinking"
-        } else if is(&doc, root, "kind", "function")? {
-            "tool_use"
-        } else if is(&doc, root, "kind", "server")? {
-            "server_tool_use"
-        } else if is(&doc, root, "kind", "tool_result")? {
-            "tool_result"
-        } else {
-            "opaque"
-        };
+        let anthropic = from(&doc, x, "anthropic")?;
+        let native = block_type(&doc, anthropic)?;
         let mut body = mapped(owner, |e| {
-            if let Some(attrs) = doc.member(root, "attributes")? {
+            if anthropic && let Some(attrs) = doc.member(root, "attributes")? {
                 object(&doc, attrs, &["type"], e)
             } else {
                 e.bytes(b"{}")
             }
         })?;
         let body_root = body.root();
-        if matches!(native, "tool_result" | "server_tool_use")
+        if anthropic
+            && matches!(native, "tool_result" | "server_tool_use")
             && let Some(attrs) = doc.member(root, "attributes")?
             && let Some(kind) = doc.member(attrs, "type")?
         {
@@ -70,6 +55,7 @@ impl Egress {
             started: false,
             tool: None,
             explicit_block: true,
+            responses_text: native == "text" && from(&doc, x, "responses")?,
             start_origin: Some(doc),
             text: matches!(native, "text" | "thinking").then_some(native),
             next_text: None,
@@ -229,6 +215,9 @@ impl Egress {
             Some(_) => return Ok(()),
             None => self.find(&doc, x)?,
         };
+        if self.blocks[index].responses_text {
+            return self.hold_web_citation(owner, &doc, value, index);
+        }
         if many {
             if self.mode == BodyMode::Buffered {
                 let body = &mut self.blocks[index].document;
@@ -237,10 +226,10 @@ impl Egress {
                 }
             }
             for citation in doc.children(value)? {
-                self.citation(owner, &doc, citation, index, output)?;
+                self.citation(owner, &doc, citation, index, Some(x), output)?;
             }
         } else {
-            self.citation(owner, &doc, value, index, output)?;
+            self.citation(owner, &doc, value, index, Some(x), output)?;
         }
         Ok(())
     }
@@ -361,6 +350,7 @@ impl Egress {
             tool: None,
             explicit_block: false,
             start_origin: None,
+            responses_text: false,
             text: None,
             next_text: None,
         })?;
@@ -398,6 +388,7 @@ impl Egress {
             tool: None,
             explicit_block: false,
             start_origin: None,
+            responses_text: false,
             text: Some(native),
             next_text: None,
         })?;
@@ -424,7 +415,12 @@ impl Egress {
                 e.bytes(b",\"index\":")?;
                 e.unsigned(block.index)?;
                 e.bytes(b",\"content_block\":")?;
-                object(&block.document, block.document.root(), &["partial_json"], e)?;
+                let hidden: &[&str] = if block.responses_text {
+                    &["partial_json", "web_citations"]
+                } else {
+                    &["partial_json"]
+                };
+                object(&block.document, block.document.root(), hidden, e)?;
                 if let Some(doc) = &origin {
                     original_members(doc, doc.required(doc.root(), "x_ck")?, e)?;
                 }
@@ -442,7 +438,11 @@ impl Egress {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let block = &self.blocks[index];
-        let empty = block.text == Some("text") && !block.started;
+        let empty =
+            !block.started && (block.text == Some("text") || is(&block.document, block.document.root(), "type", "")?);
+        if block.responses_text {
+            self.finish_web_citations(owner, index, output)?;
+        }
         if !empty {
             self.start_block(owner, index, output)?;
         }
@@ -509,7 +509,7 @@ impl Egress {
         // Tool JSON still needs validation at its end, where empty parts alone leave the block's empty
         // input; other streamed payloads need no second state copy.
         let tool = field == "partial_json";
-        if (tool && !empty) || (!tool && self.mode == BodyMode::Buffered) {
+        if (tool && !empty) || (!tool && (self.mode == BodyMode::Buffered || block.responses_text)) {
             let body = &mut block.document;
             let root = body.root();
             block.strings.append(owner, body, root, field, (doc, value))?;
@@ -522,20 +522,25 @@ impl Egress {
         doc: &Document,
         value: usize,
         index: usize,
+        source: Option<usize>,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         self.start_block(owner, index, output)?;
         if self.mode == BodyMode::Streaming {
             let block = &self.blocks[index];
-            output(native_event(owner, "content_block_delta", Some(doc), |e| {
+            output(native_event(owner, "content_block_delta", source.map(|_| doc), |e| {
                 e.bytes(b",\"index\":")?;
                 e.unsigned(block.index)?;
                 e.bytes(b",\"delta\":{\"type\":\"citations_delta\",\"citation\":")?;
                 doc.write(value, e)?;
-                let x = doc.required(doc.root(), "x_ck")?;
-                original_members_at(doc, x, "/delta", e)?;
+                if let Some(x) = source {
+                    original_members_at(doc, x, "/delta", e)?;
+                }
                 e.bytes(b"}")?;
-                original_members(doc, x, e)
+                if let Some(x) = source {
+                    original_members(doc, x, e)?;
+                }
+                Ok(())
             })?)?;
         } else {
             let incoming = mapped(owner, |e| doc.write(value, e))?;
@@ -550,8 +555,33 @@ impl Egress {
         Ok(())
     }
 }
-/// Adds the streamed `native` field of a text or thinking block, and the empty signature the API
-/// gives a thinking block before any `signature_delta`.
+fn block_type(doc: &Document, anthropic: bool) -> Result<&'static str> {
+    let root = doc.root();
+    Ok(
+        if is(doc, root, "kind", "text")? || (!anthropic && is(doc, root, "kind", "refusal")?) {
+            "text"
+        } else if is(doc, root, "kind", "thinking")?
+            || is(doc, root, "kind", "reasoning")?
+            || is(doc, root, "kind", "reasoning_summary")?
+        {
+            "thinking"
+        } else if is(doc, root, "kind", "redacted")? {
+            "redacted_thinking"
+        } else if is(doc, root, "kind", "function")? {
+            "tool_use"
+        } else if is(doc, root, "kind", "server")? {
+            "server_tool_use"
+        } else if is(doc, root, "kind", "tool_result")? {
+            "tool_result"
+        } else if anthropic {
+            "opaque"
+        } else {
+            ""
+        },
+    )
+}
+
+/// SDKs append deltas to these empty strings.
 pub(super) fn text_fields(body: &mut Document, native: &'static str) -> Result<()> {
     let root = body.root();
     body.set(root, native, Value::Fragments)?;

@@ -12,6 +12,7 @@ mod request_search;
 pub(crate) mod request_tools;
 
 pub mod response;
+pub mod search;
 mod usage;
 
 use crate::boundary::{is, mapped, member, object, string};

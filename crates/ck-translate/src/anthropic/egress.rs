@@ -3,6 +3,7 @@ use super::{Table, index::Index, is, mapped, member, object, string};
 mod block;
 mod envelope;
 mod reasoning;
+mod search;
 mod usage;
 use ck_provider::codec::{
     self, BodyMode, Error, Operation, Result,
@@ -37,6 +38,7 @@ struct Block {
     start_origin: Option<Document>,
     /// The text kind whose list in `Egress::text_lists` holds this block while it is open.
     text: Option<&'static str>,
+    responses_text: bool,
     /// The next block started under the same text key, in start order.
     next_text: Option<usize>,
 }
@@ -67,8 +69,7 @@ pub struct Egress {
     tools: Index,
     texts: Index,
     text_lists: Table<TextList>,
-    /// Foreign hosted calls have no Anthropic server-tool carrier.
-    server_tools: Table<LocalId>,
+    server_tools: Table<search::ServerTool>,
     usage: Option<Document>,
     finish: Option<Document>,
     start_origin: Option<Document>,
@@ -224,27 +225,6 @@ impl Egress {
         }
         Ok(())
     }
-    /// Whether the event belongs to a server tool of another protocol, from its start to its end.
-    fn foreign_server_tool(&mut self, kind: Kind, doc: &Document, x: usize) -> Result<bool> {
-        let Some(id) = doc.member(x, "tool_call_id")? else {
-            return Ok(false);
-        };
-        let id = local(doc, id)?;
-        if kind == Kind::ToolStart
-            && is(doc, doc.root(), "kind", "server")?
-            && let Some(source) = doc.member(x, "source")?
-            && !is(doc, source, "protocol", "anthropic")?
-        {
-            self.server_tools.push(id)?;
-        }
-        let Some(at) = self.server_tools.iter().position(|tool| *tool == id) else {
-            return Ok(false);
-        };
-        if kind == Kind::ToolEnd {
-            self.server_tools.swap_remove(at);
-        }
-        Ok(true)
-    }
     fn accept(
         &mut self,
         owner: &mut Writer,
@@ -264,9 +244,8 @@ impl Egress {
             return Ok(());
         }
         self.buffered_envelope_loss(&doc, x, kind, choice)?;
-        if self.foreign_server_tool(kind, &doc, x)? {
-            self.drop_event(kind, choice, "foreign hosted tool has no Anthropic carrier");
-            return Ok(());
+        if let Some(tool) = self.foreign_server_tool(&doc, x, kind)? {
+            return self.server_tool_event(owner, doc, (tool, kind, choice), output);
         }
         match kind {
             Kind::ResponseStart => {
@@ -287,7 +266,7 @@ impl Egress {
             Kind::ToolStart => self.tool_start(owner, doc, output)?,
             Kind::Chunk => self.chunk(owner, doc, kind, output)?,
             Kind::ReasoningSignature => self.signature(owner, doc, kind, choice, output)?,
-            Kind::ToolResult => self.tool_result(owner, doc, output)?,
+            Kind::ToolResult if from(&doc, x, "anthropic")? => self.tool_result(owner, doc, output)?,
             Kind::ReasoningRedacted => self.redacted(owner, doc, output)?,
             Kind::Annotation => self.annotation(owner, doc, kind, choice, output)?,
             Kind::ToolEnd => self.tool_end(owner, doc, output)?,
@@ -410,6 +389,12 @@ fn write_base(doc: &Document, later: Option<&Document>, alias: Option<&str>, e: 
         original_members_with_separator(doc, x, "", true, later, e)?;
     }
     Ok(())
+}
+fn from(doc: &Document, x: usize, protocol: &str) -> Result<bool> {
+    match doc.member(x, "source")? {
+        Some(source) => is(doc, source, "protocol", protocol),
+        None => Ok(false),
+    }
 }
 fn original_members(doc: &Document, x: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     original_members_at(doc, x, "", e)

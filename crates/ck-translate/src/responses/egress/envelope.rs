@@ -60,7 +60,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             doc.set(error, "message", Value::Text(message))?;
         }
         order_array(doc, doc.required(root, "output")?, "output_index", owner)?;
-        let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;
+        let response = encode::scratch(owner, |e| write_response(doc, &self.shown, self.foreign, e))?;
         if self.mode == BodyMode::Buffered {
             return output(response);
         }
@@ -171,7 +171,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         }
         self.owed = false;
-        let response = encode::scratch(owner, |e| write_response(&self.document, &self.shown, e))?;
+        let response = encode::scratch(owner, |e| write_response(&self.document, &self.shown, self.foreign, e))?;
         for name in ["response.created", "response.in_progress"] {
             if name == "response.in_progress" && !self.foreign {
                 break;
@@ -221,7 +221,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             doc.transplant(error, refusal)?;
         }
         order_array(doc, doc.required(root, "output")?, "output_index", owner)?;
-        let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;
+        let response = encode::scratch(owner, |e| write_response(doc, &self.shown, self.foreign, e))?;
         if self.mode == BodyMode::Buffered {
             return output(response);
         }
@@ -278,7 +278,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 return Ok(());
             }
             let doc = &self.document;
-            let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;
+            let response = encode::scratch(owner, |e| write_response(doc, &self.shown, self.foreign, e))?;
             return self.emit(
                 owner,
                 "response.in_progress",

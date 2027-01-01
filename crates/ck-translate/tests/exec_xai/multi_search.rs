@@ -158,8 +158,12 @@ fn assert_anthropic(out: &[Value], mode: BodyMode, expected: &Value, usage: &Val
         )
     };
     assert!(text == expected["text"], "Messages text");
-    assert!(
-        citations == entries(&expected["annotations"]).collect::<Vec<_>>(),
+    assert_eq!(
+        json!(citations),
+        json!([
+            {"type":"web_search_result_location","url":"https://a.test","title":"First","cited_text":"First result.","encrypted_index":""},
+            {"type":"web_search_result_location","url":"https://b.test","title":"Second","cited_text":"Second result.","encrypted_index":""}
+        ]),
         "Messages citations"
     );
     assert!(

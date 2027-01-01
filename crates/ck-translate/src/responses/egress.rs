@@ -154,6 +154,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             Kind::Usage if incoming.member(root, "scope")?.is_some() => return Ok(()),
             Kind::Usage => return self.usage(owner, incoming),
             Kind::Opaque => return self.opaque(owner, incoming, output),
+            Kind::Annotation if self.foreign && !search::messages_citation(&incoming, x)? => {
+                return self.unsupported(owner, output);
+            }
             // These come with every piece from some providers, and leave the strings alone.
             Kind::UrlContext | Kind::Operation => return self.unsupported(owner, output),
             Kind::Grounding | Kind::CodeExecution if !native(&incoming, x)? => return self.unsupported(owner, output),
@@ -416,7 +419,7 @@ fn write_item(doc: &Document, item: usize, e: &mut Encoder<'_, '_>) -> Result<()
 }
 /// Writes the response object without members under the reserved `x_ck` prefix, which no
 /// client sees.
-fn write_response(doc: &Document, shown: &Shown, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn write_response(doc: &Document, shown: &Shown, foreign: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     e.bytes(b"{")?;
     let mut first = true;
     for field in doc.children(doc.root())? {
@@ -464,7 +467,7 @@ fn write_response(doc: &Document, shown: &Shown, e: &mut Encoder<'_, '_>) -> Res
             ("temperature", b"1.0"),
             ("top_p", b"1.0"),
         ] {
-            if doc.member(doc.root(), field)?.is_none() {
+            if !(foreign && field == "access_programs") && doc.member(doc.root(), field)?.is_none() {
                 e.bytes(b",")?;
                 e.string(field)?;
                 e.bytes(b":")?;
@@ -538,22 +541,24 @@ fn summary_part(doc: &Document, node: usize, x: usize) -> Result<bool> {
     })
 }
 
-/// Sets the native type of new part `part` from block start `node`; an opaque part keeps the
-/// type its attributes carry.
-fn part_type(doc: &mut Document, node: usize, part: usize, summary: bool, thinking: bool) -> Result<()> {
-    if is(doc, node, "kind", "opaque")? && doc.member(part, "type")?.is_some() {
-        return Ok(());
-    }
-    let kind = if is(doc, node, "kind", "refusal")? {
-        "refusal"
-    } else if summary {
-        "summary_text"
-    } else if thinking {
-        "reasoning_text"
+/// Gives a text part the empty members that native clients append deltas to. The native schema
+/// requires `annotations` on `output_text`, so a part whose source omitted it gets the empty array.
+fn initialize_part(doc: &mut Document, part: usize) -> Result<()> {
+    let (field, annotated) = if is(doc, part, "type", "output_text")? {
+        ("text", true)
+    } else if is(doc, part, "type", "refusal")? {
+        ("refusal", false)
+    } else if is(doc, part, "type", "reasoning_text")? || is(doc, part, "type", "summary_text")? {
+        ("text", false)
     } else {
-        "output_text"
+        return Ok(());
     };
-    doc.set(part, "type", Value::Text(kind))?;
+    if doc.member(part, field)?.is_none() {
+        doc.set(part, field, Value::Text(""))?;
+    }
+    if annotated && doc.member(part, "annotations")?.is_none() {
+        doc.set(part, "annotations", Value::Array)?;
+    }
     Ok(())
 }
 

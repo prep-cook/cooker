@@ -375,11 +375,15 @@ fn canonical_ttl_buckets_win_over_the_native_details() {
 /// Another source's TTL buckets have no Responses member: Anthropic's 300 and 3600 seconds are
 /// neither sent as such nor substituted for OpenAI's durations.
 #[test]
-fn foreign_ttl_buckets_stay_out_of_responses_usage() {
+fn foreign_uncached_input_and_ttl_buckets_stay_out_of_responses_usage() {
     let usage = egress_usage(
         br#","usage":{"input_tokens":12,"output_tokens":9,"total_tokens":21,"input_uncached_tokens":2,"cache_read_tokens":3,"cache_write_tokens":7,"cache_write_by_ttl":{"300":4,"3600":3},"native":{"protocol":"anthropic","value":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":7,"output_tokens":9,"cache_creation":{"ephemeral_5m_input_tokens":4,"ephemeral_1h_input_tokens":3}}},"final":true}"#,
     );
     assert_eq!(usage.get("cache_write_by_ttl"), None);
-    assert_eq!(usage["input_tokens_details"].get("cache_write_tokens_details"), None);
-    assert_eq!(usage["input_tokens_details"]["cache_write_tokens"], 7);
+    assert_eq!(usage["input_tokens"], 12);
+    assert!(usage.get("input_uncached_tokens").is_none());
+    assert_eq!(
+        usage["input_tokens_details"],
+        json!({"cached_tokens":3,"cache_write_tokens":7})
+    );
 }

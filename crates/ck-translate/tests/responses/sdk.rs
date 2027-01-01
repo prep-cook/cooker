@@ -108,7 +108,7 @@ fn foreign_responses_carry_the_members_the_schema_requires() {
         json!({"id":"c","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"x"},"finish_reason":null}]}),
         json!({"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":usage}),
     ]);
-    let defaults = json!({"access_programs":null,"error":null,"incomplete_details":null,"instructions":null,
+    let defaults = json!({"error":null,"incomplete_details":null,"instructions":null,
         "metadata":null,"temperature":1.0,"top_p":1.0,"parallel_tool_calls":true,"tool_choice":"auto","tools":[]});
     let cases = [
         (None, defaults.clone()),

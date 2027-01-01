@@ -110,7 +110,7 @@ pub(super) fn write_request_with_delta(
         e.bytes(b"}")?;
     }
     if let Some(x) = doc.member(root, "x_ck")? {
-        write_extensions(doc, x, destination == "codex", e)?;
+        write_extensions(doc, x, destination, e)?;
     }
     originals(doc, root, e, &[])?;
     if destination == "meta" {
@@ -132,19 +132,20 @@ pub(super) fn write_request_with_delta(
     e.bytes(b"}")
 }
 /// Writes the reasoning options, the continuation and the Responses provider parameters.
-fn write_extensions(doc: &Document, x: usize, codex: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn write_extensions(doc: &Document, x: usize, destination: &str, e: &mut Encoder<'_, '_>) -> Result<()> {
     if let Some(thinking) = doc.member(x, "thinking")? {
-        write_reasoning_options(doc, x, thinking, codex, e)?;
+        write_reasoning_options(doc, x, thinking, destination == "codex", e)?;
     }
     if let Some(session) = doc.member(x, "session")? {
         member(doc, session, "previous_response_id", e)?;
     }
     let providers = doc.member(x, "provider_parameters")?;
-    let codex = if codex {
+    let codex = if destination == "codex" {
         providers.map(|p| doc.member(p, "codex")).transpose()?.flatten()
     } else {
         None
     };
+    let mut add_sources = destination != super::ANTIGRAVITY && foreign::search_sources(doc, x)?;
     let responses = providers.map(|p| doc.member(p, "responses")).transpose()?.flatten();
     let summary = codex.map(|p| doc.member(p, "stream_options")).transpose()?.flatten();
     let summary = summary
@@ -155,6 +156,11 @@ fn write_extensions(doc: &Document, x: usize, codex: bool, e: &mut Encoder<'_, '
         let format = doc.member(doc.root(), "response_format")?.is_some();
         for f in doc.children(p)? {
             let name = doc.node(f)?.name.ok_or(Error::Schema)?;
+            if add_sources && doc.name_is(name, "include")? {
+                foreign::write_search_include(doc, Some(f), e)?;
+                add_sources = false;
+                continue;
+            }
             if summary.is_some() && doc.name_is(name, "stream_options")? {
                 continue;
             }
@@ -167,6 +173,9 @@ fn write_extensions(doc: &Document, x: usize, codex: bool, e: &mut Encoder<'_, '
             e.bytes(b":")?;
             doc.write(f, e)?;
         }
+    }
+    if add_sources {
+        foreign::write_search_include(doc, None, e)?;
     }
     if let Some(summary) = summary {
         write_codex_stream_options(doc, summary, responses, e)?;

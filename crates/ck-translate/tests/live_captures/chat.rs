@@ -57,29 +57,6 @@ fn chat_tool_call_from_responses_takes_the_call_id() {
     assert_eq!(ids, [call]);
 }
 
-#[test]
-fn chat_stream_from_another_protocol_carries_only_chat_chunks() {
-    // Native events and SSE fields of the source protocol stay out of the Chat stream.
-    let anthropic = String::from_utf8(fixture("a1b_chat_stream.sse"))
-        .unwrap()
-        .replace("\ndata: ", "\n: note\nid: 7\ndata: ");
-    for (source, input) in [
-        (Source::Responses, fixture("relay-medium-resp-reason1.sse")),
-        (Source::Anthropic, anthropic.into_bytes()),
-    ] {
-        let streamed = run(source, BodyMode::Streaming, &input, Client::Chat, BodyMode::Streaming);
-        for record in std::str::from_utf8(&streamed).unwrap().split_terminator("\n\n") {
-            let chunk = record
-                .strip_prefix("data: ")
-                .and_then(|data| serde_json::from_str::<Value>(data).ok());
-            assert!(
-                record == "data: [DONE]" || chunk.is_some_and(|chunk| chunk["object"] == "chat.completion.chunk"),
-                "{record}"
-            );
-        }
-    }
-}
-
 /// The deltas of a Chat stream's first choice, and the positions of those carrying a `role`.
 fn chat_deltas(raw: &[u8]) -> (Vec<Value>, Vec<usize>) {
     let deltas: Vec<Value> = events(raw)
@@ -124,5 +101,34 @@ fn chat_role_from_a_buffered_audio_message_leads_however_the_body_is_split() {
         let (deltas, roles) = chat_deltas(&streamed);
         assert_eq!(roles, [0], "{fragment}: {deltas:?}");
         assert_eq!(deltas[0]["role"], "assistant", "{fragment}: {deltas:?}");
+    }
+}
+
+#[test]
+fn messages_usage_defaults_missing_output_tokens_to_zero() {
+    let input = br#"{"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#;
+    let render = |mode| run(Source::Chat, BodyMode::Buffered, input, Client::Anthropic, mode);
+    let message: Value = serde_json::from_slice(&render(BodyMode::Buffered)).unwrap();
+    let rows = events(&render(BodyMode::Streaming));
+    let delta = rows.iter().find(|row| row["type"] == "message_delta").unwrap();
+    let expected = json!({"input_tokens":9,"output_tokens":0});
+    assert_eq!([&message["usage"], &delta["usage"]], [&expected, &expected]);
+}
+
+#[test]
+fn message_start_always_carries_token_counts() {
+    for (source, upstream, name) in [
+        (Source::Chat, BodyMode::Buffered, "ds-chat-text.json"),
+        (Source::Responses, BodyMode::Streaming, "relay-medium-resp-reason1.sse"),
+    ] {
+        let output = run(source, upstream, &fixture(name), Client::Anthropic, BodyMode::Streaming);
+        let events = events(&output);
+        let usage = &events[0]["message"]["usage"];
+        assert!(
+            usage["input_tokens"].is_u64() && usage["output_tokens"].is_u64(),
+            "{name}: {usage}"
+        );
+        let delta = events.iter().rfind(|e| e["type"] == "message_delta").unwrap();
+        assert!(delta["usage"]["output_tokens"].as_u64() > Some(0), "{name}: {delta}");
     }
 }

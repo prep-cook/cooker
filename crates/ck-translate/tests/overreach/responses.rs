@@ -13,6 +13,42 @@ fn chat(extra: Value) -> Value {
 }
 
 #[test]
+fn hosted_search_sources_are_requested_for_messages_and_gemini_only() {
+    let sources = "web_search_call.action.sources";
+    let an = |tool| anthropic(json!({"tools":[tool]}));
+    let gm = |tool| json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[tool]});
+    for (protocol, input, include) in [
+        (
+            P::Anthropic,
+            an(json!({"type":"web_search_20250305","name":"web_search"})),
+            Some(json!([sources])),
+        ),
+        (
+            P::Anthropic,
+            an(json!({"name":"web_search","input_schema":{"type":"object"}})),
+            None,
+        ),
+        (P::Gemini, gm(json!({"googleSearch":{}})), Some(json!([sources]))),
+        (P::Gemini, gm(json!({"google_search":{}})), Some(json!([sources]))),
+        (P::Gemini, gm(json!({"codeExecution":{}})), None),
+        (P::Chat, chat(json!({"web_search_options":{}})), None),
+        (
+            P::Responses,
+            json!({"model":"m","input":"hi","tools":[{"type":"web_search"}]}),
+            None,
+        ),
+        (
+            P::Responses,
+            json!({"model":"m","input":"hi","tools":[{"type":"web_search"}],"include":["reasoning.encrypted_content",sources]}),
+            Some(json!(["reasoning.encrypted_content", sources])),
+        ),
+    ] {
+        let out = translate(protocol, P::Responses, &input).unwrap();
+        assert_eq!(out.get("include"), include.as_ref(), "{protocol:?}: {input}");
+    }
+}
+
+#[test]
 fn hints_are_left_out() {
     let plain = translate(P::Anthropic, P::Responses, &anthropic(json!({}))).unwrap();
     for hint in [

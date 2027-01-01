@@ -82,7 +82,7 @@ fn messages_reasoning_stream_and_buffer_keep_one_block_per_nonempty_item() {
             {"type":"thinking","thinking":"","signature":two},
             {"type":"tool_use","id":"call_two","name":"lookup","input":{}},
             {"type":"thinking","thinking":"visible only","signature":""},
-            {"type":"text","text":"answer","annotations":[]}
+            {"type":"text","text":"answer"}
         ])
     );
     let events = super::cross::client_events(&as_messages(stream(&response).as_bytes(), BodyMode::Streaming));
