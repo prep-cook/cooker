@@ -304,6 +304,7 @@ pub fn refresh_catalog(json: &str) -> Result<Vec<String>, String> {
         root.insert("meta".into(), current("meta"));
     }
     root.insert("copilot".into(), current("copilot"));
+    keep_transcription(&mut root, old);
     let new = Catalog::from_root(root).map_err(|e| e.to_string())?;
     let changed = changed_providers(old, &new);
     let same =
@@ -316,4 +317,38 @@ pub fn refresh_catalog(json: &str) -> Result<Vec<String>, String> {
         GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
     Ok(changed)
+}
+
+// The route must remain discoverable even when the refreshed catalog omits it.
+fn keep_transcription(root: &mut Map<String, Value>, old: &Catalog) {
+    let id = crate::xai_media::TRANSCRIPTION_MODEL;
+    let Some(model) = old.channel("xai").iter().find(|model| model.id == id) else {
+        return;
+    };
+    let models = root.entry("xai").or_insert(Value::Null);
+    if models.is_null() {
+        *models = Value::Array(Vec::new());
+    }
+    if let Some(models) = models.as_array_mut()
+        && !models
+            .iter()
+            .any(|model| model["id"].as_str().is_some_and(|name| name.trim() == id))
+    {
+        models.push(Value::Object(model.raw.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcription_survives_a_catalog_refresh_that_omits_it() {
+        let old = Catalog::parse(MODELS_JSON).unwrap();
+        let mut root = checked_catalog(r#"{"xai":[{"id":"grok-4.7"}]}"#).unwrap();
+        keep_transcription(&mut root, &old);
+        keep_transcription(&mut root, &old);
+        assert_eq!(root["xai"].as_array().unwrap().len(), 2);
+        assert_eq!(root["xai"][1]["id"], "grok-stt");
+    }
 }

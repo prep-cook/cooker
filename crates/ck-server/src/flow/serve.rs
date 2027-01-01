@@ -106,12 +106,14 @@ fn client_fence(
         Ok(owned) => Ok((upload, owned)),
         Err(error) => {
             upload.finish(Terminal::Gone);
-            Err(if matches!(call.protocol, Protocol::Speech { .. }) {
-                // Speech normalization already produced a valid document.
-                Failure::Exec(codec_stop(error))
-            } else {
-                refused(error)
-            })
+            Err(
+                if matches!(call.protocol, Protocol::Speech { .. } | Protocol::Transcription) {
+                    // The audio routes have already validated the client fields.
+                    Failure::Exec(codec_stop(error))
+                } else {
+                    refused(error)
+                },
+            )
         }
     }
 }
@@ -260,6 +262,7 @@ fn media_kind(protocol: Protocol) -> Option<MediaKind> {
         Protocol::Image { .. } | Protocol::ImagePoll => Some(MediaKind::Images),
         Protocol::Video(_) => Some(MediaKind::Videos),
         Protocol::Speech { .. } => Some(MediaKind::Speech),
+        Protocol::Transcription => Some(MediaKind::Transcription),
         _ => None,
     }
 }

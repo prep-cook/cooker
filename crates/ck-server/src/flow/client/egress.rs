@@ -5,7 +5,8 @@ use ck_provider::codec::{self, ResponseEgress};
 use ck_stream::{Lease, ScratchLease, Writer};
 use ck_translate::images;
 
-use super::ResponsesEgress;
+use super::{Protocol, ResponsesEgress, left_out};
+use ck_provider::codec::event::Identity;
 
 // Keep Chat inline so the larger client protocols add no allocation to the Chat path.
 #[allow(clippy::large_enum_variant)]
@@ -17,6 +18,7 @@ pub(in crate::flow) enum Egress {
     ResponsesCount(ck_translate::responses::count::CountEgress),
     Deferred(Box<ck_translate::audio::Egress>),
     Audio(Box<ck_translate::audio::Egress>),
+    Transcription(Box<ck_translate::audio::Egress>),
     Images(Box<images::Egress>),
     ImagePoll(Box<images::Egress>),
     Video(Box<ck_translate::video::JobEgress>),
@@ -35,7 +37,7 @@ fn media_type(doc: &codec::document::Document, node: usize) -> codec::Result<Str
 impl Egress {
     pub(in crate::flow) fn typed(&self) -> bool {
         match self {
-            Self::Audio(egress) => egress.content_type().is_ok_and(|mime| mime.is_some()),
+            Self::Audio(egress) | Self::Transcription(egress) => egress.content_type().is_ok_and(|mime| mime.is_some()),
             Self::ImagePoll(egress) => egress.decided(),
             _ => true,
         }
@@ -50,7 +52,7 @@ impl Egress {
     }
 
     fn content_type(&self, framing: Framing) -> HeaderValue {
-        if let Self::Audio(egress) = self {
+        if let Self::Audio(egress) | Self::Transcription(egress) = self {
             if let Ok(Some((doc, node))) = egress.content_type()
                 && let Ok(mime) = media_type(doc, node)
                 && let Ok(value) = HeaderValue::from_bytes(mime.as_bytes())
@@ -80,7 +82,9 @@ impl Egress {
             Self::Images(egress) | Self::ImagePoll(egress) => egress.advance(owner, record, emit),
             Self::Video(egress) => egress.advance(owner, record, emit),
             Self::Search(egress) => egress.advance(owner, record, emit),
-            Self::Deferred(egress) | Self::Audio(egress) => egress.advance(owner, record, emit),
+            Self::Deferred(egress) | Self::Audio(egress) | Self::Transcription(egress) => {
+                egress.advance(owner, record, emit)
+            }
         }
     }
 
@@ -94,7 +98,42 @@ impl Egress {
             Self::Images(egress) | Self::ImagePoll(egress) => egress.finish(),
             Self::Video(egress) => egress.finish(),
             Self::Search(egress) => egress.finish(),
-            Self::Deferred(egress) | Self::Audio(egress) => egress.finish(),
+            Self::Deferred(egress) | Self::Audio(egress) | Self::Transcription(egress) => egress.finish(),
         }
+    }
+}
+
+impl Protocol {
+    pub(super) fn audio_egress(self, handle: &Writer, identity: Identity) -> Egress {
+        if self == Self::Transcription {
+            Egress::Transcription(Box::new(ck_translate::audio::Egress::of(
+                handle,
+                Some(identity),
+                "text",
+            )))
+        } else {
+            Egress::Audio(Box::new(ck_translate::audio::Egress::new(handle, Some(identity))))
+        }
+    }
+
+    pub(super) fn image_egress(self, handle: &mut Writer, identity: Identity) -> codec::Result<Egress> {
+        let (format, delivery) = match self {
+            Self::ImagePoll => (images::Format::Json, images::Delivery::Base64),
+            Self::Image { mode, stream, delivery } => {
+                let format = match (stream, mode) {
+                    (false, _) => images::Format::Json,
+                    (true, images::Mode::Generate) => images::Format::GenerationEvents,
+                    (true, images::Mode::Edit) => images::Format::EditEvents,
+                };
+                (format, delivery)
+            }
+            _ => unreachable!(),
+        };
+        let egress = Box::new(images::Egress::new(handle, Some(identity), format, delivery)?.on_drop(left_out::images));
+        Ok(if self == Self::ImagePoll {
+            Egress::ImagePoll(egress)
+        } else {
+            Egress::Images(egress)
+        })
     }
 }

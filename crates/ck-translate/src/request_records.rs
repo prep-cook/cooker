@@ -66,11 +66,15 @@ impl Trail {
 /// Publishes `doc` as request records: start, one field per node in document order, end and
 /// `done`. The client fence closes the view, as at ingress.
 pub(crate) fn publish(target: &mut Writer, identity: Identity, view: RequestView<'_>) -> Result<()> {
-    let doc = view.document;
     let mut emitter = Emitter::new(identity);
     emitter.request_start(target, view)?;
+    publish_document(target, &mut emitter, view)
+}
+
+/// Publish the fields after any registered media have been written to the same stream.
+pub(crate) fn publish_document(target: &mut Writer, emitter: &mut Emitter, view: RequestView<'_>) -> Result<()> {
     let mut path = Vec::new();
-    fields(target, &mut emitter, view, doc.root(), &mut path, &mut 0)?;
+    fields(target, emitter, view, view.document.root(), &mut path, &mut 0)?;
     let ready = RequestFence::default().end(view, &ClientCapability)?;
     emitter.request_end(target, &ready)?;
     emitter.emit(target, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;
@@ -96,6 +100,12 @@ fn fields(
             |e| write_field_value(doc, node, registered, e),
         )
     };
+    if !view.media.is_empty()
+        && let Some(registered) = view.media.get(doc, node)?
+    {
+        emit(target, emitter, Some(registered))?;
+        return Ok(());
+    }
     // Expansion flattens text fragments into strings. An oversized field reservation
     // commits nothing, so the same pointer can instead refer to bounded data records.
     match (emit(target, emitter, None), doc.node(node)?.value) {

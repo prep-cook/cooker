@@ -23,6 +23,7 @@ pub enum MediaKind {
     Videos,
     /// Speech-only models are allowed.
     Speech,
+    Transcription,
     /// A deferred xAI Chat create or poll; an empty success body denotes pending
     /// (202), and no non-stream keep-alive runs: its newlines would prefix an empty body.
     DeferredChat,
@@ -38,6 +39,7 @@ pub enum Failure {
     ImageOnly(String),
     /// A speech-only model on a non-speech route (Go `validateSpeechOnlyModel`).
     SpeechOnly(String),
+    TranscriptionOnly(String),
     /// `auth_not_found` / `auth_unavailable`, enriched like Go.
     Unavailable {
         code: &'static str,
@@ -61,7 +63,10 @@ impl Failure {
             Failure::Exec(e) => classify::response_status(e),
             // A request that names no model is malformed rather than a miss.
             Failure::UnknownModel(model) if !gojson::trim(model).is_empty() => 404,
-            Failure::UnknownModel(_) | Failure::ImageOnly(_) | Failure::SpeechOnly(_) => 400,
+            Failure::UnknownModel(_)
+            | Failure::ImageOnly(_)
+            | Failure::SpeechOnly(_)
+            | Failure::TranscriptionOnly(_) => 400,
             Failure::Unavailable { .. } => 503,
             Failure::Cooldown { .. } => 429,
         }
@@ -82,6 +87,10 @@ impl Failure {
             ),
             Failure::SpeechOnly(model) => format!(
                 "model {} is only supported on /v1/audio/speech and /v1/tts",
+                route_base_name(model)
+            ),
+            Failure::TranscriptionOnly(model) => format!(
+                "model {} is only supported on /v1/audio/transcriptions",
                 route_base_name(model)
             ),
             Failure::Unavailable {
@@ -244,6 +253,9 @@ pub(crate) fn check_route_only(base: &str, kind: Option<MediaKind>) -> Result<()
     }
     if SPEECH_ONLY.contains(&name.as_str()) && kind != Some(MediaKind::Speech) {
         return Err(Failure::SpeechOnly(base.to_owned()));
+    }
+    if name == xai_media::TRANSCRIPTION_MODEL && kind != Some(MediaKind::Transcription) {
+        return Err(Failure::TranscriptionOnly(base.to_owned()));
     }
     Ok(())
 }

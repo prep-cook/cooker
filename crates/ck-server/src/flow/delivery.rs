@@ -31,10 +31,9 @@ impl Delivery {
     /// `error` record ends the attempt before it reaches the egress, so a failed attempt
     /// never commits. Neither does one whose producer already failed when those bytes are
     /// ready; a later failure ends the committed body instead.
-    // Deferred JSON, including an empty pending 202, commits only at its validated,
-    // settled Done record, not at the first document chunk.
+    // A pending job or a transcript with no text can have an empty successful body.
     pub(super) async fn first(&mut self) -> Result<Vec<Bytes>, Uncommitted> {
-        let deferred = matches!(self.egress, Egress::Deferred(_));
+        let wait_for_done = matches!(self.egress, Egress::Deferred(_) | Egress::Transcription(_));
         let mut out = Vec::new();
         loop {
             let lease = match self.reader.next().await {
@@ -65,12 +64,12 @@ impl Delivery {
             };
             let done = lease.record().kind == Kind::Done as u32;
             self.advance(lease, &mut out).map_err(Uncommitted::Codec)?;
-            if deferred && done {
+            if wait_for_done && done {
                 self.egress.finish().map_err(Uncommitted::Codec)?;
                 self.ended = Some(true);
                 return Ok(out);
             }
-            if !deferred && !out.is_empty() {
+            if !wait_for_done && !out.is_empty() {
                 if let Some(terminal) = self.handle.cancelled().now_or_never()
                     && terminal != Terminal::Done
                 {

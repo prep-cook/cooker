@@ -26,6 +26,7 @@ pub(crate) const IMAGES_LIMIT: u64 = 96 << 20;
 pub enum MediaIngress {
     Images(Box<images::Ingress>),
     Speech(Box<audio::Ingress>),
+    Transcription(Box<crate::xai_media::TranscriptionIngress>),
     Video(Box<video::Ingress>),
     /// A finished video's bytes.
     VideoContent(Box<video::content::Download>),
@@ -36,6 +37,7 @@ impl ResponseIngress for MediaIngress {
         match self {
             Self::Images(ingress) => ingress.flush_deadline(),
             Self::Speech(ingress) => ingress.flush_deadline(),
+            Self::Transcription(ingress) => ingress.flush_deadline(),
             Self::Video(ingress) => ingress.flush_deadline(),
             Self::VideoContent(ingress) => ingress.flush_deadline(),
         }
@@ -45,6 +47,7 @@ impl ResponseIngress for MediaIngress {
         match self {
             Self::Images(ingress) => ingress.flush(owner),
             Self::Speech(ingress) => ingress.flush(owner),
+            Self::Transcription(ingress) => ingress.flush(owner),
             Self::Video(ingress) => ingress.flush(owner),
             Self::VideoContent(ingress) => ingress.flush(owner),
         }
@@ -54,6 +57,7 @@ impl ResponseIngress for MediaIngress {
         match self {
             Self::Images(ingress) => ingress.advance(owner, bytes),
             Self::Speech(ingress) => ingress.advance(owner, bytes),
+            Self::Transcription(ingress) => ingress.advance(owner, bytes),
             Self::Video(ingress) => ingress.advance(owner, bytes),
             Self::VideoContent(ingress) => ingress.advance(owner, bytes),
         }
@@ -63,6 +67,7 @@ impl ResponseIngress for MediaIngress {
         match self {
             Self::Images(ingress) => ingress.finish(owner),
             Self::Speech(ingress) => ingress.finish(owner),
+            Self::Transcription(ingress) => ingress.finish(owner),
             Self::Video(ingress) => ingress.finish(owner),
             Self::VideoContent(ingress) => ingress.finish(owner),
         }
@@ -72,6 +77,7 @@ impl ResponseIngress for MediaIngress {
         match self {
             Self::Images(ingress) => ingress.fail(owner, status, scope),
             Self::Speech(ingress) => ingress.fail(owner, status, scope),
+            Self::Transcription(ingress) => ingress.fail(owner, status, scope),
             Self::Video(ingress) => ingress.fail(owner, status, scope),
             Self::VideoContent(ingress) => ingress.fail(owner, status, scope),
         }
@@ -80,7 +86,7 @@ impl ResponseIngress for MediaIngress {
 
 /// Whether the document is the request `operation` names: its `x_ck.operation` (images and
 /// speech) is the operation's own name.
-fn names(doc: &Document, operation: Operation) -> codec::Result<()> {
+pub(crate) fn names(doc: &Document, operation: Operation) -> codec::Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
     if doc.string_is(doc.required(x, "operation")?, operation.name())? {
         Ok(())
@@ -128,6 +134,7 @@ pub(crate) const fn video_action(media: Media) -> Option<video::Action> {
         | Media::ImageEdit
         | Media::ImageRetrieve
         | Media::Speech
+        | Media::Transcription
         | Media::ChatDeferredCreate
         | Media::ChatDeferredRetrieve => None,
     }

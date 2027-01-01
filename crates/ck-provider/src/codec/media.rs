@@ -97,6 +97,29 @@ impl Registry {
         kind: &'static str,
         mime: Option<usize>,
     ) -> Result<Media> {
+        self.register_payload(doc, node, Some(data), encoding, kind, mime)
+    }
+
+    /// Register binary input that will be supplied by media records, not a JSON string.
+    pub fn register_binary(
+        &mut self,
+        doc: &mut Document,
+        node: usize,
+        kind: &'static str,
+        mime: Option<usize>,
+    ) -> Result<Media> {
+        self.register_payload(doc, node, None, Encoding::Base64, kind, mime)
+    }
+
+    fn register_payload(
+        &mut self,
+        doc: &mut Document,
+        node: usize,
+        data: Option<Text>,
+        encoding: Encoding,
+        kind: &'static str,
+        mime: Option<usize>,
+    ) -> Result<Media> {
         self.validate_document(doc)?;
         self.document = Some(doc.id());
         self.reserve()?;
@@ -104,7 +127,7 @@ impl Registry {
         let media = Media {
             node,
             id,
-            data: Some(data),
+            data,
             encoding,
             kind,
             mime,

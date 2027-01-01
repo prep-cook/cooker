@@ -156,6 +156,7 @@ pub enum Media {
     ImageRetrieve,
     /// Bounded speech (TTS).
     Speech,
+    Transcription,
     VideoCreate,
     VideoEdit,
     VideoExtend,
@@ -177,6 +178,7 @@ impl Operation {
             Self::Media(Media::ImageEdit) => "image_edit",
             Self::Media(Media::ImageRetrieve) => "image_retrieve",
             Self::Media(Media::Speech) => "speech",
+            Self::Media(Media::Transcription) => "transcription",
             Self::Media(Media::VideoCreate) => "video_create",
             Self::Media(Media::VideoEdit) => "video_edit",
             Self::Media(Media::VideoExtend) => "video_extend",

@@ -366,7 +366,11 @@ async fn check_live_listings(server: &Served) {
         let (status, _, page) = send(server, ("GET", path), &[], "").await;
         assert_eq!(status, 200, "{path}");
         let rows = page[group].as_array().unwrap();
-        assert_eq!(rows.len(), if path.starts_with("/admin") { 1 } else { 6 }, "{path}");
+        // A hidden model, and built-in ones that neither account's list names.
+        for gone in ["private", "gpt-6.2-sol", "grok-4.5"] {
+            let gone = id.replace("gpt-next", gone);
+            assert!(rows.iter().all(|m| m[field] != gone), "{path}: {gone}");
+        }
         let row = rows.iter().find(|m| m[field] == id).unwrap();
         if field == "slug" {
             assert_eq!(row["display_name"], "Next");

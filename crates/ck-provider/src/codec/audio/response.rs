@@ -37,6 +37,17 @@ impl Ingress {
         declared: Option<u64>,
         limit: u64,
     ) -> Result<Self> {
+        Self::entity(owner, identity, "audio", content_type, declared, limit)
+    }
+
+    pub(crate) fn entity(
+        owner: &mut Writer,
+        identity: Identity,
+        kind: &'static str,
+        content_type: Option<&str>,
+        declared: Option<u64>,
+        limit: u64,
+    ) -> Result<Self> {
         if identity.direction != Direction::Response {
             return Err(Error::Schema);
         }
@@ -49,7 +60,11 @@ impl Ingress {
             owner,
             Kind::ResponseStart,
             Scope::default(),
-            |e| e.bytes(b",\"id\":\"audio\",\"model\":\"\",\"created\":0"),
+            |e| {
+                e.bytes(b",\"id\":")?;
+                e.string(kind)?;
+                e.bytes(b",\"model\":\"\",\"created\":0")
+            },
             |e| e.bytes(b",\"synthetic\":[\"id\",\"model\",\"created\"]"),
         )?;
         let publisher = Publisher::start(
@@ -60,7 +75,9 @@ impl Ingress {
                 ..Scope::default()
             },
             |e| {
-                e.bytes(b",\"kind\":\"audio\",\"encoding\":\"base64\"")?;
+                e.bytes(b",\"kind\":")?;
+                e.string(kind)?;
+                e.bytes(b",\"encoding\":\"base64\"")?;
                 if let Some(mime) = content_type {
                     e.bytes(b",\"mime\":")?;
                     e.string(mime)?;
