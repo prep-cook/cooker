@@ -1,14 +1,36 @@
-//! The capability probe against local mocks, case for case from Go's
-//! antigravity_models_dedup_test.go and antigravity_models_timeout_test.go.
+//! Loopback probes and registry publication.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use super::antigravity::parse;
 use super::*;
+use crate::proxy::GoClients;
 
-#[path = "antigravity_models_tests/registered.rs"]
+fn executors() -> crate::Executors {
+    crate::Executors {
+        claude: crate::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+        codex: Default::default(),
+        devices: Default::default(),
+        openai: Default::default(),
+        google: Default::default(),
+    }
+}
+
 mod registered;
+mod sign_ins;
+
+/// Waits up to a second for `done`.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    panic!("the probe never landed");
+}
 
 /// What the mock answers a request with the given `Authorization` header and path.
 #[derive(Clone)]
@@ -136,9 +158,15 @@ fn client() -> wreq::Client {
     GoClients::new(Default::default()).get(&Proxy::Inherit)
 }
 
-async fn fetch(caps: &Capabilities, credential: &Credential, proxy: &str) -> Answer {
-    caps.fetch(&client(), credential, ProbeKey::new(credential, proxy, 0))
-        .await
+async fn fetch(caps: &Capabilities, credential: &Credential, proxy: &str) -> Option<Arc<ProbedModels>> {
+    caps.fetch(
+        &client(),
+        credential,
+        &Config::default(),
+        ProbeKey::new(credential, proxy, 0),
+    )
+    .await
+    .map(|(models, _)| models)
 }
 
 fn ids(list: &[&str]) -> HashSet<String> {
@@ -148,8 +176,10 @@ fn ids(list: &[&str]) -> HashSet<String> {
 const LITE: &str = "gemini-3.1-flash-lite";
 const LITE_ANSWER: &str = r#"{"models":{"gemini-3.1-flash-lite":{}},"webSearchModelIds":["gemini-3.1-flash-lite"]}"#;
 
-fn models(available: &[&str], web_search: &[&str]) -> Arc<AntigravityModels> {
-    Arc::new(AntigravityModels {
+fn models(available: &[&str], web_search: &[&str]) -> Arc<ProbedModels> {
+    Arc::new(ProbedModels {
+        provider: "antigravity",
+        listed: Vec::new(),
         available: ids(available),
         web_search: ids(web_search),
     })
@@ -202,7 +232,9 @@ fn parse_follows_json_unmarshal() {
     }
     assert_eq!(
         parse(br#"{"models":{"x":{"disabled":true}}}"#),
-        Some(AntigravityModels {
+        Some(ProbedModels {
+            provider: "antigravity",
+            listed: Vec::new(),
             available: ids(&[]),
             web_search: ids(&[])
         })

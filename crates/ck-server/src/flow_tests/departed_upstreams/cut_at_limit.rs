@@ -201,13 +201,15 @@ async fn usage_behind_a_grounding_lookup_that_hangs_is_charged() {
     crate::install_registry(&gateway.rt);
     let login = gateway.rt.store().snapshot()[0].clone();
     let models = HashSet::from([kind.model().to_owned()]);
-    ck_provider::registry::dynamic::set_antigravity_models(
+    ck_provider::registry::dynamic::set_probed_models(
         &login.id,
         Some((
             ck_provider::credential::AccountId::of(&login),
-            std::sync::Arc::new(ck_provider::registry::dynamic::AntigravityModels {
+            std::sync::Arc::new(ck_provider::registry::dynamic::ProbedModels {
                 available: models.clone(),
                 web_search: models,
+                provider: "antigravity",
+                ..Default::default()
             }),
         )),
     );

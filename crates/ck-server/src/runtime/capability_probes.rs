@@ -1,8 +1,8 @@
-//! Tells the executors about every change to the credential set or configuration, so those
-//! that probe their logins' capabilities do so.
+//! Refresh login capabilities on schedule and when credentials or configuration change.
 
 use std::sync::Arc;
 
+use super::model_updater::REFRESH_INTERVAL;
 use super::state::Runtime;
 
 impl Runtime {
@@ -14,6 +14,7 @@ impl Runtime {
         let shutdown = self.codex_refreshes.shutdown.clone();
         let weak = Arc::downgrade(self);
         self.tasks.spawn(shutdown.run_until_cancelled_owned(async move {
+            let models = Arc::new(ck_provider::model_probes::Probes::new(REFRESH_INTERVAL));
             loop {
                 store.borrow_and_update();
                 let Some(rt) = weak.upgrade() else { return };
@@ -21,15 +22,16 @@ impl Runtime {
                 let logins = rt.store.snapshot();
                 while config.try_next().is_some() {}
                 let cfg = &config.current().config;
-                rt.executors.models_registered(&logins, cfg);
-                let probes =
-                    rt.executors
-                        .devices
-                        .copilot
-                        .probe_models(&logins, cfg, super::model_updater::REFRESH_INTERVAL);
+                models.registered(&rt.executors, &logins, cfg);
+                let probes = rt
+                    .executors
+                    .devices
+                    .copilot
+                    .probe_models(&logins, cfg, REFRESH_INTERVAL);
                 drop(rt);
                 let open = tokio::select! {
                     () = probes => true,
+                    () = models.refresh_due(&logins) => true,
                     changed = store.changed() => changed.is_ok(),
                     changed = config.next() => changed.is_some(),
                 };

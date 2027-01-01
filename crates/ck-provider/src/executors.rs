@@ -470,12 +470,6 @@ impl Executors {
         Some(hi)
     }
 
-    /// `credentials` is the current set, after the start or a change to it or to `cfg` (Go
-    /// `registerModelsForAuth`): providers that probe capabilities start here. Must not block.
-    pub fn models_registered(&self, credentials: &[std::sync::Arc<Credential>], cfg: &Config) {
-        self.google.antigravity.models_registered(credentials, cfg);
-    }
-
     /// [`Self::prepare`] for a credential whose access token an upstream rejected, or a
     /// management refresh: Codex refreshes even when not due (Go marks the token rejected
     /// or forces the refresh). Other providers prepare as usual; most of them (Claude

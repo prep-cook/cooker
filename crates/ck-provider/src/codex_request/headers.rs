@@ -52,6 +52,12 @@ fn model_overrides(model: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Discovery always asks with the sign-in's own token, like a first-party request.
+pub(crate) fn model_headers(credential: &Credential, cfg: &Config) -> HeaderMap {
+    let view = View::select(credential, false);
+    source_headers(&view, &Settings::scoped(cfg, &view), &HeaderMap::new(), None, false)
+}
+
 /// HTTP upstream headers (`applyCodexHeadersFromSources`, routing hint, model overrides).
 pub(crate) fn http_headers(
     view: &View<'_>,

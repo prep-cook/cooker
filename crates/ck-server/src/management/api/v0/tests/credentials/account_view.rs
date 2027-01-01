@@ -289,3 +289,90 @@ oauth:
         }
     }
 }
+
+#[tokio::test]
+async fn live_models_reach_every_listing_and_only_the_serving_login() {
+    use crate::flow::{Reply, StreamUpstream};
+    use std::time::Duration;
+
+    let _catalogs = crate::testing::CATALOGS.lock().await;
+    let codex = StreamUpstream::start([Reply::json(
+        r#"{"models":[
+        {"slug":"gpt-next","display_name":"Next","context_window":45000,"max_context_window":90000,"visibility":"list",
+         "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
+        {"slug":"private","visibility":"hide"}]}"#,
+    )])
+    .await;
+    let first = StreamUpstream::start([Reply::json(r#"{"data":[{"id":"grok-4.3"}]}"#)]).await;
+    let second = StreamUpstream::start([
+        Reply::json(r#"{"data":[{"model":"grok-4.7"}]}"#),
+        Reply::sse("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"grok-4.7\",\"output\":[]}}\n\n"),
+    ]).await;
+    let login = |provider: &str, up: &StreamUpstream| {
+        json!({"type":provider, "auth_kind":"oauth",
+        "access_token":"fake-access", "expired":"2099-01-01T00:00:00Z", "plan_type":"free", "base_url":up.url()})
+        .to_string()
+    };
+    let server = with(
+        KEY,
+        &[
+            ("live-codex.json", &login("codex", &codex)),
+            ("live-first.json", &login("xai", &first)),
+            ("live-second.json", &login("xai", &second)),
+        ],
+    );
+    let rt = &server.state.rt;
+    assert!(rt.registry().client_supports("live-first.json", "grok-4.7"));
+    rt.start_capability_probes();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let r = rt.registry();
+            if r.client_supports("live-codex.json", "gpt-next")
+                && !r.client_supports("live-first.json", "grok-4.7")
+                && !r.client_supports("live-second.json", "grok-4.3")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    check_live_listings(&server).await;
+    let (status, _, body) = send(
+        &server,
+        ("POST", "/v1/responses"),
+        &[("content-type", "application/json")],
+        r#"{"model":"grok-4.7","input":"hello"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((first.requests(), second.requests()), (1, 2));
+    rt.clone().finish_shutdown().await.unwrap();
+}
+
+async fn check_live_listings(server: &Served) {
+    for (path, group, field, id) in [
+        (
+            "/admin/v0/credentials/live-codex.json/models",
+            "models",
+            "id",
+            "gpt-next",
+        ),
+        ("/v1/models", "data", "id", "gpt-next"),
+        ("/v1beta/models", "models", "name", "models/gpt-next"),
+        ("/v1/models?client_version=0.154.0", "models", "slug", "gpt-next"),
+    ] {
+        let (status, _, page) = send(server, ("GET", path), &[], "").await;
+        assert_eq!(status, 200, "{path}");
+        let rows = page[group].as_array().unwrap();
+        assert_eq!(rows.len(), if path.starts_with("/admin") { 1 } else { 6 }, "{path}");
+        let row = rows.iter().find(|m| m[field] == id).unwrap();
+        if field == "slug" {
+            assert_eq!(row["display_name"], "Next");
+            assert_eq!(row["context_window"], 45000);
+            assert_eq!(row["supported_reasoning_levels"][0]["effort"], "low");
+            assert_eq!(row["supported_reasoning_levels"][1]["effort"], "high");
+        }
+    }
+}

@@ -22,7 +22,7 @@ use crate::xai_auth::{self, CLI_CHAT_PROXY_BASE_URL, DEFAULT_API_BASE_URL, metad
 use crate::xai_replay as replay;
 
 mod headers;
-pub(crate) use headers::{endpoint, path_escape, request_headers, scoped};
+pub(crate) use headers::{endpoint, headers_for, path_escape, request_headers, scoped};
 
 pub const PROVIDER: &str = "xai";
 
