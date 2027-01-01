@@ -52,7 +52,8 @@ impl CodexExecutor {
         let settings = Settings::scoped(attempt.cfg, &view);
         let model = request::base_model(attempt.model);
         let AlphaCall { url, headers, body } = self.alpha_call(&view, &upload, request.client.headers, &model)?;
-        let body = String::from_utf8(body).map_err(|_| encoding(crate::codec::Error::Schema))?;
+        let mut body = String::from_utf8(body).map_err(|_| encoding(crate::codec::Error::Schema))?;
+        body.shrink_to_fit();
         let usage = request.client.usage;
         let wire = Wire::new(usage.capture(), attempt.credential);
         usage.round_trip_started();
@@ -62,11 +63,12 @@ impl CodexExecutor {
                 &settings,
                 url,
                 headers,
-                body,
+                body.into(),
                 &Scope::default(),
                 &wire,
                 ErrorBody::Lossy,
                 Some(usage),
+                None,
             )
             .await?;
         upstream.body = observed(upstream.body, usage.clone(), wire);

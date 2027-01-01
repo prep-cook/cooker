@@ -4,7 +4,6 @@
 //! The credential, transport and failure side, which `codex_exec` calls. The WebSocket
 //! upstream lives in `codex_ws`.
 
-use crate::rawjson;
 use std::sync::Arc;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
@@ -174,19 +173,17 @@ impl CodexExecutor {
         settings: &Settings,
         url: String,
         headers: HeaderMap,
-        mut body: String,
+        body: Bytes,
         replay: &crate::codex_replay::Scope,
         wire: &Wire,
         error_body: ErrorBody,
         timing: Option<&crate::exec::UsageSink>,
+        reasoning_refused: Option<&mut bool>,
     ) -> Result<crate::proxy::Upstream, ExecError> {
         // The shaped body names the base model, the key of per-model quota snapshots.
-        let model = rawjson::get(&body, "model").str().to_owned();
-        wire.request(&url, &headers, body.as_bytes());
-        // Edits in place keep the buffer a body started with, and the transport holds it
-        // for the whole exchange.
-        body.shrink_to_fit();
-        let mut upstream = match self.post(view, &url, &headers, Bytes::from(body), timing).await {
+        let model = crate::json::get(&body, "model").str().into_owned();
+        wire.request(&url, &headers, &body);
+        let mut upstream = match self.post(view, &url, &headers, body, timing).await {
             Ok(upstream) => upstream,
             Err(error) => {
                 // ponytail: the text is this executor's transport message, not net/http's
@@ -212,6 +209,9 @@ impl CodexExecutor {
             };
             let body = response::without_error_headers(&body);
             wire.chunk(&body);
+            if let Some(refused) = reasoning_refused {
+                *refused = crate::reasoning_recover::codex_refusal(status, &body);
+            }
             crate::codex_replay::clear_on_invalid_signature(&self.replay, replay, status, &body);
             return Err(response::status_error(
                 status,

@@ -22,6 +22,7 @@ use ck_config::Config;
 use sha2::{Digest, Sha256};
 
 use crate::native_responses::{self, Alternate, Target, Wire};
+use crate::reasoning_recover;
 
 use crate::openai_compat_http::{self as wire, GoHeaders};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
@@ -155,18 +156,15 @@ impl Execute for XaiExecutor {
             .streaming
             .unwrap_or_else(|| gj::get(request.client.original, "stream").bool());
         // Buffered clients also need the terminal echo and reported usage.
-        let headers = if wire.uses_alternate {
-            alternate_headers.unwrap_or(headers)
-        } else {
-            headers
-        };
-        let upstream = match self.send(&call, url, headers, body).await {
-            Ok(upstream) => upstream,
-            Err(error) => {
+        let headers = alternate_headers.filter(|_| wire.uses_alternate).unwrap_or(headers);
+        let (upstream, recovered) = self
+            .send_responses(&call, url, headers, body, &prepared.replay_scope)
+            .await
+            .inspect_err(|error| {
                 wire.refused(request.native, error.status, &error.body);
-                return Err(error);
-            }
-        };
+            })?;
+        // A stored response to the shorter upload cannot bind the original history.
+        let wire = if recovered { wire.without_storage() } else { wire };
         wire.observe(request.native, &mut ingress, stream);
         let events = Events::new(ingress, prepared, self.replay.clone(), &upload);
         Ok(Upstream {
@@ -190,7 +188,9 @@ impl Execute for XaiExecutor {
         let shaped = call.rules(Format::Codex, &upload, prepared.body)?;
         let (body, overhead) = count::upload(&shaped);
         let url = xai::endpoint(&xai::compact_base_url(attempt.credential), "/tokenize-text");
-        let upstream = self.send(&call, url, call.headers("", false, false), body).await?;
+        let upstream = self
+            .send(&call, &url, call.headers("", false, false), body.into())
+            .await?;
         Ok(Counted::Upstream(Upstream {
             status: upstream.status,
             headers: upstream.headers,
@@ -244,7 +244,7 @@ impl XaiExecutor {
         }
         .map_err(encoding)?;
         let scope = prepared.replay_scope;
-        let upstream = self.send(call, url, headers, body).await?;
+        let (upstream, _) = self.send_responses(call, url, headers, body, &scope).await?;
         Ok(Upstream {
             status: upstream.status,
             headers: upstream.headers,
@@ -256,6 +256,29 @@ impl XaiExecutor {
         })
     }
 
+    async fn send_responses(
+        &self,
+        call: &Call<'_>,
+        url: String,
+        headers: GoHeaders,
+        body: Vec<u8>,
+        scope: &crate::xai_replay::ReplayScope,
+    ) -> Result<(wire::Upstream, bool), ExecError> {
+        let body = Bytes::from(body);
+        match self.send(call, &url, headers.clone(), body.clone()).await {
+            Err(error) if reasoning_recover::xai_refusal(error.status, &error.body) => {
+                let Some(retry) = reasoning_recover::resend(&body, call.request) else {
+                    return Err(error);
+                };
+                crate::xai_replay::clear(&self.replay, scope);
+                self.send(call, &url, headers, retry.into())
+                    .await
+                    .map(|upstream| (upstream, true))
+            }
+            result => result.map(|upstream| (upstream, false)),
+        }
+    }
+
     /// Posts `body` to `url` through the credential's client; a non-2xx answer is the
     /// attempt's failure with `xaiStatusErr`'s status and retry hint and the upstream's body
     /// and headers as received. The request, the answer's metadata and every body chunk go
@@ -263,14 +286,14 @@ impl XaiExecutor {
     async fn send(
         &self,
         call: &Call<'_>,
-        url: String,
+        url: &str,
         headers: GoHeaders,
-        body: Vec<u8>,
+        body: Bytes,
     ) -> Result<wire::Upstream, ExecError> {
         // Refused before anything is sent, so the token never reaches a host the url crate
         // reads differently from Go.
-        crate::endpoint_url::new_request(&url)?;
-        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
+        crate::endpoint_url::new_request(url)?;
+        if let Some(error) = crate::endpoint_url::transport_refusal(url) {
             return Err(error);
         }
         let client = self.clients.for_credential(call.attempt.credential, call.cfg);
@@ -280,13 +303,13 @@ impl XaiExecutor {
             usage.capture().clone(),
             credential,
             xai::PROVIDER,
-            &url,
+            url,
             "POST",
             pairs,
             &body,
         );
         usage.round_trip_started();
-        let upstream = wire::send(&client, &url, headers, Bytes::from(body)).await;
+        let upstream = wire::send(&client, url, headers, body).await;
         capture.sent(&upstream);
         let mut upstream = xai::track_first_byte(upstream?, usage);
         if (200..300).contains(&upstream.status) {

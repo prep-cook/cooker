@@ -159,6 +159,7 @@ pub(crate) mod rawjson;
 // The cloak's kind checks use this namespace without needing a separate parser.
 extern crate self as gjson;
 use rawjson::Kind;
+pub(crate) mod reasoning_recover;
 pub(crate) mod replay;
 pub(crate) mod tls;
 pub(crate) mod tokens;

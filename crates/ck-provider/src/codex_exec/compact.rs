@@ -32,9 +32,8 @@ impl CodexExecutor {
         if !view.api_key {
             body.text = trigger_compaction(body.text);
         }
-        let usage = request.client.usage;
         let upstream = self
-            .post_shaped(&view, &settings, &mut body, call, Operation::Compact, usage)
+            .post_shaped(&view, &settings, &mut body, call, request)
             .await
             .map_err(crate::codex::compact_error)?;
         let restored = if !view.api_key {

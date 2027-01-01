@@ -21,6 +21,7 @@ use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestView, ResponseIngress};
 use crate::exec::{ExecError, FailureScope, UsageSink, copy, encoding, source, streaming};
 use crate::format::Format;
+use bytes::Bytes;
 use ck_stream::Writer;
 
 use crate::codex::{CodexExecutor, ErrorBody};
@@ -162,9 +163,8 @@ impl CodexExecutor {
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         let mut body = shape.generate(upload, &view, &settings, call, &self.replay)?;
         let ingress = ingress.with_tools(&body.text);
-        let usage = shape.request.client.usage;
         let upstream = self
-            .post_shaped(&view, &settings, &mut body, call, Operation::Generate, usage)
+            .post_shaped(&view, &settings, &mut body, call, shape.request)
             .await?;
         let replay = Some((self.replay.clone(), body.scope));
         let mut rules = Events::new(
@@ -197,9 +197,9 @@ impl CodexExecutor {
         settings: &Settings,
         body: &mut Shaped<'_>,
         call: Call,
-        operation: Operation,
-        usage: &UsageSink,
+        request: &Request<'_>,
     ) -> Result<crate::proxy::Upstream, ExecError> {
+        let usage = request.client.usage;
         let generate = call != Call::Compact;
         let headers = request::http_headers(
             view,
@@ -216,23 +216,40 @@ impl CodexExecutor {
             _ => ("responses/compact", ErrorBody::Lossy),
         };
         let url = format!("{}/{path}", view.base_url);
-        report(usage, operation == Operation::Generate, &body.text);
-        // The request log masks credentials in the captured headers.
+        report(usage, generate, &body.text);
         let wire = Wire::new(usage.capture(), view.credential);
-        usage.round_trip_started();
-        let mut upstream = self
-            .open(
+        let mut upload = std::mem::take(&mut body.text);
+        // Shaping edits in place; don't retain the spare capacity in flight.
+        upload.shrink_to_fit();
+        let upload = Bytes::from(upload);
+        let send = async |url, headers, bytes, refused: Option<&mut bool>| {
+            usage.round_trip_started();
+            self.open(
                 view,
                 settings,
                 url,
                 headers,
-                std::mem::take(&mut body.text),
+                bytes,
                 &body.scope,
                 &wire,
                 error_body,
                 Some(usage),
+                refused,
             )
-            .await?;
+            .await
+        };
+        let mut upstream = if view.api_key {
+            send(url, headers, upload, None).await?
+        } else {
+            let mut refused = false;
+            let first = send(url.clone(), headers.clone(), upload.clone(), Some(&mut refused)).await;
+            if refused && let Some(retry) = crate::reasoning_recover::resend(&upload, request) {
+                // The refusal cleared replay; resending this upload skips replay insertion.
+                send(url, headers, retry.into(), None).await?
+            } else {
+                first?
+            }
+        };
         upstream.body = observed(upstream.body, usage.clone(), wire);
         Ok(upstream)
     }
