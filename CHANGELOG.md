@@ -6,6 +6,13 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.13] - 2027-01-02
+
+### Fixed
+
+- Meta accounts can compact long Responses conversations without upstream compaction support. (#230)
+- Transcriptions with `grok-stt` work without a `language`; xAI answered them with 400. (#227)
+
 ## [0.1.0-alpha.12] - 2027-01-02
 
 ### Added
@@ -215,7 +222,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.13...HEAD
+[0.1.0-alpha.13]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
 [0.1.0-alpha.12]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...v0.1.0-alpha.12
 [0.1.0-alpha.11]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...v0.1.0-alpha.11
 [0.1.0-alpha.10]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.9...v0.1.0-alpha.10
