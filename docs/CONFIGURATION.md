@@ -503,7 +503,7 @@ A limit the client sends is never changed, and token counts need none. A config 
 | Setting | What it does |
 |---|---|
 | `disable-image-generation` | `false` (default) adds the image generation tool only on eligible signed-in Codex requests. For API-key sources, `false` forwards the client's tool if present and adds none. `true` removes the tool and disables the image routes. `chat` removes the tool except on the image routes. `passthrough` neither adds nor removes it. |
-| `gpt-image-2-base-model` | The `gpt-` model that runs image requests on a Codex sign-in, `gpt-5.4-mini` when unset. |
+| `gpt-image-2-base-model` | The `gpt-` model that runs image requests on a Codex sign-in, `gpt-5.6-luna` when unset. |
 
 ## metadata
 

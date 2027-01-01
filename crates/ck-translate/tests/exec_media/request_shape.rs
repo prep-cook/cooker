@@ -66,7 +66,7 @@ fn codex_routes() -> [Case; 4] {
             Reply::sse(codex_tool_events()),
             "POST",
             "/responses",
-            json!({"model":"gpt-5.4-mini","stream":true,"store":false,"tool_choice":{"type":"image_generation"},
+            json!({"model":"gpt-5.6-luna","stream":true,"store":false,"tool_choice":{"type":"image_generation"},
                 "tools":[{"type":"image_generation","action":"generate","model":"client-img","size":"1024x1024"}]}),
             &[],
         ),
@@ -146,7 +146,7 @@ fn codex_model_and_login_routes() -> [Case; 4] {
             Reply::sse(codex_tool_events()),
             "POST",
             "/responses",
-            json!({"model":"gpt-5.4-mini","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2.6-flare"}]}),
+            json!({"model":"gpt-5.6-luna","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2.6-flare"}]}),
             &[],
         ),
         (
@@ -157,7 +157,7 @@ fn codex_model_and_login_routes() -> [Case; 4] {
             Reply::sse(codex_tool_events()),
             "POST",
             "/responses",
-            json!({"model":"gpt-5.4-mini","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2.6-flare"}]}),
+            json!({"model":"gpt-5.6-luna","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2.6-flare"}]}),
             &[],
         ),
         (
@@ -168,9 +168,14 @@ fn codex_model_and_login_routes() -> [Case; 4] {
             Reply::sse(codex_tool_events()),
             "POST",
             "/responses",
-            json!({"model":"gpt-5.4-mini","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2","size":"1024x1024"}]}),
+            json!({"model":"gpt-5.6-luna","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2","size":"1024x1024"}]}),
             &[
-                ("user-agent", Some("client-ua/1")),
+                // The main model's registry entry fixes these, over the client's own.
+                (
+                    "user-agent",
+                    Some("codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"),
+                ),
+                ("originator", Some("codex-tui")),
                 ("chatgpt-account-id", Some("acct-1")),
             ],
         ),

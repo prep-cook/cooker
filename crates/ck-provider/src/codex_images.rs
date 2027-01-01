@@ -72,8 +72,8 @@ pub fn free_plan(credential: &crate::credential::Credential) -> bool {
             .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free"))
 }
 
-/// `codexOpenAIImagesMainModel`.
-const MAIN_MODEL: &str = "gpt-5.4-mini";
+/// `codexOpenAIImagesMainModel`. A ChatGPT sign-in must offer it, or every image request fails.
+const MAIN_MODEL: &str = "gpt-5.6-luna";
 /// `codexDefaultImageToolModel`.
 const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
 /// The image models the backend serves on its own Images endpoints

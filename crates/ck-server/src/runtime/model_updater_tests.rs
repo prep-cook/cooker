@@ -418,7 +418,8 @@ async fn model_prices_refresh_reuses_etag_keeps_last_good_list_and_honors_off() 
         assert_eq!(read(model).origin, Some(Origin::List));
         assert_eq!(read("gpt-5.4").origin, Some(Origin::List));
         assert_eq!(read("gpt-5.4").price.unwrap()[0], 6_000_000_000);
-        assert_eq!(read("gpt-5.4-mini").origin, Some(Origin::BuiltIn));
+        // The default main model of images: the bundled list must price it.
+        assert_eq!(read("gpt-5.6-luna").origin, Some(Origin::BuiltIn));
     }
     assert!(runtime.publish_config(ck_config::Config::parse("models: {prices: off}").unwrap()));
     runtime.start_model_updater(true);

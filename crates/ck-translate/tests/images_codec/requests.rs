@@ -20,7 +20,7 @@ fn destination(label: &str) -> Destination<'static> {
     match label {
         "openai" => Destination::OpenAi,
         "xai" => Destination::Xai,
-        "codex" => Destination::Codex("gpt-5.4-mini"),
+        "codex" => Destination::Codex("gpt-5.6-luna"),
         "openai form" => Destination::OpenAiForm("cooker-images-boundary-0123456789abcdef"),
         other => panic!("destination {other}"),
     }
@@ -51,7 +51,7 @@ fn codex_tool(action: &str, extra: Value) -> Value {
 fn codex(tool: Value, content: Vec<Value>) -> Value {
     json!({
         "instructions":"","stream":true,"reasoning":{"effort":"medium","summary":"auto"},
-        "parallel_tool_calls":true,"include":["reasoning.encrypted_content"],"model":"gpt-5.4-mini",
+        "parallel_tool_calls":true,"include":["reasoning.encrypted_content"],"model":"gpt-5.6-luna",
         "store":false,"tool_choice":{"type":"image_generation"},"tools":[tool],
         "input":[{"type":"message","role":"user","content":content}]
     })
