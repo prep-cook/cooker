@@ -1,10 +1,37 @@
 //! What the sign-ins share: the loopback callback listener and the check of what a
 //! sign-in server asks the program to print and open.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+/// The shortest wait between two polls of [`test_provider`].
+pub(crate) const TEST_POLL: Duration = Duration::from_millis(10);
+
+/// The address every command-line sign-in asks in place of its provider's, so that a test
+/// of the binary runs one to its end: `COOKER_TEST_LOGIN_BASE`, on loopback only. A
+/// release build does not read it.
+pub(crate) fn test_provider() -> Option<String> {
+    let name = cfg!(debug_assertions).then_some("COOKER_TEST_LOGIN_BASE")?;
+    let base = std::env::var(name).ok()?;
+    // The value is not echoed: it could hold a password.
+    assert!(
+        is_loopback_origin(&base),
+        "{name} must be http://127.0.0.1:<port> and nothing else"
+    );
+    Some(base)
+}
+
+/// Whether `base` is plain HTTP to a port of 127.0.0.1 and names nothing else. A prefix check
+/// would pass `http://127.0.0.1:1@host`, where what looks like the address is a user name.
+fn is_loopback_origin(base: &str) -> bool {
+    let address = base
+        .strip_prefix("http://")
+        .and_then(|rest| rest.parse::<SocketAddrV4>().ok());
+    address.is_some_and(|address| *address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0)
+}
 
 /// Opens `url` in the desktop browser; returns whether a launcher started.
 pub(crate) fn open_browser(url: &str) -> bool {
@@ -96,6 +123,33 @@ pub(crate) fn safe_to_show(urls: [&str; 2], user_code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_loopback_port_stands_in_for_a_provider() {
+        assert!(is_loopback_origin("http://127.0.0.1:9000"));
+        for refused in [
+            "",
+            "127.0.0.1:9000",
+            "https://127.0.0.1:9000",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.2:9000",
+            "http://localhost:9000",
+            "http://[::1]:9000",
+            "http://127.0.0.1.example.invalid:9000",
+            "http://127.0.0.1:9000@192.0.2.10:9000",
+            "http://user@127.0.0.1:9000",
+            "http://user:password@127.0.0.1:9000",
+            "http://127.0.0.1:9000/",
+            "http://127.0.0.1:9000/path",
+            "http://127.0.0.1:9000?query",
+            "http://127.0.0.1:9000#fragment",
+        ] {
+            assert!(!is_loopback_origin(refused), "{refused}");
+        }
+    }
 
     #[test]
     fn only_https_answers_without_control_characters_are_shown() {

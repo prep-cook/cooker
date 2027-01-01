@@ -139,7 +139,7 @@ fn text(error: &ExecError) -> String {
 }
 
 /// One GitHub client. The hosts are fixed; only [`CopilotAuth::with_oauth_host`] moves
-/// them, and no configuration reaches it.
+/// them, and no configuration of a release build reaches it.
 pub struct CopilotAuth {
     client: wreq::Client,
     github: String,
@@ -165,7 +165,6 @@ impl CopilotAuth {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn with_poll_unit(mut self, unit: Duration) -> Self {
         self.poll_unit = unit;
         self
@@ -352,7 +351,10 @@ pub fn save_login(auth_dir: &Path, bundle: &Bundle, save: Option<&LoginSave>) ->
 pub async fn login(cfg: &ck_config::Config, no_browser: bool, save: Option<LoginSave>) -> Result<PathBuf, String> {
     let proxy = cfg.proxy_url();
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&crate::proxy::Proxy::parse(proxy));
-    let auth = CopilotAuth::new(client);
+    let mut auth = CopilotAuth::new(client);
+    if let Some(base) = crate::sign_in::test_provider() {
+        auth = auth.with_oauth_host(&base).with_poll_unit(crate::sign_in::TEST_POLL);
+    }
     println!("Starting GitHub Copilot authentication...");
     let code = auth.start_device_flow().await.map_err(|e| text(&e))?;
     let url = &code.verification_uri;

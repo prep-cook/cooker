@@ -295,7 +295,6 @@ impl MetaAuth {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn with_poll_unit(mut self, unit: Duration) -> Self {
         self.poll_unit = unit;
         self

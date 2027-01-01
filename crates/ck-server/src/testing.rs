@@ -2,6 +2,7 @@
 // saves and a stream store in the test directory.
 //! Test fixtures shared by the unit tests.
 
+pub(crate) mod dispatch;
 pub(crate) mod installation_effects;
 // The cooker slice tests' mock upstream; both files read `super::WAIT`.
 #[allow(dead_code)]
@@ -10,6 +11,8 @@ pub(crate) mod http;
 #[allow(dead_code)]
 #[path = "../../cooker/tests/slice_chat/mock.rs"]
 pub(crate) mod mock;
+#[path = "../../cooker/tests/support/token_request.rs"]
+pub(crate) mod token_request;
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// One-shot synchronization between a selected lease and its provider dispatch.

@@ -9,7 +9,13 @@ pub async fn login(
     save: Option<crate::login_store::LoginSave>,
 ) -> Result<PathBuf, ExecError> {
     let client = GoClients::new(Default::default()).get(&Proxy::parse(cfg.proxy_url()));
-    login_with(XaiAuth::new(client), &cfg.auth_dir, no_browser, save).await
+    let mut auth = XaiAuth::new(client);
+    if let Some(base) = crate::sign_in::test_provider() {
+        auth = auth
+            .with_issuer_origin(&base)
+            .with_min_poll_interval(crate::sign_in::TEST_POLL);
+    }
+    login_with(auth, &cfg.auth_dir, no_browser, save).await
 }
 
 pub async fn login_with(

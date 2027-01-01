@@ -10,11 +10,14 @@ use crate::store::credential_store::CredentialDb;
 
 mod address;
 mod antigravity;
+mod browser;
 mod copilot;
+mod device;
 mod logs;
 mod mixed;
 mod quota;
 mod siwc;
+mod whole;
 
 const START: &str = "/admin/v0/sign-ins";
 const CALLBACK: &str = "/admin/v0/sign-ins/callback";
@@ -49,7 +52,7 @@ fn serving(login_base: &str, panics: bool) -> Served {
     let executors = Executors {
         claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
         codex: Default::default(),
-        devices: Default::default(),
+        devices: whole::devices_at(login_base),
         openai: Default::default(),
         google: Default::default(),
     };

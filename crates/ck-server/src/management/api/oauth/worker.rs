@@ -2,9 +2,11 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::FutureExt;
+// The runtime's clock, which a test can pause.
+use tokio::time::Instant;
 
 use super::sessions::Callback;
 use super::{CALLBACK_WAIT, Management, fail_session, stop_forwarder};

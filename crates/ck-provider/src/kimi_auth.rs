@@ -255,7 +255,6 @@ impl DeviceFlow {
     }
 
     /// Lowers the 5s polling floor so tests do not wait for real time.
-    #[cfg(test)]
     pub(crate) fn with_min_interval(mut self, interval: Duration) -> Self {
         self.min_interval = interval;
         self
@@ -440,7 +439,10 @@ pub async fn login(
     let domain = if provider == "kimi" { DOMAIN_COM } else { DOMAIN_AI };
     let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
-    let flow = DeviceFlow::new(client, domain, "");
+    let mut flow = DeviceFlow::new(client, domain, "");
+    if let Some(base) = crate::sign_in::test_provider() {
+        flow = flow.with_oauth_host(&base).with_min_interval(crate::sign_in::TEST_POLL);
+    }
     login_with(flow, provider, &cfg.auth_dir, no_browser, save).await
 }
 

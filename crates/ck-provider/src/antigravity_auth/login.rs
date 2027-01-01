@@ -154,6 +154,22 @@ fn respond(head: &[u8], state: &str, results: &tokio::sync::mpsc::Sender<Callbac
     )
 }
 
+/// The client of the command-line sign-in.
+fn cli_oauth(cfg: &Config) -> OAuth {
+    // NewAntigravityAuth(cfg, nil): the global proxy (util.SetProxy).
+    let client = GoClients::new(Default::default()).get(&Proxy::parse(cfg.proxy_url()));
+    let Some(base) = crate::sign_in::test_provider() else {
+        return OAuth::new(client);
+    };
+    OAuth::with_endpoints(
+        client,
+        &format!("{base}/token"),
+        &format!("{base}/oauth2/v2/userinfo?alt=json"),
+        &base,
+        &base,
+    )
+}
+
 /// `-antigravity-login`: the browser flow, then `Manager.Login`'s save. Returns the
 /// credential path and the account label.
 pub async fn login(
@@ -203,10 +219,7 @@ pub async fn login(
         if callback.code.is_empty() {
             return Err("antigravity: missing authorization code".to_owned());
         }
-        // NewAntigravityAuth(cfg, nil): the global proxy (util.SetProxy).
-        let proxy = Proxy::parse(cfg.proxy_url());
-        let oauth = OAuth::new(GoClients::new(Default::default()).get(&proxy));
-        let (file_name, metadata) = complete(&oauth, &callback.code, &redirect, Utc::now())
+        let (file_name, metadata) = complete(&cli_oauth(cfg), &callback.code, &redirect, Utc::now())
             .await
             .map_err(|e| e.message)?;
         if let Some(project) = metadata.get("project_id").and_then(Value::as_str) {

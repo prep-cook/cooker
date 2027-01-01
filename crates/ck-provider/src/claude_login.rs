@@ -102,7 +102,16 @@ pub async fn login(
         show_url: Box::new(move |url| show_url(url, port, no_browser)),
     };
     let listener = bind(port).await.map_err(|error| LoginError::Bind { port, error })?;
-    login_with(&cfg.auth_dir, listener, cli_oauth(cfg), interaction, save)
+    let oauth = match crate::sign_in::test_provider() {
+        Some(base) => OAuth::with_endpoints(
+            crate::proxy::GoClients::new(Default::default()).get(&crate::proxy::Proxy::parse(cfg.proxy_url())),
+            &format!("{base}/v1/oauth/token"),
+            &format!("{base}/api/oauth/profile"),
+            &format!("{base}/api/oauth/claude_cli/roles"),
+        ),
+        None => cli_oauth(cfg),
+    };
+    login_with(&cfg.auth_dir, listener, oauth, interaction, save)
         .await
         .map_err(|error| LoginError::Authentication(error.status))
 }
