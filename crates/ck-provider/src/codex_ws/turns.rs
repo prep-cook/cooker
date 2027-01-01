@@ -54,7 +54,7 @@ impl Turns for CodexExecutor {
     ) -> Result<Turn<CodexIngress, TurnControl>, ExecError> {
         let (view, settings) = response_view(attempt, request)?;
         let connection = connection(request)?;
-        let body = Upload::park(encode(&request.validated(), streams.request, true)?);
+        let body = Upload::park(encode(&request.validated(), streams.request, true, attempt.model)?);
         let (shape, kept) = (Shape::new(attempt, request, &body)?, body.clone());
         let shaped = shape.generate(body, &view, &settings, Call::Websocket, &self.replay)?;
         let headers = request::ws_headers(

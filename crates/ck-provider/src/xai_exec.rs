@@ -12,7 +12,7 @@ use crate::codec::event::Identity;
 use crate::codec::images::response::sent_tool;
 use crate::codec::responses::request::{Egress, validate_xai};
 use crate::codec::responses::response::Ingress;
-use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
+use crate::codec::{self, BodyMode, Capability, Operation, RequestView};
 use crate::exec::{ExecError, copy, encoding, requested_model, source};
 use crate::format::Format;
 use crate::json::{self as gj, Kind};
@@ -109,7 +109,7 @@ impl Execute for XaiExecutor {
         if call.source == Format::OpenAIResponse && is_compaction_trigger(request.client.original) {
             return self.compact_request(&call, streams, true).await;
         }
-        let (upload, mark) = encode_generation(request, streams.request)?;
+        let (upload, mark) = encode_generation(request, streams.request, attempt.model)?;
         let mut prepared = call.shape(&upload, Some(&self.replay), true)?;
         call.report(&prepared.body);
         let headers = call.headers(&prepared.session_id, true, true);
@@ -184,7 +184,7 @@ impl Execute for XaiExecutor {
         streams: Streams<'_>,
     ) -> Result<Counted<XaiIngress>, ExecError> {
         let call = Call::new(attempt, request)?;
-        let upload = encode(&request.validated(), true, streams.request)?;
+        let upload = encode(&request.validated(), true, streams.request, attempt.model)?;
         // Count only the supplied history, not reasoning replayed by the gateway.
         let prepared = call.shape(&upload, None, true)?;
         let shaped = call.rules(Format::Codex, &upload, prepared.body)?;
@@ -219,7 +219,7 @@ impl XaiExecutor {
         trigger: bool,
     ) -> Result<Upstream<XaiIngress>, ExecError> {
         let attempt = call.attempt;
-        let upload = encode(&call.request.validated(), false, streams.request)?;
+        let upload = encode(&call.request.validated(), false, streams.request, attempt.model)?;
         let previous = text(&gj::get(&upload, "previous_response_id"));
         let mut prepared = call.shape(&upload, Some(&self.replay), false)?;
         let body = shape::compact_body(std::mem::take(&mut prepared.body), &previous);
@@ -473,10 +473,11 @@ fn xai_delta(call: &Call<'_>, upload: &[u8], mark: usize, shaped_key: [u8; 32], 
 fn encode_generation(
     request: &Request<'_>,
     owner: &mut ck_stream::Writer,
+    model: &str,
 ) -> Result<(Vec<u8>, Option<usize>), ExecError> {
     let validated = request.validated();
     let Some(start) = native_responses::input_start(request) else {
-        return encode(&validated, true, owner).map(|body| (body, None));
+        return encode(&validated, true, owner, model).map(|body| (body, None));
     };
     let egress = Egress {
         destination: DESTINATION,
@@ -492,10 +493,11 @@ pub(crate) fn encode(
     request: &codec::ValidatedRequest<'_>,
     stream: bool,
     owner: &mut ck_stream::Writer,
+    model: &str,
 ) -> Result<Vec<u8>, ExecError> {
     let egress = Egress {
         destination: DESTINATION,
         upstream_stream: stream,
     };
-    copy(&egress.encode(request, owner).map_err(encoding)?)
+    copy(&egress.encode_for_model(request, owner, model).map_err(encoding)?)
 }

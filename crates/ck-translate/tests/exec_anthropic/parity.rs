@@ -194,3 +194,27 @@ async fn a_first_party_count_keeps_the_callers_context_management() {
     assert_eq!(request["context_management"], edits);
     assert!(request.get("metadata").is_none(), "{request}");
 }
+
+#[tokio::test]
+async fn reasoning_claude_compatible_source_already_forwards_other_makers() {
+    let signatures: Value = serde_json::from_str(include_str!("../fixtures/reasoning-signatures.json")).unwrap();
+    let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
+    let fixture = Fixture::new(&upstream, SONNET);
+    let history = json!({"model":SONNET,"max_tokens":1024,"messages":[
+        {"role":"user","content":"question"},
+        {"role":"assistant","content":[
+            {"type":"thinking","thinking":"first thought","signature":signatures["gpt"]},
+            {"type":"thinking","thinking":"second thought","signature":signatures["grok"]},
+            {"type":"text","text":"answer"}
+        ]},
+        {"role":"user","content":"next"}
+    ]});
+    let (started, _, _) = fixture
+        .anthropic(history.to_string().as_bytes(), Operation::Generate)
+        .await;
+    started.unwrap().producer.await.unwrap().unwrap();
+    let body = sent(&upstream).0.to_string();
+    for signature in signatures.as_object().unwrap().values() {
+        assert!(body.contains(signature.as_str().unwrap()));
+    }
+}

@@ -2,6 +2,7 @@ use super::{Table, index::Index, is, mapped, member, object, string};
 
 mod block;
 mod envelope;
+mod reasoning;
 mod usage;
 use ck_provider::codec::{
     self, BodyMode, Error, Operation, Result,
@@ -62,6 +63,7 @@ pub struct Egress {
     /// `blocks` positions by (item, block index) and by tool index, and `text_lists` positions
     /// by (item, kind).
     named: Index,
+    responses_reasoning: Index,
     tools: Index,
     texts: Index,
     text_lists: Table<TextList>,
@@ -107,6 +109,7 @@ impl Egress {
             blocks: Table::new(owner)?,
             order: Table::new(owner)?,
             named: Index::new(owner)?,
+            responses_reasoning: Index::new(owner)?,
             tools: Index::new(owner)?,
             texts: Index::new(owner)?,
             text_lists: Table::new(owner)?,
@@ -221,6 +224,27 @@ impl Egress {
         }
         Ok(())
     }
+    /// Whether the event belongs to a server tool of another protocol, from its start to its end.
+    fn foreign_server_tool(&mut self, kind: Kind, doc: &Document, x: usize) -> Result<bool> {
+        let Some(id) = doc.member(x, "tool_call_id")? else {
+            return Ok(false);
+        };
+        let id = local(doc, id)?;
+        if kind == Kind::ToolStart
+            && is(doc, doc.root(), "kind", "server")?
+            && let Some(source) = doc.member(x, "source")?
+            && !is(doc, source, "protocol", "anthropic")?
+        {
+            self.server_tools.push(id)?;
+        }
+        let Some(at) = self.server_tools.iter().position(|tool| *tool == id) else {
+            return Ok(false);
+        };
+        if kind == Kind::ToolEnd {
+            self.server_tools.swap_remove(at);
+        }
+        Ok(true)
+    }
     fn accept(
         &mut self,
         owner: &mut Writer,
@@ -240,22 +264,9 @@ impl Egress {
             return Ok(());
         }
         self.buffered_envelope_loss(&doc, x, kind, choice)?;
-        if let Some(id) = doc.member(x, "tool_call_id")? {
-            let id = local(&doc, id)?;
-            if kind == Kind::ToolStart
-                && is(&doc, root, "kind", "server")?
-                && let Some(source) = doc.member(x, "source")?
-                && !is(&doc, source, "protocol", "anthropic")?
-            {
-                self.server_tools.push(id)?;
-            }
-            if let Some(at) = self.server_tools.iter().position(|tool| *tool == id) {
-                if kind == Kind::ToolEnd {
-                    self.server_tools.swap_remove(at);
-                }
-                self.drop_event(kind, choice, "foreign hosted tool has no Anthropic carrier");
-                return Ok(());
-            }
+        if self.foreign_server_tool(kind, &doc, x)? {
+            self.drop_event(kind, choice, "foreign hosted tool has no Anthropic carrier");
+            return Ok(());
         }
         match kind {
             Kind::ResponseStart => {
@@ -268,7 +279,10 @@ impl Egress {
                 }
                 self.base = Some(doc);
             }
-            Kind::ItemStart | Kind::ItemEnd | Kind::Heartbeat => {}
+            Kind::ItemStart => self.reasoning_start(owner, &doc, x)?,
+            Kind::ItemEnd => self.reasoning_end(owner, &doc, x, output)?,
+            Kind::Heartbeat => {}
+            Kind::BlockStart if self.reasoning_block(&doc, x)?.is_some() => {}
             Kind::BlockStart => self.block_start(owner, doc, output)?,
             Kind::ToolStart => self.tool_start(owner, doc, output)?,
             Kind::Chunk => self.chunk(owner, doc, kind, output)?,
@@ -277,6 +291,7 @@ impl Egress {
             Kind::ReasoningRedacted => self.redacted(owner, doc, output)?,
             Kind::Annotation => self.annotation(owner, doc, kind, choice, output)?,
             Kind::ToolEnd => self.tool_end(owner, doc, output)?,
+            Kind::BlockEnd if self.reasoning_block(&doc, x)?.is_some() => {}
             Kind::BlockEnd => {
                 let index = self.find(&doc, x)?;
                 self.close_block(owner, index, Some(&doc), output)?;

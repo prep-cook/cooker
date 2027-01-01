@@ -479,25 +479,33 @@ fn message_start_always_carries_token_counts() {
 }
 
 #[test]
-fn foreign_thinking_carries_an_empty_signature() {
+fn messages_thinking_carries_only_the_final_responses_signature() {
     for (source, upstream, name) in [
         (Source::Chat, BodyMode::Buffered, "ds-chat-text.json"),
         (Source::Responses, BodyMode::Streaming, "relay-medium-resp-reason1.sse"),
     ] {
         let input = fixture(name);
+        let expected = events(&input)
+            .into_iter()
+            .find(|e| e["type"] == "response.output_item.done" && e["item"]["type"] == "reasoning")
+            .map(|e| e["item"]["encrypted_content"].clone());
         let buffered = run(source, upstream, &input, Client::Anthropic, BodyMode::Buffered);
         let buffered: Value = serde_json::from_slice(&buffered).unwrap();
-        assert_eq!(buffered["content"][0]["signature"], "", "{name}: {buffered}");
+        assert_eq!(
+            buffered["content"][0]["signature"],
+            expected.clone().unwrap_or(json!("")),
+            "{name}"
+        );
         let streamed = run(source, upstream, &input, Client::Anthropic, BodyMode::Streaming);
-        let start = events(&streamed)
-            .into_iter()
-            .find(|e| e["type"] == "content_block_start")
-            .unwrap();
+        let events = events(&streamed);
+        let start = events.iter().find(|e| e["type"] == "content_block_start").unwrap();
         assert_eq!(
             start["content_block"],
             json!({"type":"thinking","thinking":"","signature":""}),
             "{name}"
         );
+        let signatures: Vec<_> = events.iter().filter_map(|e| e["delta"].get("signature")).collect();
+        assert_eq!(signatures, expected.iter().collect::<Vec<_>>(), "{name}");
     }
 }
 

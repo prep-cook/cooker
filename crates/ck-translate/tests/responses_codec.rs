@@ -20,6 +20,8 @@ mod golden;
 mod incremental;
 #[path = "responses/media.rs"]
 mod media;
+#[path = "responses/messages_reasoning.rs"]
+mod messages_reasoning;
 #[path = "responses/metadata.rs"]
 mod metadata;
 #[path = "responses/recordings.rs"]

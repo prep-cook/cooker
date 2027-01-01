@@ -75,7 +75,7 @@ impl CopilotCapability {
                 };
                 let ingress = responses::response::Ingress::new(owner, identity, operation, mode, limit)?;
                 Ok((
-                    egress.encode(&validated, streams.request)?,
+                    egress.encode_for_model(&validated, streams.request, attempt.model)?,
                     Ingress::Responses(Box::new(ingress)),
                 ))
             }

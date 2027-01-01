@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::codec::images;
 use crate::codec::responses::request::{CodexCapability as CodexRequests, Egress};
 use crate::codec::responses::response::Ingress;
-use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestEgress, RequestView, ResponseIngress};
+use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestView, ResponseIngress};
 use crate::exec::{ExecError, FailureScope, UsageSink, copy, encoding, source, streaming};
 use crate::format::Format;
 use ck_stream::Writer;
@@ -120,7 +120,7 @@ impl Execute for CodexExecutor {
         }
         let context = response_view(attempt, request)?;
         let stream = streaming(request.validated().view().document).map_err(encoding)?;
-        let upload = Upload::park(encode(&request.validated(), streams.request, true)?);
+        let upload = Upload::park(encode(&request.validated(), streams.request, true, attempt.model)?);
         let shaped = Shape::new(attempt, request, &upload)?;
         let call = if stream { Call::Stream } else { Call::NonStream };
         let scratch = streams.response.allocator();
@@ -511,12 +511,13 @@ pub(crate) fn encode(
     request: &codec::ValidatedRequest<'_>,
     stream: &mut ck_stream::Writer,
     upstream_stream: bool,
+    model: &str,
 ) -> Result<Vec<u8>, ExecError> {
     let egress = Egress {
         destination: DESTINATION,
         upstream_stream,
     };
-    copy(&egress.encode(request, stream).map_err(encoding)?)
+    copy(&egress.encode_for_model(request, stream, model).map_err(encoding)?)
 }
 
 /// The request-side usage facts of a body sent upstream: the body, for the reasoning

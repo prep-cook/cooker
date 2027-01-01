@@ -12,6 +12,8 @@ use replay::{Provenance, Replay, provenance};
 use results::{has_results, write_results};
 #[path = "fields.rs"]
 pub mod fields;
+#[path = "messages_replay.rs"]
+mod messages_replay;
 #[path = "replay.rs"]
 mod replay;
 #[path = "results.rs"]
@@ -53,6 +55,7 @@ pub(super) fn write_request_with_delta(
     view: RequestView<'_>,
     streaming: bool,
     destination: &str,
+    model: Option<&str>,
     e: &mut Encoder<'_, '_>,
     delta: Option<(usize, &std::cell::Cell<Option<usize>>)>,
 ) -> Result<()> {
@@ -71,6 +74,7 @@ pub(super) fn write_request_with_delta(
         },
         index: 0,
     };
+    let family = messages_replay::family(doc, destination, model)?;
     for (index, message) in doc.children(doc.required(root, "messages")?)?.enumerate() {
         if let Some((start, mark)) = delta
             && start == index
@@ -79,7 +83,7 @@ pub(super) fn write_request_with_delta(
             mark.set(Some(e.mark() as usize - b"{\"input\":".len()));
         }
         if !instructions(doc, message)? {
-            write_message(view, message, &mut replay, destination, &mut first, e)?;
+            write_message(view, message, &mut replay, (destination, family), &mut first, e)?;
         }
     }
     e.bytes(b"]")?;
@@ -230,12 +234,12 @@ fn separate(first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
 }
 /// Writes the input items of one message: a tool output; or its reasoning item, its message
 /// item and its calls, in that order. A user's tool results come first, an assistant's own (an
-/// Anthropic server tool's) after its calls. Another protocol's reasoning is left out.
+/// Anthropic server tool's) after its calls. Messages replay keeps the original block order.
 fn write_message(
     view: RequestView<'_>,
     message: usize,
     replay: &mut Replay,
-    destination: &str,
+    (destination, family): (&str, crate::signature::Provider),
     first: &mut bool,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
@@ -248,6 +252,9 @@ fn write_message(
     let content = doc.member(message, "content")?;
     let own = is(doc, message, "role", "assistant")?;
     if let Some(content) = content {
+        if own && messages_replay::write(view, content, calls, family, first, e)? {
+            return Ok(());
+        }
         let kind = item_type(doc, message)?;
         let native = typed(doc, kind, "reasoning")? || typed(doc, kind, "compaction")?;
         if let Some(part) = doc.node(content)?.first

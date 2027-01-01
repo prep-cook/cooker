@@ -67,6 +67,12 @@ pub enum Provider {
     Swe,
 }
 
+impl Provider {
+    pub(crate) fn supports_responses_replay(self) -> bool {
+        matches!(self, Self::Gpt | Self::Grok | Self::Kimi | Self::Swe)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Unknown,
@@ -241,6 +247,18 @@ pub fn payload_without_provider_prefix(raw: &[u8]) -> &[u8] {
     match split_provider_prefix(raw) {
         Some((_, rest)) => rest,
         None => trim_space(raw),
+    }
+}
+
+/// A Messages signature can replay as Responses ciphertext only for its own maker.
+pub(crate) fn responses_replay_signature(target: Provider, raw: &str) -> Option<String> {
+    if raw != raw.trim() {
+        return None;
+    }
+    match target {
+        Provider::Grok => inspect_grok_encrypted_content(raw).is_ok().then(|| raw.to_owned()),
+        Provider::Gpt | Provider::Kimi | Provider::Swe => compatible_signature_for_provider(target, raw),
+        _ => None,
     }
 }
 

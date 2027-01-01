@@ -140,14 +140,24 @@ impl Egress {
         start: usize,
     ) -> Result<(ScratchLease, Option<usize>)> {
         let mark = std::cell::Cell::new(None);
-        let lease = self.encode_inner(request, owner, Some((start, &mark)))?;
+        let lease = self.encode_inner(request, owner, None, Some((start, &mark)))?;
         Ok((lease, mark.get()))
+    }
+
+    pub(crate) fn encode_for_model(
+        &self,
+        request: &ValidatedRequest<'_>,
+        owner: &mut Writer,
+        model: &str,
+    ) -> Result<ScratchLease> {
+        self.encode_inner(request, owner, Some(model), None)
     }
 
     fn encode_inner(
         &self,
         request: &ValidatedRequest<'_>,
         owner: &mut Writer,
+        model: Option<&str>,
         delta: Option<(usize, &std::cell::Cell<Option<usize>>)>,
     ) -> Result<ScratchLease> {
         let view = request.for_destination(self.destination)?;
@@ -163,13 +173,13 @@ impl Egress {
             return Err(Error::Unsupported);
         }
         encode::scratch(owner, |e| {
-            write::write_request_with_delta(view, self.upstream_stream, self.destination, e, delta)
+            write::write_request_with_delta(view, self.upstream_stream, self.destination, model, e, delta)
         })
     }
 }
 
 impl codec::RequestEgress for Egress {
     fn encode(&self, request: &ValidatedRequest<'_>, owner: &mut Writer) -> Result<ScratchLease> {
-        self.encode_inner(request, owner, None)
+        self.encode_inner(request, owner, None, None)
     }
 }

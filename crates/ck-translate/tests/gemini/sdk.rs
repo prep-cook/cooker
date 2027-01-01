@@ -345,3 +345,24 @@ fn empty_signature_thinking_is_dropped_for_anthropic() {
         json!([{"type":"thinking","thinking":"Signed.","signature":"c2ln"},{"type":"text","text":"Mild."}])
     );
 }
+
+#[test]
+fn messages_reasoning_signatures_have_no_gemini_or_chat_carrier() {
+    let signatures: Value = serde_json::from_str(include_str!("../fixtures/reasoning-signatures.json")).unwrap();
+    let history = json!({"model":"model","max_tokens":4096,"messages":[
+        {"role":"user","content":"question"},
+        {"role":"assistant","content":[
+            {"type":"thinking","thinking":"first thought","signature":signatures["gpt"]},
+            {"type":"thinking","thinking":"second thought","signature":signatures["grok"]},
+            {"type":"text","text":"answer"}
+        ]},
+        {"role":"user","content":"next"}
+    ]});
+    for target in [P::Gemini, P::Chat] {
+        let upload = translate(P::Anthropic, target, &history).unwrap().to_string();
+        assert!(upload.contains("answer"));
+        for sig in signatures.as_object().unwrap().values() {
+            assert!(!upload.contains(sig.as_str().unwrap()));
+        }
+    }
+}
