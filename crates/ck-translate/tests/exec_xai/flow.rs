@@ -1,5 +1,5 @@
 //! Generation from every client protocol, xAI's line rules, any split of the body, the
-//! local count, the native compact and the selector.
+//! native compact and the selector.
 
 use super::*;
 
@@ -335,28 +335,6 @@ async fn reasoning_summary_text_reaches_a_gemini_client() {
         .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(thoughts, deltas, "{out}");
-}
-
-/// A count is refused as a destination without a token-counting endpoint: nothing goes
-/// upstream (owner tokenizer removal).
-#[tokio::test]
-async fn a_count_is_refused() {
-    let streams = Streams::new();
-    let upstream = StreamUpstream::start([]).await;
-    let body = r#"{"model":"grok-4.3","messages":[{"role":"user","content":"hello there, how are you"}]}"#;
-    let input = (body, 64, Sessions::default());
-    let run = run_on(
-        &streams,
-        &executors(),
-        &exchange(&upstream),
-        Client::Anthropic,
-        Operation::CountTokens,
-        input,
-    )
-    .await;
-    let error = run.started.err().expect("the count is refused");
-    assert!(ck_provider::pipeline::refused_local_count(&error), "{error:?}");
-    assert_eq!(upstream.requests(), 0);
 }
 
 /// Compact is xAI's native `/responses/compact`, buffered, without stream flag or tools. The

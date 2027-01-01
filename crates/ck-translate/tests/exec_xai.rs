@@ -1,6 +1,6 @@
 //! The xAI executor through the pipeline against a local upstream: the request each client
 //! protocol sends, the canonical response every client egress accepts, xAI's line rules, the
-//! local count, the native compact, reasoning replay, failures before and after the upstream
+//! native compact, reasoning replay, failures before and after the upstream
 //! answered, and Responses WebSocket turns on xAI's upstream socket.
 
 mod support;
@@ -288,6 +288,8 @@ fn sse() -> String {
     sse_with(json!([message("hello")]))
 }
 
+#[path = "exec_xai/count.rs"]
+mod count;
 #[path = "exec_xai/failures.rs"]
 mod failures;
 #[path = "exec_xai/flow.rs"]

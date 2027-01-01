@@ -270,6 +270,8 @@ mod session_callers;
 mod undispatched;
 #[path = "flow_tests/websocket_drain.rs"]
 mod websocket_drain;
+#[path = "flow_tests/xai_count.rs"]
+mod xai_count;
 #[path = "flow_tests/xai_errors.rs"]
 mod xai_errors;
 

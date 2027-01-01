@@ -31,6 +31,8 @@ use crate::xai_request::Prepared;
 use crate::xai_response::{self as response, text};
 use crate::xai_shape::{self as shape, Inbound};
 
+pub(crate) mod count;
+
 /// The capability key of xAI credentials.
 pub const DESTINATION: &str = "xai";
 
@@ -57,12 +59,7 @@ impl Capability for XaiCapability {
 
     fn validate(&self, view: RequestView<'_>) -> codec::Result<()> {
         match view.operation {
-            Operation::Generate | Operation::Compact => validate_xai(view),
-            // A count is valid exactly when the generation it projects is.
-            Operation::CountTokens => validate_xai(RequestView {
-                operation: Operation::Generate,
-                ..view
-            }),
+            Operation::Generate | Operation::Compact | Operation::CountTokens => validate_xai(view),
             Operation::Media(media) => crate::xai_media::check(view, media),
             Operation::AlphaSearch => Err(codec::Error::Unsupported),
         }
@@ -180,14 +177,26 @@ impl Execute for XaiExecutor {
         })
     }
 
-    /// xAI has no Responses count endpoint, so cooker refuses token counts.
     async fn count_tokens(
         &self,
-        _attempt: &Attempt<'_>,
-        _request: &mut Request<'_>,
-        _streams: Streams<'_>,
+        attempt: &Attempt<'_>,
+        request: &mut Request<'_>,
+        streams: Streams<'_>,
     ) -> Result<Counted<XaiIngress>, ExecError> {
-        Err(crate::pipeline::local_count_refused())
+        let call = Call::new(attempt, request)?;
+        let upload = encode(&request.validated(), true, streams.request)?;
+        // Count only the supplied history, not reasoning replayed by the gateway.
+        let prepared = call.shape(&upload, None, true)?;
+        let shaped = call.rules(Format::Codex, &upload, prepared.body)?;
+        let (body, overhead) = count::upload(&shaped);
+        let url = xai::endpoint(&xai::compact_base_url(attempt.credential), "/tokenize-text");
+        let upstream = self.send(&call, url, call.headers("", false, false), body).await?;
+        Ok(Counted::Upstream(Upstream {
+            status: upstream.status,
+            headers: upstream.headers,
+            body: upstream.body,
+            ingress: XaiIngress::Count(Box::new(count::Ingress::new(attempt.identity, overhead))),
+        }))
     }
 
     /// `executeCompactRequest` on the official API; a success clears the session's replay.

@@ -104,7 +104,17 @@ pub fn validate_xai(view: RequestView<'_>) -> Result<()> {
             }
         }
     }
-    validate(view, "xai")
+    // Count the same translated request that generation would send.
+    validate(
+        RequestView {
+            operation: match view.operation {
+                Operation::CountTokens => Operation::Generate,
+                operation => operation,
+            },
+            ..view
+        },
+        "xai",
+    )
 }
 
 /// Responses semantics with the isolated Codex request controls enabled.

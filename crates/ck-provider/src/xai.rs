@@ -137,7 +137,7 @@ pub(crate) fn chat_base_url(c: &Credential) -> String {
     CLI_CHAT_PROXY_BASE_URL.to_owned()
 }
 
-/// `xaiCompactBaseURL`: the chat proxy has no `/responses/compact`.
+/// Compaction and tokenization use the native API instead of the chat proxy.
 pub(crate) fn compact_base_url(c: &Credential) -> String {
     let (_, base) = creds(c);
     if base.is_empty() || is_cli_chat_proxy(&base) {

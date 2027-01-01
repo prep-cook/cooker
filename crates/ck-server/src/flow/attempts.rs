@@ -572,9 +572,12 @@ impl Run<'_> {
             && (self.call.socket.is_none() || self.router_tokens.is_some() || !Executors::upstream_socket(credential))
             && ck_provider::xai_exec::is_compaction_trigger(&self.call.body);
         let compact = (operation == Operation::Compact || trigger).then(|| classify::compact_class(error));
-        let neutral = !action.force_cooldown
-            && (compact == Some(classify::CompactClass::Unsupported)
-                || (operation == Operation::CountTokens && classify::is_count_endpoint_missing(error, upstream)));
+        let counting = operation == Operation::CountTokens;
+        // A tokenizer refusal says nothing about whether generation will work.
+        let neutral = (counting && credential.provider == ck_provider::xai::PROVIDER)
+            || (!action.force_cooldown
+                && (compact == Some(classify::CompactClass::Unsupported)
+                    || (counting && classify::is_count_endpoint_missing(error, upstream))));
         let classified = candidate::classify(error, credential, &self.rules);
         let outcome = if neutral {
             Selected::Neutral(classified)
