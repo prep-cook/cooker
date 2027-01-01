@@ -94,6 +94,25 @@ fn request_faults_follow_go_status_and_body_rules() {
 #[test]
 fn special_classifiers_match_go() {
     assert!(is_model_support(404, "The model is not supported for this account"));
+    let google = |message: &str| format!(r#"{{"error":{{"code":404,"message":"{message}","status":"NOT_FOUND"}}}}"#);
+    for message in [
+        "This model models/gemini-2.5-pro is no longer available to new users. Please update your code to use models/gemini-3.8-flash.",
+        "This model models/gemini-3-pro-preview is no longer available. Please update your code.",
+    ] {
+        assert!(is_model_support(404, &google(message)), "{message}");
+    }
+    assert!(!is_model_support(
+        404,
+        &google("The file models/a is no longer available")
+    ));
+    let mut error = ExecError::local(
+        404,
+        FailureScope::Request,
+        google("This model models/a is no longer available."),
+    );
+    assert!(is_request_invalid(&error));
+    error.upstream = true;
+    assert!(!is_request_invalid(&error) && !skips_cooldown(&error));
     assert!(!is_model_support(500, "model not supported"));
     assert!(!is_model_support(
         500,

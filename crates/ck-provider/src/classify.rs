@@ -7,6 +7,7 @@
 
 use crate::codex_response::plan_lacks_model;
 use crate::exec::{ExecError, FailureScope};
+use crate::google_wire::withdrawn;
 use crate::gostr::GoStr;
 use serde_json::{Map, Value};
 
@@ -208,7 +209,9 @@ fn refuses_model(text: &str) -> bool {
         "the requested model is not supported",
         "the model is not supported for this account",
     ];
-    let whole = |message: &str| MESSAGES.contains(&trim_sentence(message).as_str()) || plan_lacks_model(message);
+    let whole = |message: &str| {
+        MESSAGES.contains(&trim_sentence(message).as_str()) || plan_lacks_model(message) || withdrawn(message)
+    };
     match json_body(text) {
         Some(body) => {
             states(&body, "model_not_supported")
@@ -271,12 +274,13 @@ pub fn is_cloudflare(status: u16, text: &str) -> bool {
 
 /// `isRequestInvalidError`: never failed over, never cooled.
 pub fn is_request_invalid(e: &ExecError) -> bool {
-    if explicit_request_scoped(e) {
-        return true;
-    }
     let status = go_status(e);
     let text = error_text(e);
-    if is_cloudflare(status, &text) || is_invalid_grant(status, &text) || is_model_support(status, &text) {
+    let no_model = is_model_support(status, &text);
+    if explicit_request_scoped(e) {
+        return !(e.upstream && no_model);
+    }
+    if is_cloudflare(status, &text) || is_invalid_grant(status, &text) || no_model {
         return false;
     }
     is_request_fault(status, &text)
