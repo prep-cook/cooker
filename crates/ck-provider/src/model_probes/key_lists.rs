@@ -361,6 +361,7 @@ fn openai_chat(id: &str) -> bool {
                 part,
                 "audio"
                     | "realtime"
+                    | "live"
                     | "transcribe"
                     | "tts"
                     | "embedding"
