@@ -1,4 +1,5 @@
 use super::*;
+use ck_provider::registry::ThinkingSupport;
 
 #[test]
 fn rfc3339_matches_go() {
@@ -15,6 +16,10 @@ fn list_shapes_follow_go_marshal() {
         owned_by: "openai".into(),
         created: 5,
         display_name: "B".into(),
+        thinking: Some(ThinkingSupport {
+            levels: vec!["low".into(), "max".into()],
+            ..ThinkingSupport::default()
+        }),
         ..Spec::default()
     };
     let claude = Spec {
@@ -26,7 +31,7 @@ fn list_shapes_follow_go_marshal() {
     };
     assert_eq!(
         gojson::sorted(&openai_list([&spec].into_iter(), None)),
-        r#"{"data":[{"created":5,"id":"gpt-x","object":"model","owned_by":"openai"}],"object":"list"}"#
+        r#"{"data":[{"created":5,"id":"gpt-x","object":"model","owned_by":"openai","thinking":{"levels":["low","max"]}}],"object":"list"}"#
     );
     let config = Config::parse("metadata: {chain: []}").unwrap();
     let shown = ClaudeShown {
@@ -36,8 +41,26 @@ fn list_shapes_follow_go_marshal() {
     };
     assert_eq!(
         claude_list([&spec, &claude].into_iter(), &shown, None),
-        Ok(Some(r#"{"data":[{"created_at":"1970-01-01T00:00:00Z","display_name":"A","id":"claude-a","max_input_tokens":10,"max_tokens":64000,"object":"model","owned_by":"anthropic","type":"model"},{"created_at":"1970-01-01T00:00:05Z","display_name":"B","id":"claude-fable-5-dd-x-tpg","max_input_tokens":200000,"max_tokens":64000,"object":"model","owned_by":"openai","type":"model"}],"first_id":"claude-a","has_more":false,"last_id":"claude-fable-5-dd-x-tpg"}"#.to_owned()))
+        Ok(Some(r#"{"data":[{"created_at":"1970-01-01T00:00:00Z","display_name":"A","id":"claude-a","max_input_tokens":10,"max_tokens":64000,"object":"model","owned_by":"anthropic","type":"model"},{"created_at":"1970-01-01T00:00:05Z","display_name":"B","id":"claude-fable-5-dd-x-tpg","max_input_tokens":200000,"max_tokens":64000,"object":"model","owned_by":"openai","thinking":{"levels":["low","max"]},"type":"model"}],"first_id":"claude-a","has_more":false,"last_id":"claude-fable-5-dd-x-tpg"}"#.to_owned()))
     );
+    // The operator's override replaces or clears the levels in both formats.
+    for (names, thinking) in [("[high]", Some(json!({ "levels": ["high"] }))), ("null", None)] {
+        let config = Config::parse(&format!(
+            "metadata: {{models: [{{match: \"gpt-*\", overrides: {{supported_reasoning_levels: {names}}}}}]}}"
+        ))
+        .unwrap();
+        let shown = ClaudeShown {
+            config: &config,
+            disable_cloaking: false,
+            detail: None,
+        };
+        let page = claude_list([&spec].into_iter(), &shown, None).unwrap().unwrap();
+        let page: Value = serde_json::from_str(&page).unwrap();
+        let openai = openai_list([&spec].into_iter(), Some(&config));
+        for list in [page, openai] {
+            assert_eq!(list["data"][0].get("thinking"), thinking.as_ref(), "{names}");
+        }
+    }
 }
 
 #[test]
