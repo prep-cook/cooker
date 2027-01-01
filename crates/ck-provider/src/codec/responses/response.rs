@@ -49,7 +49,7 @@ impl Ingress {
         mode: BodyMode,
         limit: u64,
     ) -> Result<Self> {
-        if operation == Operation::CountTokens || (operation == Operation::Compact && mode == BodyMode::Streaming) {
+        if mode == BodyMode::Streaming && matches!(operation, Operation::CountTokens | Operation::Compact) {
             return Err(Error::Unsupported);
         }
         Self::with_mode(owner, identity, operation, mode, limit)

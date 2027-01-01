@@ -1,6 +1,6 @@
 //! The Codex executor over the internal stream: generation
 //! goes to `/responses` through the Responses request egress, a native compact is in
-//! [`compact`], and a token count is local (the Codex backend has no count endpoint).
+//! [`compact`], and only keys on the OpenAI API can count.
 //!
 //! The executor adjusts its own encoded upload, never the client body, in Go's order: the
 //! Codex backend's required members (`codex_upload`), the model suffix's thinking, the Codex
@@ -35,6 +35,7 @@ use crate::codex_upload::{Upload, configuration_update, text, utf8};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
 
 mod compact;
+mod count;
 
 #[cfg(test)]
 #[path = "codex_exec_bytes_tests.rs"]
@@ -65,12 +66,7 @@ impl Capability for CodexCapability {
 
     fn validate(&self, view: RequestView<'_>) -> codec::Result<()> {
         match view.operation {
-            Operation::Generate | Operation::Compact => CodexRequests.validate(view),
-            // A count is valid exactly when the generation it projects is.
-            Operation::CountTokens => CodexRequests.validate(RequestView {
-                operation: Operation::Generate,
-                ..view
-            }),
+            Operation::Generate | Operation::Compact | Operation::CountTokens => CodexRequests.validate(view),
             Operation::AlphaSearch => crate::codec::search::check_request(view.document),
             Operation::Media(Media::ImageGenerate | Media::ImageEdit) => {
                 // The tool's main model does not change what the body can express.
@@ -132,11 +128,11 @@ impl Execute for CodexExecutor {
 
     async fn count_tokens(
         &self,
-        _attempt: &Attempt<'_>,
-        _request: &mut Request<'_>,
-        _streams: Streams<'_>,
+        attempt: &Attempt<'_>,
+        request: &mut Request<'_>,
+        streams: Streams<'_>,
     ) -> Result<Counted<CodexIngress>, ExecError> {
-        Err(crate::pipeline::local_count_refused())
+        self.count_request(attempt, request, streams).await
     }
 
     async fn compact(
@@ -200,6 +196,7 @@ impl CodexExecutor {
         request: &Request<'_>,
     ) -> Result<crate::proxy::Upstream, ExecError> {
         let usage = request.client.usage;
+        let counting = request.validated().view().operation == Operation::CountTokens;
         let generate = call != Call::Compact;
         let headers = request::http_headers(
             view,
@@ -208,11 +205,12 @@ impl CodexExecutor {
             &body.text,
             &body.base_model,
             body.cache.as_deref(),
-            generate,
+            generate && !counting,
         );
-        let (path, error_body) = match call {
-            Call::Stream => ("responses", ErrorBody::Strict),
-            Call::NonStream => ("responses", ErrorBody::Lossy),
+        let (path, error_body) = match (counting, call) {
+            (true, _) => ("responses/input_tokens", ErrorBody::Lossy),
+            (_, Call::Stream) => ("responses", ErrorBody::Strict),
+            (_, Call::NonStream) => ("responses", ErrorBody::Lossy),
             _ => ("responses/compact", ErrorBody::Lossy),
         };
         let url = format!("{}/{path}", view.base_url);

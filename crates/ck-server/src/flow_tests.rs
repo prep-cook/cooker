@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "flow/candidates_tests.rs"]
 mod candidate_tests;
+#[path = "flow_tests/codex_count.rs"]
+mod codex_count;
 #[path = "flow/credits_tests.rs"]
 mod credit_tests;
 #[path = "flow/router/tests.rs"]
