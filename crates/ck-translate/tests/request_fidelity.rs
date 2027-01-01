@@ -75,7 +75,7 @@ fn responses_tool_result_documents_keep_their_text() {
     let out = translate(P::Anthropic, P::Responses, &input(pdf.clone())).unwrap();
     assert_eq!(
         items(&out, "function_call_output")[0]["output"],
-        json!([{"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjQK"}])
+        json!([{"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjQK","filename":"document"}])
     );
     let mut titled = pdf;
     titled["title"] = json!("report");
@@ -84,8 +84,39 @@ fn responses_tool_result_documents_keep_their_text() {
         items(&out, "function_call_output")[0]["output"],
         json!([
             {"type":"input_text","text":"report"},
-            {"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjQK"}
+            {"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjQK","filename":"document"}
         ])
+    );
+}
+
+/// OpenAI and xAI refuse file data without a name, and a client's own name stays.
+#[test]
+fn responses_file_data_always_has_a_name() {
+    let pdf = "JVBERi0xLjQK";
+    let url = format!("data:application/pdf;base64,{pdf}");
+    let messages = json!({"model":"m","max_tokens":100,"messages":[{"role":"user","content":[
+        {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":pdf}}]}]});
+    let gemini =
+        json!({"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"application/pdf","data":pdf}}]}]});
+    let chat = |file: Value| json!({"model":"m","messages":[{"role":"user","content":[{"type":"file","file":file}]}]});
+    for (from, input, name) in [
+        (P::Anthropic, messages, "document"),
+        (P::Gemini, gemini, "document"),
+        (P::Chat, chat(json!({"file_data":url})), "document"),
+        (P::Chat, chat(json!({"file_data":url,"filename":"a.pdf"})), "a.pdf"),
+    ] {
+        let out = translate(from, P::Responses, &input).unwrap();
+        assert_eq!(
+            out["input"][0]["content"],
+            json!([{"type":"input_file","file_data":url,"filename":name}])
+        );
+    }
+    let linked = json!({"model":"m","max_tokens":100,"messages":[{"role":"user","content":[
+        {"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}]}]});
+    let out = translate(P::Anthropic, P::Responses, &linked).unwrap();
+    assert_eq!(
+        out["input"][0]["content"],
+        json!([{"type":"input_file","file_url":"https://example.com/a.pdf"}])
     );
 }
 

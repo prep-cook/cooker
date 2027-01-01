@@ -541,29 +541,7 @@ fn write_part(view: RequestView<'_>, part: usize, assistant: bool, e: &mut Encod
         return e.bytes(b"}");
     }
     if is(doc, part, "type", "image")? || is(doc, part, "type", "document")? {
-        let image = is(doc, part, "type", "image")?;
-        e.bytes(b"{\"type\":")?;
-        e.string(if image { "input_image" } else { "input_file" })?;
-        let source = doc.required(part, "source")?;
-        if is(doc, source, "kind", "uri")? {
-            e.bytes(b",")?;
-            e.string(if image { "image_url" } else { "file_url" })?;
-            e.bytes(b":")?;
-            doc.write(doc.required(source, "uri")?, e)?;
-        } else if is(doc, source, "kind", "file")? {
-            member(doc, source, "file_id", e)?;
-        } else if is(doc, source, "kind", "data")? {
-            e.bytes(b",")?;
-            e.string(if image { "image_url" } else { "file_data" })?;
-            e.bytes(b":")?;
-            let mime = doc.member(part, "mime")?;
-            view.media
-                .write_value(doc, doc.required(source, "ref")?, (mime, true), e)?;
-        } else {
-            return Err(Error::Unsupported);
-        }
-        member(doc, part, "detail", e)?;
-        member(doc, part, "filename", e)?;
+        write_media(view, part, e)?;
     } else {
         let refusal = is(doc, part, "type", "refusal")?;
         e.bytes(b"{\"type\":")?;
@@ -581,4 +559,38 @@ fn write_part(view: RequestView<'_>, part: usize, assistant: bool, e: &mut Encod
     }
     originals(doc, part, e, &[])?;
     e.bytes(b"}")
+}
+
+/// Writes the members of an image or document part, open at its end.
+fn write_media(view: RequestView<'_>, part: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+    let doc = view.document;
+    let image = is(doc, part, "type", "image")?;
+    e.bytes(b"{\"type\":")?;
+    e.string(if image { "input_image" } else { "input_file" })?;
+    let source = doc.required(part, "source")?;
+    if is(doc, source, "kind", "uri")? {
+        e.bytes(b",")?;
+        e.string(if image { "image_url" } else { "file_url" })?;
+        e.bytes(b":")?;
+        doc.write(doc.required(source, "uri")?, e)?;
+    } else if is(doc, source, "kind", "file")? {
+        member(doc, source, "file_id", e)?;
+    } else if is(doc, source, "kind", "data")? {
+        e.bytes(b",")?;
+        e.string(if image { "image_url" } else { "file_data" })?;
+        e.bytes(b":")?;
+        let mime = doc.member(part, "mime")?;
+        view.media
+            .write_value(doc, doc.required(source, "ref")?, (mime, true), e)?;
+    } else {
+        return Err(Error::Unsupported);
+    }
+    member(doc, part, "detail", e)?;
+    if doc.member(part, "filename")?.is_some() {
+        member(doc, part, "filename", e)?;
+    } else if !image && is(doc, source, "kind", "data")? {
+        // OpenAI and xAI refuse file data without a name; Messages and Gemini have none to give.
+        e.bytes(b",\"filename\":\"document\"")?;
+    }
+    Ok(())
 }
