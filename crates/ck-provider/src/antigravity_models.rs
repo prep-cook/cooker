@@ -22,18 +22,15 @@ pub(super) async fn probe(
     let url = format!("{base}{MODELS_PATH}");
     let body = Some(Bytes::from_static(b"{}"));
     let Ok(answer) = proxy::request(client, wreq::Method::POST, &url, headers, body, Some(timeout)).await else {
-        return Err(ProbeError::Transient);
-    };
-    if matches!(answer.status, 401 | 403) {
-        return Err(ProbeError::AuthError);
-    }
-    let Ok(body) = proxy::read_all(answer.body, usize::MAX, false).await else {
-        return Err(ProbeError::Transient);
+        return Err(ProbeError::Request);
     };
     if !(200..300).contains(&answer.status) {
-        return Err(ProbeError::Transient);
+        return Err(ProbeError::Http(answer.status));
     }
-    parse(&body).ok_or(ProbeError::Transient)
+    let body = proxy::read_all(answer.body, usize::MAX, false)
+        .await
+        .map_err(|_| ProbeError::Body)?;
+    parse(&body).ok_or(ProbeError::InvalidList)
 }
 
 pub(super) fn parse(body: &[u8]) -> Option<ProbedModels> {

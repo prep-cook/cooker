@@ -204,7 +204,7 @@ async fn xai_unites_api_and_chat_but_keeps_aliases_out_of_the_list() {
     assert_eq!(new.thinking.as_ref().unwrap().levels, ["high"]);
     set_probed_models(&c.id, None);
     let empty = upstream(|_| Reply::Answer(200, r#"{"data":[]}"#)).await;
-    assert_eq!(query(empty.base).await, Err(ProbeError::Transient));
+    assert_eq!(query(empty.base).await, Err(ProbeError::NoReadableEntries));
 }
 
 #[tokio::test]

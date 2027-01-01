@@ -18,6 +18,7 @@ fn executors() -> crate::Executors {
     }
 }
 
+mod keys;
 mod registered;
 mod sign_ins;
 
@@ -32,7 +33,7 @@ async fn until(done: impl Fn() -> bool) {
     panic!("the probe never landed");
 }
 
-/// What the mock answers a request with the given `Authorization` header and path.
+/// What the mock answers a request with the given credential header and path.
 #[derive(Clone)]
 enum Reply {
     Answer(u16, &'static str),
@@ -68,7 +69,7 @@ async fn routed(reply: impl Fn(&str, &str) -> Reply + Send + Sync + 'static) -> 
             tokio::spawn(async move {
                 let (read, mut write) = socket.into_split();
                 let mut reader = BufReader::new(read);
-                let (mut head, mut length, mut authorization) = (String::new(), 0, String::new());
+                let (mut head, mut length, mut credential) = (String::new(), 0, String::new());
                 let mut path = String::new();
                 loop {
                     let mut line = String::new();
@@ -79,8 +80,10 @@ async fn routed(reply: impl Fn(&str, &str) -> Reply + Send + Sync + 'static) -> 
                     if let Some(v) = lower.strip_prefix("content-length:") {
                         length = v.trim().parse().unwrap_or(0);
                     }
-                    if lower.starts_with("authorization:") {
-                        authorization = line["authorization:".len()..].trim().to_owned();
+                    if let Some((name, _)) = lower.split_once(':')
+                        && matches!(name, "authorization" | "x-api-key" | "x-goog-api-key")
+                    {
+                        credential = line[name.len() + 1..].trim().to_owned();
                     }
                     if head.is_empty() {
                         path = line.split(' ').nth(1).unwrap_or_default().to_owned();
@@ -94,7 +97,7 @@ async fn routed(reply: impl Fn(&str, &str) -> Reply + Send + Sync + 'static) -> 
                 let _ = reader.read_exact(&mut body).await;
                 counter.fetch_add(1, Ordering::SeqCst);
                 *lock(&sink) = format!("{head}{}", String::from_utf8_lossy(&body));
-                let mut answer = reply(&authorization, &path);
+                let mut answer = reply(&credential, &path);
                 if let Reply::Gated(gate, status, body) = answer {
                     gate.notified().await;
                     answer = Reply::Answer(status, body);
@@ -166,6 +169,7 @@ async fn fetch(caps: &Capabilities, credential: &Credential, proxy: &str) -> Opt
         ProbeKey::new(credential, proxy, 0),
     )
     .await
+    .ok()
     .map(|(models, _)| models)
 }
 
@@ -470,5 +474,8 @@ async fn probes_time_out() {
         "{elapsed:?}"
     );
     // A timeout is a transient failure: cached for a minute.
-    assert_eq!(caps.cached(&ProbeKey::new(&c, "", 0), caps.now()), Some(None));
+    assert!(matches!(
+        caps.cached(&ProbeKey::new(&c, "", 0), caps.now()),
+        Some(Err(ProbeError::Timeout | ProbeError::Body))
+    ));
 }

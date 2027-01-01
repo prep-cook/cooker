@@ -1,0 +1,21 @@
+{
+  "models": [
+    {"name": "models/gemini-live-1", "version": "gemini-live-1", "displayName": "Gemini Live 1", "inputTokenLimit": 131072, "outputTokenLimit": 65536},
+    {"name": "models/gemini-3.8-live", "version": "3.1-flash-live-03-2026", "displayName": "Gemini 3.8 Live", "inputTokenLimit": 131072, "outputTokenLimit": 65536, "supportedGenerationMethods": ["bidiGenerateContent"]},
+    {"name": "models/gemini-embedding-001", "version": "001", "displayName": "Gemini Embedding 001", "inputTokenLimit": 2048, "outputTokenLimit": 1, "supportedGenerationMethods": ["embedContent", "countTextTokens", "countTokens", "asyncBatchEmbedContent"]},
+    {"name": "models/gemini-2.5-flash-native-audio-latest", "version": "Gemini 2.5 Flash Native Audio Latest", "displayName": "Gemini 2.5 Flash Native Audio Latest", "inputTokenLimit": 131072, "outputTokenLimit": 8192, "supportedGenerationMethods": ["countTokens", "bidiGenerateContent"]},
+    {"name": "models/gemini-decision-1", "version": "gemini-decision-1", "displayName": "Gemini Decision 1", "inputTokenLimit": 262144, "outputTokenLimit": 1, "supportedGenerationMethods": ["createDecision"]},
+    {"name": "models/aqa", "version": "001", "displayName": "Model that performs Attributed Question Answering.", "inputTokenLimit": 7168, "outputTokenLimit": 1024, "supportedGenerationMethods": ["generateAnswer"]},
+    {"name": "models/gemini-2.5-flash-preview-tts", "version": "gemini-2.5-flash-exp-tts-2025-05-19", "displayName": "Gemini 2.5 Flash Preview TTS", "inputTokenLimit": 8192, "outputTokenLimit": 16384, "supportedGenerationMethods": ["countTokens", "generateContent"]},
+    {"name": "models/gemini-3.1-flash-tts-preview", "version": "3.1-flash-tts-preview", "displayName": "Gemini 3.1 Flash TTS Preview", "inputTokenLimit": 8192, "outputTokenLimit": 16384, "supportedGenerationMethods": ["generateContent", "countTokens", "batchGenerateContent"]},
+    {"name": "models/gemini-3.5-transcribe", "version": "3.5-transcribe-08-2026", "displayName": "Gemini 3.5 Transcribe", "inputTokenLimit": 98304, "outputTokenLimit": 32768, "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    {"name": "models/gemini-robotics-er-2-preview", "version": "2-preview", "displayName": "Gemini Robotics-ER 2 Preview", "inputTokenLimit": 131072, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens", "createCachedContent", "batchGenerateContent"]},
+    {"name": "models/gemini-2.5-computer-use-preview-10-2025", "version": "Gemini 2.5 Computer Use Preview 10-2025", "displayName": "Gemini 2.5 Computer Use Preview 10-2025", "inputTokenLimit": 131072, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    {"name": "models/gemini-3.1-pro-preview-customtools", "version": "3.1-pro-preview-01-2026", "displayName": "Gemini 3.1 Pro Preview Custom Tools", "inputTokenLimit": 1048576, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens", "createCachedContent", "batchGenerateContent"]},
+    {"name": "models/gemini-pro-latest", "version": "Gemini Pro Latest", "displayName": "Gemini Pro Latest", "inputTokenLimit": 1048576, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens", "createCachedContent", "batchGenerateContent"]},
+    {"name": "models/lyria-3-clip-preview", "version": "lyria-3-clip-preview", "displayName": "Lyria 3 Clip Preview", "inputTokenLimit": 1048576, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    {"name": "models/gemini-2.5-flash", "version": "001", "displayName": "Gemini 2.5 Flash", "inputTokenLimit": 1048576, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent", "countTokens", "createCachedContent", "batchGenerateContent"]},
+    {"name": "models/gemma-4-31b-it", "version": "001", "displayName": "Gemma 4 31B IT", "inputTokenLimit": 262144, "outputTokenLimit": 32768, "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    {"name": "models/gemini-2.5-flash-image", "version": "2.0", "displayName": "Nano Banana", "inputTokenLimit": 32768, "outputTokenLimit": 32768, "supportedGenerationMethods": ["generateContent", "countTokens", "batchGenerateContent"]}
+  ]
+}

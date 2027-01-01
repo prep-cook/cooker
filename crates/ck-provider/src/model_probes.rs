@@ -1,5 +1,5 @@
-//! Background model discovery for signed-in accounts.
-//! Each account refreshes on its own schedule or when its credential or proxy changes.
+//! Background model discovery for provider credentials.
+//! Each credential refreshes on its own schedule or when its credential or proxy changes.
 //! Until a probe succeeds, the registry keeps the built-in list or the last good answer.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +18,9 @@ use tokio::time::Instant;
 #[path = "antigravity_models.rs"]
 mod antigravity;
 mod discovery;
+pub(crate) mod key_lists;
+
+use key_lists::Directory;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -25,7 +28,7 @@ const FAILURE_TTL: Duration = Duration::from_secs(60);
 const FAST_RETRIES: u8 = 3;
 
 // A cache hit after a token renewal must not postpone the next refresh.
-type Answer = Option<(Arc<ProbedModels>, Instant)>;
+type Answer = Result<(Arc<ProbedModels>, Instant), ProbeError>;
 type TokenHash = [u8; 32];
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ProbeKey {
@@ -46,24 +49,32 @@ impl ProbeKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProbeError {
-    AuthError,
-    Transient,
+    Http(u16),
+    Request,
+    Body,
+    InvalidList,
+    NoReadableEntries,
+    Pagination,
+    Timeout,
+    MissingToken,
 }
 
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// A rejected probe applies only to the access token it used.
-type Shared = Result<Answer, TokenHash>;
+type Shared = Result<Answer, (TokenHash, ProbeError)>;
 
 /// Probe results and in-flight requests scoped by account, base URL and proxy.
 struct Capabilities {
     clock: Clock,
     timeout: Duration,
     cache: Mutex<HashMap<ProbeKey, (Answer, Instant)>>,
-    failures: Mutex<HashMap<(ProbeKey, TokenHash), Instant>>,
+    failures: Mutex<HashMap<(ProbeKey, TokenHash), (ProbeError, Instant)>>,
     flights: Mutex<HashMap<ProbeKey, Arc<tokio::sync::OnceCell<Shared>>>>,
     #[cfg(test)]
     in_flight: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    key_origin: Option<String>,
 }
 
 impl Default for Capabilities {
@@ -82,6 +93,8 @@ impl Capabilities {
             flights: Mutex::default(),
             #[cfg(test)]
             in_flight: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            key_origin: None,
         }
     }
 
@@ -91,7 +104,7 @@ impl Capabilities {
 
     fn purge(&self, now: Instant) {
         lock(&self.cache).retain(|_, (_, expires)| now < *expires);
-        lock(&self.failures).retain(|_, expires| now < *expires);
+        lock(&self.failures).retain(|_, (_, expires)| now < *expires);
     }
 
     fn cached(&self, key: &ProbeKey, now: Instant) -> Option<Answer> {
@@ -101,20 +114,29 @@ impl Capabilities {
             .map(|(answer, _)| answer.clone())
     }
 
+    fn rejected(&self, key: &(ProbeKey, TokenHash), now: Instant) -> Option<ProbeError> {
+        lock(&self.failures)
+            .get(key)
+            .filter(|(_, expires)| now < *expires)
+            .map(|(error, _)| *error)
+    }
+
     async fn fetch(&self, client: &wreq::Client, credential: &Credential, cfg: &Config, key: ProbeKey) -> Answer {
-        let token = credential
-            .str("access_token")
-            .map(str::trim)
-            .filter(|token| !token.is_empty())?;
+        let directory = Directory::for_key(credential);
+        let token = if directory.is_some() {
+            credential.attributes.get("api_key").map(String::as_str)
+        } else {
+            credential.str("access_token")
+        }
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or(ProbeError::MissingToken)?;
         let token_hash = Sha256::digest(token.as_bytes()).into();
         let failure_key = (key.clone(), token_hash);
         loop {
             let now = self.now();
-            if lock(&self.failures)
-                .get(&failure_key)
-                .is_some_and(|expires| now < *expires)
-            {
-                return None;
+            if let Some(error) = self.rejected(&failure_key, now) {
+                return Err(error);
             }
             if let Some(answer) = self.cached(&key, now) {
                 return answer;
@@ -133,7 +155,7 @@ impl Capabilities {
             self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             match result {
                 Ok(answer) => return answer.clone(),
-                Err(probed) if *probed == token_hash => return None,
+                Err((probed, error)) if *probed == token_hash => return Err(*error),
                 // A newer token can try again if the probe used an older one.
                 Err(_) => continue,
             }
@@ -150,16 +172,19 @@ impl Capabilities {
     ) -> Shared {
         let (key, token_hash) = failure_key;
         let now = self.now();
-        if lock(&self.failures)
-            .get(failure_key)
-            .is_some_and(|expires| now < *expires)
-        {
-            return Err(*token_hash);
+        if let Some(error) = self.rejected(failure_key, now) {
+            return Err((*token_hash, error));
         }
         if let Some(answer) = self.cached(key, now) {
             return Ok(answer);
         }
         let probe = async {
+            if let Some(directory) = Directory::for_key(credential) {
+                let origin = directory.origin();
+                #[cfg(test)]
+                let origin = self.key_origin.as_deref().unwrap_or(origin);
+                return directory.probe(client, origin, token).await;
+            }
             match credential.provider.as_str() {
                 "codex" => discovery::codex(client, &key.base, credential, cfg).await,
                 "xai" => discovery::xai(client, &key.base, credential, token).await,
@@ -168,18 +193,15 @@ impl Capabilities {
         };
         let result = tokio::time::timeout(self.timeout, probe)
             .await
-            .unwrap_or(Err(ProbeError::Transient));
+            .unwrap_or(Err(ProbeError::Timeout));
         let now = self.now();
         self.purge(now);
-        if let Err(status) = result {
-            tracing::debug!(?status, provider = %credential.provider, "model probe failed");
-            if status == ProbeError::AuthError {
-                lock(&self.failures).insert(failure_key.clone(), now + FAILURE_TTL);
-                return Err(*token_hash);
-            }
+        if let Err(error @ ProbeError::Http(401 | 403)) = result {
+            lock(&self.failures).insert(failure_key.clone(), (error, now + FAILURE_TTL));
+            return Err((*token_hash, error));
         }
-        let answer = result.ok().map(|models| (Arc::new(models), now));
-        let ttl = if answer.is_some() { CACHE_TTL } else { FAILURE_TTL };
+        let answer = result.map(|models| (Arc::new(models), now));
+        let ttl = if answer.is_ok() { CACHE_TTL } else { FAILURE_TTL };
         lock(&self.cache).insert(key.clone(), (answer.clone(), now + ttl));
         Ok(answer)
     }
@@ -190,7 +212,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn eligible(c: &Credential) -> bool {
-    c.provider == "antigravity" || (matches!(c.provider.as_str(), "codex" | "xai") && !is_api_key(c))
+    c.provider == "antigravity"
+        || (matches!(c.provider.as_str(), "codex" | "xai") && !is_api_key(c))
+        || Directory::for_key(c).is_some()
 }
 
 fn base_url(credential: &Credential) -> String {
@@ -203,6 +227,8 @@ fn base_url(credential: &Credential) -> String {
     .map(|url| url.trim().trim_end_matches('/'))
     .find(|url| !url.is_empty())
     .unwrap_or(match credential.provider.as_str() {
+        "claude" => crate::claude::DEFAULT_BASE_URL,
+        "gemini" => crate::gemini::DEFAULT_BASE_URL,
         "codex" => crate::codex::DEFAULT_BASE_URL,
         "xai" => crate::xai_auth::DEFAULT_API_BASE_URL,
         _ => BASE_URL_DAILY,
@@ -221,6 +247,7 @@ struct Registration {
     // No deadline while a probe is in flight.
     due: Option<Instant>,
     retries: u8,
+    warned: bool,
 }
 
 pub struct Probes {
@@ -298,6 +325,7 @@ impl Probes {
                 continue;
             }
             let retries = unchanged.map_or(0, |r| r.retries);
+            let warned = previous.is_some_and(|r| r.warned);
             let ticket = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let account = AccountId::of(credential);
             let generation = previous
@@ -306,7 +334,8 @@ impl Probes {
             let key = ProbeKey::new(credential, &proxy_url, generation);
             let proxy = Proxy::parse(&proxy_url);
             let client = match credential.provider.as_str() {
-                "codex" => executors.codex.transport.for_url(
+                "gemini" => executors.google.gemini.client(credential, cfg),
+                "codex" if !is_api_key(credential) => executors.codex.transport.for_url(
                     &key.base,
                     &proxy,
                     cfg.codex_keep_alive(),
@@ -326,6 +355,7 @@ impl Probes {
                     ticket,
                     due: None,
                     retries,
+                    warned,
                 },
             );
             let (probes, credential, cfg) = (self.clone(), credential.clone(), cfg.clone());
@@ -342,15 +372,26 @@ impl Probes {
         let Some(r) = seen.get_mut(id).filter(|r| r.ticket == ticket) else {
             return;
         };
-        let due = if let Some((answer, received)) = answer {
-            set_probed_models(id, Some((r.account.clone(), answer)));
-            r.retries = 0;
-            received + self.interval
-        } else if r.retries < FAST_RETRIES {
-            r.retries += 1;
-            self.capabilities.now() + FAILURE_TTL
-        } else {
-            self.capabilities.now() + self.interval
+        let due = match answer {
+            Ok((answer, received)) => {
+                set_probed_models(id, Some((r.account.clone(), answer)));
+                r.warned = false;
+                r.retries = 0;
+                received + self.interval
+            }
+            Err(error) => {
+                if !r.warned {
+                    tracing::warn!(provider = %r.provider, credential = %id, ?error, "model probe failed");
+                    r.warned = true;
+                }
+                let delay = if r.retries < FAST_RETRIES {
+                    r.retries += 1;
+                    FAILURE_TTL
+                } else {
+                    self.interval
+                };
+                self.capabilities.now() + delay
+            }
         };
         r.due = Some(due);
         self.completed.notify_one();

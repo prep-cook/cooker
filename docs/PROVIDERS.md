@@ -40,6 +40,8 @@ The Interactions client route (`/v1beta/interactions`) returns 501.
 
 A `codex` or `xai` entry needs a `base-url`; without one its keys are not used. A `meta` key defaults to `https://api.meta.ai/v1`.
 
+The proxy reads each Claude, OpenAI or Gemini API key's model list in the background when the key uses its official endpoint and the entry has no `models` list. It uses the built-in list until a read succeeds and keeps the last good list after a failure. `excluded-models` still applies.
+
 xAI accounts and API keys serve text to speech (`grok-tts`) on `/v1/audio/speech` and [transcription](../api/audio.md) (`grok-stt`) on `/v1/audio/transcriptions`. Transcription sends a multipart request upstream; JSON payload rules do not apply.
 
 A finished xAI video is downloaded from the address that xAI names. The download fails with 502 when that address, or one it redirects to, is on a private network, unless the `base-url` is on a private network too; through a proxy, only an address written as an IP address or as `localhost` is checked.

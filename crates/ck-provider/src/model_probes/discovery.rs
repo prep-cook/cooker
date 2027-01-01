@@ -9,7 +9,7 @@ use crate::xai_auth::{CLI_CHAT_PROXY_BASE_URL, DEFAULT_API_BASE_URL};
 use ck_config::Config;
 use serde::Deserialize;
 
-async fn get<T: serde::de::DeserializeOwned>(
+pub(super) async fn get<T: serde::de::DeserializeOwned>(
     client: &wreq::Client,
     url: &str,
     headers: GoHeaders,
@@ -17,19 +17,17 @@ async fn get<T: serde::de::DeserializeOwned>(
     const MAX_BYTES: usize = 8 << 20;
     let response = proxy::request_once(client, wreq::Method::GET, url, headers, None, None)
         .await
-        .map_err(|_| ProbeError::Transient)?;
-    match response.status {
-        401 | 403 => return Err(ProbeError::AuthError),
-        200..=299 => (),
-        _ => return Err(ProbeError::Transient),
+        .map_err(|_| ProbeError::Request)?;
+    if !(200..300).contains(&response.status) {
+        return Err(ProbeError::Http(response.status));
     }
     let bytes = proxy::read_all(response.body, MAX_BYTES + 1, false)
         .await
-        .map_err(|_| ProbeError::Transient)?;
+        .map_err(|_| ProbeError::Body)?;
     if bytes.len() > MAX_BYTES {
-        return Err(ProbeError::Transient);
+        return Err(ProbeError::Body);
     }
-    serde_json::from_slice(&bytes).map_err(|_| ProbeError::Transient)
+    serde_json::from_slice(&bytes).map_err(|_| ProbeError::InvalidList)
 }
 
 #[derive(Deserialize)]
@@ -79,7 +77,7 @@ pub(super) async fn codex(
     for row in rows.models {
         let id = row.slug.trim();
         if id.is_empty() {
-            return Err(ProbeError::Transient);
+            return Err(ProbeError::InvalidList);
         }
         answer.available.insert(id.to_owned());
         if row.visibility != "list" {
@@ -100,7 +98,7 @@ pub(super) async fn codex(
         });
     }
     if answer.available.is_empty() {
-        return Err(ProbeError::Transient);
+        return Err(ProbeError::NoReadableEntries);
     }
     Ok(answer)
 }
@@ -156,13 +154,13 @@ pub(super) async fn xai_lists(
         let headers = crate::xai::headers_for(credential, (token, false, ""), (&http::HeaderMap::new(), None), cli);
         let rows: XaiList = get(client, &format!("{base}/models"), headers).await?;
         if rows.data.is_empty() {
-            return Err(ProbeError::Transient);
+            return Err(ProbeError::NoReadableEntries);
         }
         for row in rows.data {
-            let id = row.model.or(row.id).ok_or(ProbeError::Transient)?;
+            let id = row.model.or(row.id).ok_or(ProbeError::InvalidList)?;
             let id = id.trim();
             if id.is_empty() {
-                return Err(ProbeError::Transient);
+                return Err(ProbeError::InvalidList);
             }
             answer.available.insert(id.into());
             for alias in row.aliases.into_iter().flatten() {
