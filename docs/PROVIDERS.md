@@ -40,7 +40,9 @@ The Interactions client route (`/v1beta/interactions`) returns 501.
 
 A `codex` or `xai` entry needs a `base-url`; without one its keys are not used. A `meta` key defaults to `https://api.meta.ai/v1`.
 
-The proxy reads each Claude, OpenAI or Gemini API key's model list in the background when the key uses its official endpoint and the entry has no `models` list. It uses the built-in list until a read succeeds and keeps the last good list after a failure. `excluded-models` still applies.
+The proxy reads each Claude, OpenAI, Gemini or Meta API key's model list in the background when the key uses its official endpoint and the entry has no `models` list. It uses the built-in list until a read succeeds and keeps the last good list after a failure. `excluded-models` still applies.
+
+For Meta, the proxy lists and routes the built-in models named in the key's list, plus new chat models.
 
 xAI accounts and API keys serve text to speech (`grok-tts`) on `/v1/audio/speech` and [transcription](../api/audio.md) (`grok-stt`) on `/v1/audio/transcriptions`. Transcription sends a multipart request upstream; JSON payload rules do not apply.
 
@@ -117,6 +119,8 @@ For a Codex (`codex`) or xAI (`xai`) sign-in, the proxy reads the account's mode
 - xAI: the proxy combines `GET https://api.x.ai/v1/models` and `GET https://cli-chat-proxy.grok.com/v1/models`. The proxy registers main IDs from either list. It accepts provider aliases without listing them and sends the main ID upstream. Listed models and operator aliases take precedence. The proxy keeps `grok-tts`, `grok-voice-tts-1.0` and `grok-imagine-image-quality` even though neither endpoint lists them.
 
 Both providers use the account's proxy. With a custom `base_url`, the proxy asks only that address for `/models`.
+
+The proxy also reads the list for a Meta sign-in when the account has a minted key for `https://api.meta.ai/v1` and no `models` override.
 
 A GitHub Copilot account (`copilot`) can sign in from the dashboard's API, the TUI or `cooker --copilot-login`. Its token is renewed five minutes before it expires, and an account whose GitHub token is refused has to sign in again.
 

@@ -8,6 +8,7 @@ use url::Url;
 
 use super::discovery::get;
 use super::{Credential, ProbeError, ProbedModels, is_api_key};
+use crate::meta_auth::DEFAULT_API_BASE_URL;
 use crate::proxy::GoHeaders;
 use crate::registry::{ThinkingSupport, dynamic::Spec};
 
@@ -18,11 +19,20 @@ pub(crate) enum Directory {
     Claude,
     OpenAi { responses: bool },
     Gemini,
+    Meta,
 }
 
 impl Directory {
     pub(crate) fn for_key(c: &Credential) -> Option<Self> {
-        if !is_api_key(c) || c.metadata.contains_key("models") || !c.attributes.contains_key("api_key") {
+        if c.metadata.contains_key("models") {
+            return None;
+        }
+        if c.provider == crate::meta::PROVIDER {
+            let (base, key) = crate::meta::credential_parts(c);
+            return (!key.is_empty() && base.strip_suffix('/').unwrap_or(base) == DEFAULT_API_BASE_URL)
+                .then_some(Self::Meta);
+        }
+        if !is_api_key(c) || !c.attributes.contains_key("api_key") {
             return None;
         }
         let base = c
@@ -38,7 +48,7 @@ impl Directory {
             }
             _ => return None,
         };
-        let origin = directory.origin();
+        let origin = directory.base_url();
         (base.is_empty() && path.is_empty()
             || base
                 .strip_suffix(path)
@@ -51,23 +61,27 @@ impl Directory {
             Self::Claude => "claude",
             Self::OpenAi { .. } => "openai",
             Self::Gemini => "gemini",
+            Self::Meta => crate::meta::PROVIDER,
         }
     }
 
-    pub(super) fn origin(self) -> &'static str {
+    pub(super) fn base_url(self) -> &'static str {
         match self {
             Self::Claude => crate::claude::DEFAULT_BASE_URL,
             Self::OpenAi { .. } => OPENAI_ORIGIN,
             Self::Gemini => crate::gemini::DEFAULT_BASE_URL,
+            Self::Meta => DEFAULT_API_BASE_URL,
         }
     }
 
-    pub(super) async fn probe(
-        self,
-        client: &wreq::Client,
-        origin: &str,
-        key: &str,
-    ) -> Result<ProbedModels, ProbeError> {
+    pub(super) fn key(self, c: &Credential) -> Option<&str> {
+        match self {
+            Self::Meta => Some(crate::meta::credential_parts(c).1),
+            _ => c.attributes.get("api_key").map(String::as_str),
+        }
+    }
+
+    pub(super) async fn probe(self, client: &wreq::Client, base: &str, key: &str) -> Result<ProbedModels, ProbeError> {
         let mut headers = GoHeaders::new();
         let mut answer = ProbedModels {
             provider: self.provider(),
@@ -77,15 +91,19 @@ impl Directory {
             Self::Claude => {
                 headers.set("x-api-key", key);
                 headers.set("anthropic-version", "2023-06-01");
-                claude(client, origin, headers, &mut answer).await?
+                claude(client, base, headers, &mut answer).await?
             }
             Self::OpenAi { responses } => {
                 headers.set("authorization", format!("Bearer {key}"));
-                openai(client, origin, headers, &mut answer, responses).await?
+                openai(client, base, headers, &mut answer, responses).await?
             }
             Self::Gemini => {
                 headers.set("x-goog-api-key", key);
-                gemini(client, origin, headers, &mut answer).await?
+                gemini(client, base, headers, &mut answer).await?
+            }
+            Self::Meta => {
+                headers.set("authorization", format!("Bearer {key}"));
+                meta(client, base, headers, &mut answer).await?
             }
         };
         readable.then_some(answer).ok_or(ProbeError::NoReadableEntries)
@@ -223,15 +241,29 @@ async fn claude(
 }
 
 #[derive(Deserialize)]
-struct OpenAiList {
+struct ModelList {
     data: Vec<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
-struct OpenAiModel {
+struct ModelRow {
     id: String,
     created: Option<i64>,
     owned_by: Option<String>,
+}
+
+impl ModelRow {
+    fn into_spec(self, provider: &str) -> Spec {
+        Spec {
+            display_name: self.id.clone(),
+            id: self.id,
+            object: "model".into(),
+            owned_by: self.owned_by.unwrap_or_else(|| provider.into()),
+            kind: provider.into(),
+            created: self.created.unwrap_or_default(),
+            ..Default::default()
+        }
+    }
 }
 
 fn openai_chat(id: &str) -> bool {
@@ -276,8 +308,8 @@ async fn openai(
     responses: bool,
 ) -> Result<bool, ProbeError> {
     let mut readable = false;
-    let page: OpenAiList = get(client, &format!("{origin}/v1/models"), headers).await?;
-    for row in rows::<OpenAiModel>(page.data).filter(|row| valid_id(&row.id)) {
+    let page: ModelList = get(client, &format!("{origin}/v1/models"), headers).await?;
+    for row in rows::<ModelRow>(page.data).filter(|row| valid_id(&row.id)) {
         readable = true;
         if responses && crate::codex_images::MODELS.iter().any(|(id, _)| *id == row.id) {
             answer.available.insert(row.id);
@@ -286,18 +318,36 @@ async fn openai(
             && !openai_snapshot(&row.id)
             && (responses || !row.id.split('-').any(|part| matches!(part, "codex" | "pro")))
         {
-            answer.listed.push(Spec {
-                display_name: row.id.clone(),
-                id: row.id,
-                object: "model".into(),
-                owned_by: row.owned_by.unwrap_or_else(|| "openai".into()),
-                kind: "openai".into(),
-                created: row.created.unwrap_or_default(),
-                ..Default::default()
-            });
+            answer.listed.push(row.into_spec("openai"));
         }
     }
     Ok(readable)
+}
+
+fn meta_chat(id: &str) -> bool {
+    id.strip_prefix("muse-").is_some_and(|name| {
+        !name.is_empty()
+            && !name
+                .split(['-', '_', '.'])
+                .any(|part| matches!(part, "image" | "video" | "voice" | "realtime" | "transcribe"))
+    })
+}
+
+async fn meta(
+    client: &wreq::Client,
+    base: &str,
+    headers: GoHeaders,
+    answer: &mut ProbedModels,
+) -> Result<bool, ProbeError> {
+    let page: ModelList = get(client, &format!("{base}/models"), headers).await?;
+    for row in rows::<ModelRow>(page.data).filter(|row| valid_id(&row.id)) {
+        if meta_chat(&row.id) {
+            answer.listed.push(row.into_spec(crate::meta::PROVIDER));
+        } else {
+            answer.available.insert(row.id);
+        }
+    }
+    Ok(!answer.listed.is_empty() || !answer.available.is_empty())
 }
 
 #[derive(Deserialize)]

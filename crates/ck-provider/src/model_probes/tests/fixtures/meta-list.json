@@ -1,0 +1,17 @@
+{
+  "object": "list",
+  "data": [
+    {"id":"muse-image-2.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-video-2.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-realtime-voice-1.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-ember-1.1","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-ember-1.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-wonder-1.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"sam-3.1","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-voice-transcribe-1.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-spark-1.3","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-image-1.0","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-spark-1.2","object":"model","created":0,"owned_by":"meta"},
+    {"id":"muse-spark-1.1","object":"model","created":0,"owned_by":"meta"}
+  ]
+}

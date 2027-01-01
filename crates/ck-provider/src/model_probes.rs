@@ -74,7 +74,7 @@ struct Capabilities {
     #[cfg(test)]
     in_flight: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
-    key_origin: Option<String>,
+    key_base: Option<String>,
 }
 
 impl Default for Capabilities {
@@ -94,7 +94,7 @@ impl Capabilities {
             #[cfg(test)]
             in_flight: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
-            key_origin: None,
+            key_base: None,
         }
     }
 
@@ -122,9 +122,8 @@ impl Capabilities {
     }
 
     async fn fetch(&self, client: &wreq::Client, credential: &Credential, cfg: &Config, key: ProbeKey) -> Answer {
-        let directory = Directory::for_key(credential);
-        let token = if directory.is_some() {
-            credential.attributes.get("api_key").map(String::as_str)
+        let token = if let Some(directory) = Directory::for_key(credential) {
+            directory.key(credential)
         } else {
             credential.str("access_token")
         }
@@ -180,10 +179,10 @@ impl Capabilities {
         }
         let probe = async {
             if let Some(directory) = Directory::for_key(credential) {
-                let origin = directory.origin();
+                let base = directory.base_url();
                 #[cfg(test)]
-                let origin = self.key_origin.as_deref().unwrap_or(origin);
-                return directory.probe(client, origin, token).await;
+                let base = self.key_base.as_deref().unwrap_or(base);
+                return directory.probe(client, base, token).await;
             }
             match credential.provider.as_str() {
                 "codex" => discovery::codex(client, &key.base, credential, cfg).await,
@@ -231,6 +230,7 @@ fn base_url(credential: &Credential) -> String {
         "gemini" => crate::gemini::DEFAULT_BASE_URL,
         "codex" => crate::codex::DEFAULT_BASE_URL,
         "xai" => crate::xai_auth::DEFAULT_API_BASE_URL,
+        "meta" => crate::meta_auth::DEFAULT_API_BASE_URL,
         _ => BASE_URL_DAILY,
     })
     .to_owned()
