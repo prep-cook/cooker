@@ -383,7 +383,7 @@ A `load-balancers` entry has a `name`, which clients send as the model, and `tar
 
 Native continuation is on by default: cooker asks the upstream to store a Responses turn and then can send only what is new with `previous_response_id`, so the upstream may keep the conversation. A turn sent this way leaves no reference of its own, so the turn after it sends the full history again. An upstream that does not echo the id is not tried this way again until cooker restarts. xAI WebSocket turns always send the full history with `store: false`.
 
-Compaction triggers use an upstream summary on Gemini, Anthropic-compatible Claude API keys and the `api.deepseek.com` OpenAI-compatible relay. The latter two also support `/v1/responses/compact`.
+Compaction triggers use an upstream summary on Gemini, Meta, Anthropic-compatible Claude API keys and the `api.deepseek.com` OpenAI-compatible relay. All except Gemini also support `/v1/responses/compact`.
 
 | Setting | What it does |
 |---|---|

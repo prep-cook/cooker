@@ -417,7 +417,7 @@ pub(crate) async fn chat(
     .with_glm(thinking::glm::is_model(&relay.base_model))
     .with_tools(codec::client_tools::ClientTools::of(document).map_err(encoding)?);
     let ingress = if let Some(operation) = summary {
-        compaction::check_summary_upload(&body)?;
+        compaction::check_summary_upload(&body, BodyMode::Buffered)?;
         ingress.with_summary(codec::summary::Summary::new(
             &relay.base_model,
             client_stream,

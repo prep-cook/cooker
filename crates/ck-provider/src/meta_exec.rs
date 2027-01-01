@@ -1,5 +1,5 @@
 //! The Meta Muse executor over the internal stream: generation
-//! goes to `{base}/responses` through the Responses request egress. Native compact is not available.
+//! and compaction summaries go to `{base}/responses` through the Responses request egress.
 //!
 //! Request controls follow Meta policy, not Codex defaults. Upstream events pass through
 //! the Codex event layer with Meta's failure and completion rules. Credential enrichment,
@@ -25,6 +25,7 @@ use crate::codex_events::{self as events, Backend, Events};
 use crate::kimi_http::{capture_chunk, capture_error, capture_metadata, capture_request, read_all_strict};
 use crate::meta::{self, LINE_LIMIT, MetaExecutor, PROVIDER};
 use crate::proxy::{MAX_ERROR_BODY, Proxy, send};
+use crate::responses_compaction::request as compaction;
 use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 
 /// The capability key of Meta credentials.
@@ -84,17 +85,7 @@ impl Execute for MetaExecutor {
             ));
         }
         let scratch = streams.response.allocator();
-        let mut ingress = Ingress::generation(
-            streams.response,
-            attempt.identity,
-            BodyMode::Streaming,
-            LINE_LIMIT as u64,
-            sent_tool(&body),
-        )
-        .map_err(encoding)?;
-        // The Meta event rules (`codex_events`) classify its failure events.
-        ingress.classified_failures();
-        ingress.done_sentinel();
+        let ingress = response_ingress(streams.response, attempt.identity, doc, &body, packet_only)?;
         let url = format!("{}/responses", base.strip_suffix('/').unwrap_or(&base));
         let client = self.clients.get(&Proxy::effective(&enriched, attempt.cfg));
         let headers = meta::headers(
@@ -158,6 +149,32 @@ impl Execute for MetaExecutor {
         // Meta has no native compact; [`MetaCapability`] refuses it at the fence.
         Err(encoding(codec::Error::Unsupported))
     }
+}
+
+fn response_ingress(
+    owner: &mut ck_stream::Writer,
+    identity: codec::event::Identity,
+    doc: &Document,
+    body: &[u8],
+    client_stream: bool,
+) -> Result<Ingress, ExecError> {
+    let summary = compaction::summary_operation(doc).map_err(encoding)?;
+    if summary.is_some() {
+        compaction::check_summary_upload(body, BodyMode::Streaming)?;
+    }
+    let mut ingress = Ingress::generation(owner, identity, BodyMode::Streaming, LINE_LIMIT as u64, sent_tool(body))
+        .map_err(encoding)?;
+    ingress.classified_failures();
+    if let Some(operation) = summary {
+        ingress.with_summary(codec::summary::Summary::new(
+            &gj::get(body, "model").str(),
+            client_stream,
+            operation,
+        ));
+    } else {
+        ingress.done_sentinel();
+    }
+    Ok(ingress)
 }
 
 /// The upload request egress encodes for Meta, as one body.

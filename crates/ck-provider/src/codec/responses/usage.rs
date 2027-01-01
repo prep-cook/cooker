@@ -2,6 +2,7 @@ use crate::codec::{
     Result,
     document::{Document, Value},
     encode::Encoder,
+    event::{Emitter, Kind, Scope},
 };
 use ck_stream::Writer;
 
@@ -23,7 +24,22 @@ impl Usage {
     pub fn seen(&self) -> bool {
         self.native.is_some()
     }
-    pub fn write(&self, e: &mut Encoder<'_, '_>, final_snapshot: bool) -> Result<()> {
+    pub fn emit(&self, owner: &mut Writer, emitter: &mut Emitter, final_snapshot: bool) -> Result<()> {
+        if self.seen() {
+            emitter.emit(
+                owner,
+                Kind::Usage,
+                Scope::default(),
+                |e| {
+                    e.bytes(b",\"usage\":")?;
+                    self.write(e, final_snapshot)
+                },
+                |_| Ok(()),
+            )?;
+        }
+        Ok(())
+    }
+    fn write(&self, e: &mut Encoder<'_, '_>, final_snapshot: bool) -> Result<()> {
         let doc = self.native.as_ref().ok_or(crate::codec::Error::Schema)?;
         let root = doc.root();
         e.bytes(b"{\"native\":{\"protocol\":\"responses\",\"value\":")?;

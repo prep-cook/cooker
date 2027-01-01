@@ -1,7 +1,7 @@
 use ck_stream::Writer;
 
 use crate::codec::{
-    Error, Operation, OwnedRequest, Result, client_tools,
+    BodyMode, Error, Operation, OwnedRequest, Result, client_tools,
     document::{Document, Value},
     encode, provenance,
     responses::request::native,
@@ -145,15 +145,17 @@ pub(crate) fn summary_operation(doc: &Document) -> Result<Option<Operation>> {
     }))
 }
 
-pub(crate) fn check_summary_upload(body: &[u8]) -> std::result::Result<(), crate::exec::ExecError> {
+pub(crate) fn check_summary_upload(body: &[u8], mode: BodyMode) -> std::result::Result<(), crate::exec::ExecError> {
     use crate::exec::{ExecError, FailureScope};
     use crate::json::{self, Kind};
 
+    let streaming = mode == BodyMode::Streaming;
     let mut safe = true;
     json::parse(body).each(|key, value| {
         safe = match key.str().as_ref() {
             "tools" | "functions" => value.kind == Kind::Null || value.is_array() && value.array().is_empty(),
             "tool_choice" | "function_call" => value.kind == Kind::Null || value.str() == "none",
+            "stream" if streaming => value.raw() == b"true",
             "stream" => value.raw() == b"false" || value.kind == Kind::Null,
             "compaction" => value.kind == Kind::Null,
             _ => true,
@@ -166,7 +168,11 @@ pub(crate) fn check_summary_upload(body: &[u8]) -> std::result::Result<(), crate
         Err(ExecError::local(
             400,
             FailureScope::Request,
-            "Compaction requires a buffered request without tools",
+            if streaming {
+                "Compaction requires a streamed request without tools"
+            } else {
+                "Compaction requires a buffered request without tools"
+            },
         ))
     }
 }

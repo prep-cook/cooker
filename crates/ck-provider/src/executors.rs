@@ -153,6 +153,7 @@ impl Executors {
 
         let route = match credential.provider.as_str() {
             gemini_exec::PROVIDER => Route::Gemini,
+            meta::PROVIDER => Route::Summary { native_items: false },
             "claude"
                 if credential
                     .attributes
