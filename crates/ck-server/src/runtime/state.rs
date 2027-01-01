@@ -87,6 +87,10 @@ pub struct Runtime {
     /// Runtime-only relay credentials stop accepting at listener drain, before HTTP finalizers.
     pub(crate) relay_admission_closed: AtomicBool,
     pub(crate) executors: Executors,
+    pub(crate) probe_clients: ck_provider::proxy::GoClients,
+    pub(crate) quota_workers: tokio::sync::Semaphore,
+    #[cfg(test)]
+    pub(crate) quota_reader: std::sync::OnceLock<crate::reported_quota::TestReader>,
     pub(crate) codex_refreshes: CodexRefreshes,
     pub(super) proactive_refresh: ProactiveRefresh,
     oauth_sink: RwLock<Option<OAuthCallbackSink>>,
@@ -164,6 +168,10 @@ impl Runtime {
             response_cut,
             relay_admission_closed: AtomicBool::new(false),
             executors,
+            probe_clients: ck_provider::proxy::GoClients::new(ck_provider::proxy::Hooks::default()),
+            quota_workers: tokio::sync::Semaphore::new(crate::reported_quota::MAX_READINGS),
+            #[cfg(test)]
+            quota_reader: Default::default(),
             codex_refreshes: CodexRefreshes::default(),
             proactive_refresh: ProactiveRefresh::default(),
             oauth_sink: RwLock::default(),

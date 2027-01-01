@@ -91,6 +91,9 @@ impl Finalizer {
         if !answer.as_ref().is_err_and(|error| seen.unsent_storage(error).is_some()) {
             seen.logical = observe.and_then(|record| record());
         }
+        if !self.private && !self.account_test && answer.as_ref().err().is_none_or(|error| error.upstream) {
+            rt.observe_quota(&target.candidate.credential);
+        }
         answer
     }
 

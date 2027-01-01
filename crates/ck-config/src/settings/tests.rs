@@ -336,6 +336,14 @@ fn oauth_provider_setting_readers() {
         Config::devin_sensitive_words,
     );
     cases(
+        "oauth: {auto-quota: VALUE}",
+        "false",
+        "'false'",
+        true,
+        false,
+        Config::auto_quota,
+    );
+    cases(
         "oauth: {auth-auto-refresh-workers: VALUE}",
         "2",
         "'2'",

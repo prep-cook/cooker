@@ -4,7 +4,7 @@
 
 ## Version
 
-The current version is `0.19`.
+The current version is `0.20`.
 
 `GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
 
@@ -251,7 +251,7 @@ curl -X POST -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
 
 ## Probes and quota
 
-These routes send a request to a provider from the server, with a credential's token and proxy. They take the key or a dashboard session. Neither stores anything.
+These routes send a request to a provider from the server, with a credential's token and proxy. They take the key or a dashboard session.
 
 `POST /admin/v0/probes` sends an HTTP request to any host, follows up to ten redirects and answers what the last server sent. A request that carries a credential is not redirected to another scheme, host or port and fails with `502 request_failed`: one with `Authorization`, `Cookie` or a header named as a key, token or secret, with a query parameter named so (`key`, `api_key`, `access_token`, `token`), or with user info in the URL. So does one with `data` when a 307 or 308 asks for it again. The JSON body names `method` and an absolute `url`, and optionally `header` (an object of strings), `data`, `auth_index` and `proxy_url` (`direct` or a proxy URL). `$TOKEN$` in a header value or in `data` is replaced by the token of the credential that `auth_index` names. The answer is `200` with `status_code`, `header` and `body`, whatever that status is. The request has 60 seconds.
 
@@ -262,7 +262,20 @@ These routes send a request to a provider from the server, with a credential's t
 | `502 request_failed` | The request could not be made. |
 | `502 invalid_response` | The answer could not be read or is over 64 MiB. |
 
-`POST /admin/v0/credentials/{id}/quota/fetch` asks the credential's provider for its quota, by running the request in the credential's `quota_probe` metadata. It takes no body; `{id}` is percent-encoded as under [Credentials](#credentials). The answer has `subscription` (optional), `summary`, `groups` of buckets and `server_time_offset_ms`. It refuses `404 not_found` (no such credential), `501 quota.no_provider` (no usable `quota_probe`) and `502 quota.probe_failed`.
+`POST /admin/v0/credentials/{id}/quota/fetch` runs the credential's usable `quota_probe` first, or the built-in reader for a signed-in Antigravity, xAI, Kimi or Kimi AI account. It takes no body; percent-encode `{id}` as under [Credentials](#credentials).
+
+The result has `observed_at` (UTC, RFC 3339), `subscription` when the provider names a plan, `summary`, `groups` and `server_time_offset_ms`. Buckets carry `id` and the provider's `name` when known. `window` is `five_hour`, `daily`, `weekly`, `monthly` or a provider-specific word. `remaining_fraction` and `reset_time` are absent when unknown. A spending bucket can include `spent`, `limit` and their `currency`. `display_name` identifies the group.
+
+The credential list includes `supports_quota: true` when fetch has something to run. Its `reported_quota` is the last successful result, from a fetch or a background read. Setting `oauth.auto-quota: false` stops new background reads without affecting manual fetches or existing results. The server keeps this field in memory and omits it until the first successful read.
+
+| Status and code | Cause |
+|---|---|
+| `404 not_found` | No such credential. |
+| `501 quota.no_provider` | No usable declared probe or built-in reader. |
+| `502 quota.token_refused` | The provider refused the token. |
+| `502 quota.verification_required` | Verify the account; the error includes `verify` only for a link to `https://accounts.google.com/`. |
+| `502 quota.provider_status` | The provider refused the request for another reason. `detail` names its HTTP status. |
+| `502 quota.probe_failed` | The read failed for another reason, or the declared probe failed. |
 
 ```json
 {"auth_index": "0123456789abcdef", "method": "GET", "url": "https://provider.example/usage",

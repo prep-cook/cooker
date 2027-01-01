@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.19"
+    "version": "0.20"
   },
   "paths": {
     "/admin": {
@@ -2328,7 +2328,7 @@
           "quota"
         ],
         "summary": "Ask a credential's provider for its quota",
-        "description": "Runs the request that the credential's `quota_probe` metadata declares, with the\ncredential's token for `$TOKEN$` and through its proxy, and reads the answer as a\nquota. An answer body over 64 MiB is refused.\n\nNo precondition: the server stores nothing and changes no resource.",
+        "description": "Runs the credential's declared `quota_probe` when usable, otherwise the built-in\nreader for signed-in Antigravity, xAI, Kimi and Kimi AI accounts. The built-in\nreader uses fixed provider hosts and refuses bodies over 1 MiB. A successful\nreading also appears as `reported_quota` in the credential list until restart,\nremoval or a new sign-in. No precondition is required.",
         "operationId": "fetchCredentialQuota",
         "parameters": [
           {
@@ -4894,7 +4894,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.19"
+          "0.20"
         ]
       },
       "BatchResult": {
@@ -5813,6 +5813,10 @@
             },
             "description": "The last twenty ten-minute windows, oldest first."
           },
+          "reported_quota": {
+            "$ref": "#/components/schemas/CredentialQuota",
+            "description": "The latest successful quota read, kept in memory for this sign-in."
+          },
           "request_retry": {
             "type": "integer",
             "format": "int64",
@@ -5860,7 +5864,7 @@
           },
           "supports_quota": {
             "type": "boolean",
-            "description": "Whether the document declares a quota request of its own."
+            "description": "Whether the server can fetch the account's quota."
           },
           "unavailable": {
             "type": "boolean",
@@ -6193,6 +6197,7 @@
         "type": "object",
         "description": "The quota that a credential's provider reported.",
         "required": [
+          "observed_at",
           "summary",
           "groups",
           "server_time_offset_ms"
@@ -6204,6 +6209,11 @@
               "$ref": "#/components/schemas/QuotaGroup"
             },
             "description": "The quota's buckets, grouped."
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server read this quota (UTC, RFC 3339)."
           },
           "server_time_offset_ms": {
             "type": "integer",
@@ -6606,6 +6616,10 @@
           "title": {
             "type": "string",
             "description": "What `code` means."
+          },
+          "verify": {
+            "type": "string",
+            "description": "The verification page, when the provider supplied an allowed link."
           }
         }
       },
@@ -7365,28 +7379,47 @@
         "type": "object",
         "description": "What is left of one limit.",
         "required": [
-          "window",
-          "remaining_fraction",
-          "reset_time",
           "description"
         ],
         "properties": {
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency of `spent` and `limit`."
+          },
           "description": {
             "type": "string",
             "description": "The provider's text about the limit; empty when it has none."
           },
+          "id": {
+            "type": "string",
+            "description": "The provider's bucket id, or a stable id for a named limit."
+          },
+          "limit": {
+            "type": "number",
+            "format": "double",
+            "description": "The spending cap for this window, in currency units."
+          },
+          "name": {
+            "type": "string",
+            "description": "The provider's name for the limit."
+          },
           "remaining_fraction": {
             "type": "number",
             "format": "double",
-            "description": "The part that is left: 1 is all of it."
+            "description": "The part that is left: 1 is all of it. Absent when unknown."
           },
           "reset_time": {
             "type": "string",
-            "description": "When the limit starts again, in the provider's words; empty when unknown."
+            "description": "When the limit starts again, in the provider's words."
+          },
+          "spent": {
+            "type": "number",
+            "format": "double",
+            "description": "The amount spent within this window, in currency units."
           },
           "window": {
             "type": "string",
-            "description": "The window the limit counts over, in the provider's words; empty when unnamed."
+            "description": "`five_hour`, `daily`, `weekly`, `monthly` or the provider's own word."
           }
         }
       },

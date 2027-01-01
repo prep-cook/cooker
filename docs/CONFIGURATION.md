@@ -182,6 +182,8 @@ access:
     - "your-client-key"
 management:
   secret-key: "your-management-key"
+oauth:
+  auto-quota: false
 routing:
   strategy: round-robin
   session-affinity: true
@@ -283,6 +285,7 @@ These places are held in memory: a restart forgets them. A lower number ends not
 
 | Setting | What it does |
 |---|---|
+| `auto-quota` | `true` by default. `false` stops new [background quota reads](PROVIDERS.md#quota-of-signed-in-accounts) without a restart. Manual fetches still work, and the credential list keeps the last successful result. |
 | `providers.codex.signin-with-chatgpt-identifier` | The agent name sent when binding Sign in with ChatGPT tokens to a Codex credential (`POST /admin/v0/sign-ins/siwc`); the value is `CLIProxyAPI` when empty. It is also the User-Agent prefix of the requests sent with a SIWC credential. |
 | `providers.aistudio.relay-keys` | The keys that may register an AI Studio browser relay at `/v1/ws`, sent like a client key (`Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key`, `?key=` or `?auth_token=`). Client keys from `access.api-keys` do not register a relay. When this list is empty or unset, or `access.api-keys` is empty, every registration is refused with 403. A registered browser serves requests for every client. Changing the list, or removing the last client key, ends every connected relay session; browsers then register again with a listed key. Ordinary admin reads and exports mask the keys. |
 | `providers.codex.chatgpt-keep-alive` | `false` by default. `true` keeps up to 2 idle connections to `chatgpt.com` per proxy for 90 seconds, so Codex HTTP requests skip the TCP and TLS handshake. When off, every Codex request opens its own connection. A published change applies from the next request, without a restart. |

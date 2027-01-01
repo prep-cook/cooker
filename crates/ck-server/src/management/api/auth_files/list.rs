@@ -320,7 +320,6 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
     let last_refresh = ["last_refresh", "lastRefresh", "last_refreshed_at", "lastRefreshedAt"]
         .iter()
         .find_map(|key| c.metadata.get(*key).and_then(parse_time));
-    let probe = c.metadata.get("quota_probe").filter(|v| !v.is_null());
     let mut siwc = BTreeMap::new();
     super::siwc::summary(c, &mut siwc);
     let siwc_flag = |key: &str| siwc.get(key).and_then(Value::as_bool);
@@ -350,6 +349,7 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
         project_id: text("project_id"),
         provider: c.provider.trim().to_owned(),
         quota: quota_observation(state, c),
+        reported_quota: state.rt.credential_quota(c),
         recent_requests: recent_requests(&activity),
         request_retry: edited.request_retry,
         runtime_only: runtime_only(c),
@@ -363,7 +363,9 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
         status_message,
         verification_url: state.rt.store().verification_url(&c.id),
         success: activity.success,
-        supports_quota: probe.map(|_| true),
+        supports_quota: (super::super::quota_probe::supports(c)
+            || ck_provider::reported_quota::Reader::for_credential(c).is_some())
+        .then_some(true),
         unavailable,
         updated_at: file.updated,
         websockets: edited.websockets,

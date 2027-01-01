@@ -40,7 +40,7 @@ mod usage_costs;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.19";
+pub const API_VERSION: &str = "0.20";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -174,6 +174,10 @@ pub(crate) struct ErrorObject {
     pub(crate) detail: String,
     /// Related links. Empty for now.
     pub(crate) links: Vec<String>,
+    /// The verification page, when the provider supplied an allowed link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub(crate) verify: Option<String>,
     /// The resource the error is about, where there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

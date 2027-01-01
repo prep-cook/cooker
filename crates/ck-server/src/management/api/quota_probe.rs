@@ -13,10 +13,10 @@ use ck_provider::proxy::{self, GoHeaders, Route};
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
-use super::Management;
+use crate::Runtime;
 use types::{QuotaBucket, QuotaGroup, QuotaMetric, QuotaSubscription};
 
-pub(super) use types::CredentialQuota;
+pub(crate) use types::CredentialQuota;
 
 mod http;
 mod json;
@@ -34,19 +34,27 @@ struct ProbeRequest {
     data: String,
 }
 
+pub(crate) fn supports(auth: &Credential) -> bool {
+    auth.metadata
+        .get("quota_probe")
+        .and_then(Value::as_object)
+        .is_some_and(|probe| probe_request(auth, probe).is_some())
+}
+
 /// Go `executeQuotaProbe`: `None` when the probe is not usable (no URL, or a request Go
 /// cannot build), else the quota or the error to report.
-pub(super) async fn execute(
-    state: &Management,
+pub(crate) async fn execute(
+    rt: &Runtime,
     auth: &Credential,
     probe: &Map<String, Value>,
+    automatic: bool,
 ) -> Option<Result<CredentialQuota, String>> {
     let request = match probe_request(auth, probe)? {
         Ok(request) => request,
         Err(e) => return Some(Err(e)),
     };
     let mapping = probe.get("mapping").and_then(Value::as_object);
-    Some(match send_probe(state, auth, request).await {
+    Some(match send_probe(rt, auth, request, automatic).await {
         Ok((date, status, raw)) => read_answer(date, status, &raw, mapping),
         Err(e) => Err(e),
     })
@@ -73,8 +81,7 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
             .into_iter()
             .flatten()
             .any(|(_, v)| v.as_str().is_some_and(|v| v.contains("$TOKEN$")));
-    // ponytail: Go refreshes antigravity, meta and xai tokens here when due (as for
-    // api-call); the stored token is used.
+    // A declared request uses the stored token, independent of its destination.
     let token = super::api_call::token_for(auth);
     if needs_token {
         if token.is_empty() {
@@ -136,14 +143,16 @@ fn wire_headers(header: BTreeMap<String, Vec<String>>) -> GoHeaders {
 /// Sends the request over the credential's transport: the answer's `Date`, status
 /// and whole body.
 async fn send_probe(
-    state: &Management,
+    rt: &Runtime,
     auth: &Credential,
     request: ProbeRequest,
+    automatic: bool,
 ) -> Result<(Option<String>, u16, Vec<u8>), String> {
-    let Some(client) = super::api_call::client_for(state, Some(auth), "") else {
+    let Some(client) = super::api_call::client_for(rt, Some(auth), "") else {
         return Err("probe request failed: no transport".into());
     };
     let body = (!request.data.is_empty()).then(|| Bytes::from(request.data));
+    let timeout = automatic.then_some(std::time::Duration::from_secs(15));
     let sent = proxy::send_request_raw(
         &|_| {
             Ok(Route {
@@ -155,7 +164,7 @@ async fn send_probe(
         &request.url,
         request.headers,
         body,
-        None,
+        timeout,
     )
     .await;
     let upstream = match sent {
@@ -176,9 +185,10 @@ async fn send_probe(
     let status = upstream.status;
     let mut body = upstream.body;
     let mut raw = Vec::new();
+    let max_body = if automatic { 1 << 20 } else { MAX_BODY };
     while let Some(chunk) = body.next().await {
         match chunk {
-            Ok(chunk) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
+            Ok(chunk) if raw.len() + chunk.len() <= max_body => raw.extend_from_slice(&chunk),
             Ok(_) => return Err("read probe response: response too large".into()),
             Err(e) => {
                 return Err(format!(
@@ -307,6 +317,13 @@ fn usable_summary(answer: &Value) -> Vec<QuotaMetric> {
     out
 }
 
+fn ratio(remaining: &Res<'_>, limit: &Res<'_>) -> Option<f64> {
+    let limit = numeric_fraction(limit).filter(|limit| *limit > 0.)?;
+    let fraction = numeric_fraction(remaining)? / limit;
+    // Declared probes write an overflowing ratio as zero.
+    Some(if fraction.is_finite() { fraction } else { 0. })
+}
+
 /// Go `mapProbeResponse`.
 fn map_response(
     raw: &[u8],
@@ -349,22 +366,19 @@ fn map_response(
                     let reset = key("reset_time_key", "reset_time");
                     let description = key("description_key", "description");
                     for item in items.array() {
-                        let mut fraction = numeric_fraction(&item.get(&fraction_key));
-                        if fraction.is_none() && !remaining_key.is_empty() && !total_key.is_empty() {
-                            fraction = match (
-                                numeric_fraction(&item.get(&remaining_key)),
-                                numeric_fraction(&item.get(&total_key)),
-                            ) {
-                                (Some(rem), Some(total)) if total > 0.0 => Some(rem / total),
-                                _ => None,
-                            };
-                        }
+                        let fraction = numeric_fraction(&item.get(&fraction_key)).or_else(|| {
+                            if remaining_key.is_empty() || total_key.is_empty() {
+                                return None;
+                            }
+                            ratio(&item.get(&remaining_key), &item.get(&total_key))
+                        });
                         let Some(fraction) = fraction else { continue };
                         group.buckets.push(QuotaBucket {
                             window: item.get(&window).str().into_owned(),
-                            remaining_fraction: fraction,
+                            remaining_fraction: Some(fraction),
                             reset_time: item.get(&reset).str().into_owned(),
                             description: item.get(&description).str().into_owned(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -373,19 +387,14 @@ fn map_response(
                 for b in buckets {
                     let Some(bm) = b.as_object() else { continue };
                     let path_value = |k: &str| text(bm, k).filter(|p| !p.is_empty());
-                    let mut fraction =
-                        path_value("remaining_fraction").and_then(|p| numeric_fraction(&gjson::get(raw, &p)));
-                    if fraction.is_none()
-                        && let (Some(rem), Some(total)) = (path_value("remaining_amount"), path_value("total_amount"))
-                    {
-                        fraction = match (
-                            numeric_fraction(&gjson::get(raw, &rem)),
-                            numeric_fraction(&gjson::get(raw, &total)),
-                        ) {
-                            (Some(r), Some(t)) if t > 0.0 => Some(r / t),
-                            _ => None,
-                        };
-                    }
+                    let fraction = path_value("remaining_fraction")
+                        .and_then(|p| numeric_fraction(&gjson::get(raw, &p)))
+                        .or_else(|| {
+                            ratio(
+                                &gjson::get(raw, &path_value("remaining_amount")?),
+                                &gjson::get(raw, &path_value("total_amount")?),
+                            )
+                        });
                     let Some(fraction) = fraction else { continue };
                     // A path that resolves gives its value; otherwise the text itself.
                     let literal = |k: &str| {
@@ -395,10 +404,11 @@ fn map_response(
                         })
                     };
                     group.buckets.push(QuotaBucket {
-                        remaining_fraction: fraction,
+                        remaining_fraction: Some(fraction),
                         window: literal("window").unwrap_or_default(),
                         description: literal("description").unwrap_or_default(),
                         reset_time: literal("reset_time").unwrap_or_default(),
+                        ..Default::default()
                     });
                 }
             }
@@ -459,8 +469,8 @@ mod tests {
         assert_eq!(r.groups[0].display_name, "G");
         let buckets = &r.groups[0].buckets;
         assert_eq!(buckets.len(), 2);
-        assert_eq!(buckets[0].remaining_fraction, 0.0);
-        assert_eq!(buckets[1].remaining_fraction, 0.25);
+        assert_eq!(buckets[0].remaining_fraction, Some(0.0));
+        assert_eq!(buckets[1].remaining_fraction, Some(0.25));
         assert_eq!(buckets[1].reset_time, "soon");
     }
 

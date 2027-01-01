@@ -237,6 +237,10 @@ impl Config {
             .collect()
     }
 
+    pub fn auto_quota(&self) -> bool {
+        self.document["oauth"]["auto-quota"].as_bool().unwrap_or(true)
+    }
+
     pub fn auth_auto_refresh_workers(&self) -> usize {
         self.document["oauth"]["auth-auto-refresh-workers"]
             .as_i64()

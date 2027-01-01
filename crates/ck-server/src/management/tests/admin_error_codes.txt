@@ -34,6 +34,9 @@ probe.no_token
 provider_not_found
 quota.no_provider
 quota.probe_failed
+quota.provider_status
+quota.token_refused
+quota.verification_required
 rate_limited
 records_not_kept
 refresh_failed

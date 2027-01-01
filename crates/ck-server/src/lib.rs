@@ -9,6 +9,7 @@ pub mod management;
 pub mod net;
 pub mod observability;
 mod realtime;
+mod reported_quota;
 mod routes;
 pub mod runtime;
 pub mod store;

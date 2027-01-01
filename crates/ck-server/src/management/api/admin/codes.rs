@@ -88,6 +88,17 @@ pub(crate) const CODES: &[(&str, &[u16], &str)] = &[
     ("provider_not_found", &[404], "no sign-in exists for the provider"),
     ("quota.no_provider", &[501], "nothing can tell this credential's quota"),
     ("quota.probe_failed", &[502], "the quota probe failed"),
+    ("quota.provider_status", &[502], "the provider did not return quota"),
+    (
+        "quota.token_refused",
+        &[502],
+        "the provider refused the credential's token",
+    ),
+    (
+        "quota.verification_required",
+        &[502],
+        "the provider requires account verification",
+    ),
     ("rate_limited", &[429], "too many requests from this address"),
     ("records_not_kept", &[404], "this server keeps no request records"),
     ("refresh_failed", &[502], "the tokens could not be renewed"),

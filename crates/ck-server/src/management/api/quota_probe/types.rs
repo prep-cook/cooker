@@ -5,8 +5,11 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 /// The quota that a credential's provider reported.
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub(crate) struct CredentialQuota {
+    /// When the server read this quota (UTC, RFC 3339).
+    #[schema(format = DateTime)]
+    pub(crate) observed_at: String,
     /// The plan, where the provider names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -20,7 +23,7 @@ pub(crate) struct CredentialQuota {
 }
 
 /// The plan behind a quota.
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub(crate) struct QuotaSubscription {
     /// Name of the plan; empty when unknown.
     pub(crate) plan: String,
@@ -31,7 +34,7 @@ pub(crate) struct QuotaSubscription {
 }
 
 /// One value of a quota.
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub(crate) struct QuotaMetric {
     /// Name of the value for a program.
     pub(crate) key: String,
@@ -49,7 +52,7 @@ pub(crate) struct QuotaMetric {
 }
 
 /// Buckets that belong together.
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub(crate) struct QuotaGroup {
     /// Name of the group; empty when the provider names none.
     pub(crate) display_name: String,
@@ -58,15 +61,40 @@ pub(crate) struct QuotaGroup {
 }
 
 /// What is left of one limit.
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub(crate) struct QuotaBucket {
-    /// The window the limit counts over, in the provider's words; empty when unnamed.
+    /// The provider's bucket id, or a stable id for a named limit.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = false)]
+    pub(crate) id: String,
+    /// The provider's name for the limit.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = false)]
+    pub(crate) name: String,
+    /// `five_hour`, `daily`, `weekly`, `monthly` or the provider's own word.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = false)]
     pub(crate) window: String,
-    /// The part that is left: 1 is all of it.
-    #[serde(serialize_with = "finite")]
-    pub(crate) remaining_fraction: f64,
-    /// When the limit starts again, in the provider's words; empty when unknown.
+    /// The part that is left: 1 is all of it. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub(crate) remaining_fraction: Option<f64>,
+    /// When the limit starts again, in the provider's words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = false)]
     pub(crate) reset_time: String,
+    /// The amount spent within this window, in currency units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub(crate) spent: Option<f64>,
+    /// The spending cap for this window, in currency units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub(crate) limit: Option<f64>,
+    /// ISO 4217 currency of `spent` and `limit`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = false)]
+    pub(crate) currency: String,
     /// The provider's text about the limit; empty when it has none.
     pub(crate) description: String,
 }
@@ -98,17 +126,26 @@ pub(super) fn normalized(raw: &serde_json::Value) -> Option<CredentialQuota> {
             let fraction = bucket
                 .get("remainingFraction")
                 .or_else(|| bucket.get("remaining_fraction"));
-            let Some(remaining_fraction) = fraction.and_then(|n| {
+            let remaining_fraction = fraction.and_then(|n| {
                 let n = n.as_f64().or_else(|| n.as_str()?.trim().parse::<f64>().ok())?;
                 n.is_finite().then_some(n)
-            }) else {
+            });
+            let id = text(bucket, "id")?;
+            let spent = bucket.get("spent").and_then(Value::as_f64);
+            let limit = bucket.get("limit").and_then(Value::as_f64);
+            if remaining_fraction.is_none() && id.is_empty() && spent.is_none() && limit.is_none() {
                 continue;
-            };
+            }
             buckets.push(QuotaBucket {
+                id,
+                name: text(bucket, "name")?,
                 remaining_fraction,
                 window: text(bucket, "window")?,
                 reset_time: text_alias(bucket, "resetTime", "reset_time")?,
                 description: text(bucket, "description")?,
+                spent,
+                limit,
+                currency: text(bucket, "currency")?,
             });
         }
         if !buckets.is_empty() {
@@ -154,5 +191,40 @@ fn array<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a [Value]> {
     match fields.get(key) {
         None | Some(Value::Null) => Some(&[]),
         Some(value) => value.as_array().map(Vec::as_slice),
+    }
+}
+
+impl From<ck_provider::reported_quota::Reading> for CredentialQuota {
+    fn from(reading: ck_provider::reported_quota::Reading) -> Self {
+        let groups = reading
+            .groups
+            .into_iter()
+            .map(|group| QuotaGroup {
+                display_name: group.name.unwrap_or_default(),
+                buckets: group
+                    .buckets
+                    .into_iter()
+                    .map(|b| QuotaBucket {
+                        id: b.id,
+                        name: b.name.unwrap_or_default(),
+                        window: b.window.unwrap_or_default(),
+                        remaining_fraction: b.remaining_fraction,
+                        reset_time: b.reset_time.unwrap_or_default(),
+                        spent: b.spent,
+                        limit: b.limit,
+                        currency: b.currency.unwrap_or_default().into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            groups,
+            subscription: reading.plan.map(|plan| QuotaSubscription {
+                plan,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
     }
 }

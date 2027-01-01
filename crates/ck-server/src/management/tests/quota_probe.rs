@@ -203,7 +203,14 @@ async fn http_step(client: &wreq::Client, base: &str, dirs: &Dirs, args: &Value,
         .map(|v| v.to_str().unwrap().to_owned())
         .unwrap_or_default();
     let version = res.headers().contains_key("x-ck-version");
-    let text = res.text().await.unwrap();
+    let mut text = res.text().await.unwrap();
+    if status == 200 && args["path"].as_str().unwrap().ends_with("/quota/fetch") {
+        let mut quota: Value = serde_json::from_str(&text).unwrap();
+        let observed_at = quota["observed_at"].as_str().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(observed_at).is_ok());
+        quota["observed_at"] = "2027-01-01T00:00:00Z".into();
+        text = quota.to_string();
+    }
     // A probe URL carries the credential's token after substitution.
     assert!(!text.contains("sk-review-secret"), "step {i}: {text}");
     serde_json::json!({

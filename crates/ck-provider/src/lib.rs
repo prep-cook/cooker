@@ -34,6 +34,7 @@ pub mod redact;
 mod refresh_flight;
 pub mod registry;
 pub mod reported_error;
+pub mod reported_quota;
 pub(crate) mod responses_compaction;
 pub(crate) mod schema;
 pub mod session;

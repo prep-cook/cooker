@@ -1,0 +1,25 @@
+{
+  "credits": {
+    "config": {
+      "currentPeriod": {
+        "type": "USAGE_PERIOD_TYPE_WEEKLY",
+        "end": "2027-01-08T08:03:27.855+00:00"
+      },
+      "creditUsagePercent": 3.0
+    }
+  },
+  "billing": {
+    "config": {
+      "monthlyLimit": {
+        "val": 0
+      },
+      "used": {
+        "val": 0
+      },
+      "billingPeriodEnd": "2027-02-01T00:00:00+00:00"
+    }
+  },
+  "settings": {
+    "subscription_tier_display": "SuperGrok"
+  }
+}

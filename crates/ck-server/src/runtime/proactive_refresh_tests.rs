@@ -242,7 +242,7 @@ async fn assert_queued_replacement_is_untouched(trigger: RefreshTrigger) {
     let root = PrivateDir::new();
     let mut mock = MockGrants::new(NEXT_TOKEN).await;
     let until_due = match trigger {
-        RefreshTrigger::Due => -chrono::TimeDelta::days(1),
+        RefreshTrigger::Due | RefreshTrigger::Quota => -chrono::TimeDelta::days(1),
         RefreshTrigger::Unauthorized => chrono::TimeDelta::days(3),
     };
     let (rt, backend) = fixture(&root.0, [("same.json", codex(OLD_TOKEN, until_due))], &mock.endpoint);

@@ -77,6 +77,20 @@ fn worker_threads_is_a_known_int() {
 }
 
 #[test]
+fn auto_quota_is_a_known_bool() {
+    let yaml = |value| format!("oauth: {{auto-quota: {value}}}\n");
+    for (value, enabled) in [("true", true), ("false", false)] {
+        let text = yaml(value);
+        validate_config_fields(ConfigDocument::parse(&text).unwrap().value(), true).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().auto_quota(), enabled);
+    }
+    assert_eq!(
+        Config::parse(&yaml("'false'")).unwrap_err().to_string(),
+        "config.oauth.auto-quota has an invalid type"
+    );
+}
+
+#[test]
 fn client_keys_are_trimmed_and_empty_ones_dropped() {
     let cfg = Config::parse("server: {host: 127.0.0.1, port: 9000}\naccess: {api-keys: [' a ', '', b]}\n").unwrap();
     assert_eq!((cfg.host.as_str(), cfg.port), ("127.0.0.1", 9000));

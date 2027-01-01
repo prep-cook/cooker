@@ -247,6 +247,7 @@ impl Run<'_> {
             cancel: self.cancel.clone(),
             drains: self.drains(),
             private: self.private,
+            account_test: lease.account_test,
             http_only: self.router_tokens.is_some(),
             identity,
             call: self.call.clone(),

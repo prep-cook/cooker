@@ -523,7 +523,7 @@ mod tests {
         edit(&state, "a.json", r#"{"use_siwc":null}"#).await.unwrap();
         let mut patch = MetadataPatch::default();
         patch.set.insert("access_token".into(), "renewed".into());
-        let result = commit_refresh(store, "a.json", &current, fence, &patch).unwrap();
+        let result = commit_refresh(store, "a.json", &current, fence, &patch, true).unwrap();
         assert!(matches!(result, RefreshAdmission::Committed(..)));
         let saved = on_disk(&dir, "a.json");
         assert_eq!(saved["access_token"], "renewed");

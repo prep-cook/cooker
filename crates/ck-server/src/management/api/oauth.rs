@@ -76,9 +76,9 @@ fn global_proxy(state: &Management) -> Proxy {
 /// local endpoints in tests.
 pub(super) fn login_client(state: &Management) -> wreq::Client {
     if state.login_base.is_some() {
-        return state.clients.get(&Proxy::Direct);
+        return state.rt.probe_clients.get(&Proxy::Direct);
     }
-    state.clients.get(&global_proxy(state))
+    state.rt.probe_clients.get(&global_proxy(state))
 }
 
 /// New grant work recovers publication before network I/O, without carrying the

@@ -17,6 +17,7 @@ pub(super) fn register_change(
     registrations: &mut HashMap<String, Registered>,
     before: &[Arc<Credential>],
     after: &[Arc<Credential>],
+    forget_quota: impl Fn(&str),
 ) {
     let previous: HashMap<&str, &Credential> = before.iter().map(|c| (c.id.as_str(), &**c)).collect();
     let mut registered = Vec::new();
@@ -27,15 +28,21 @@ pub(super) fn register_change(
         }
         let kept = previous.and_then(|_| registrations.get(&c.id).copied());
         let next = match (kept, previous) {
-            (Some(kept), Some(previous)) => Registered {
-                registration: kept.registration,
-                credential_version: kept.credential_version + u64::from(credentials_changed(previous, c)),
-                since: if (previous.disabled && !c.disabled) || login(previous) != login(c) {
-                    c.revision
-                } else {
-                    kept.since
-                },
-            },
+            (Some(kept), Some(previous)) => {
+                let new_login = login(previous) != login(c);
+                if new_login {
+                    forget_quota(&c.id);
+                }
+                Registered {
+                    registration: kept.registration,
+                    credential_version: kept.credential_version + u64::from(credentials_changed(previous, c)),
+                    since: if (previous.disabled && !c.disabled) || new_login {
+                        c.revision
+                    } else {
+                        kept.since
+                    },
+                }
+            }
             _ => Registered {
                 registration: REGISTRATIONS.fetch_add(1, Ordering::Relaxed),
                 credential_version: 1,
@@ -47,6 +54,7 @@ pub(super) fn register_change(
     let live: std::collections::HashSet<&str> = after.iter().map(|c| c.id.as_str()).collect();
     for id in previous.keys().filter(|id| !live.contains(*id)) {
         registrations.remove(*id);
+        forget_quota(id);
     }
     registrations.extend(registered);
 }
@@ -91,6 +99,13 @@ impl CredentialStore {
         Some((credential, self.registered(id)))
     }
 
+    /// Do not let a report from an earlier sign-in cross a credential set change.
+    pub(crate) fn with_quota_login<T>(&self, credential: &Credential, f: impl FnOnce() -> T) -> Option<T> {
+        let _inner = self.read();
+        let registered = self.registered(&credential.id);
+        (registered.registration != 0 && registered.since <= credential.revision).then(f)
+    }
+
     /// What a refresh of `id` starts under; zeros for none.
     pub(super) fn registered(&self, id: &str) -> Registered {
         self.registrations
@@ -104,12 +119,11 @@ impl CredentialStore {
     /// [`Self::register`] for a patch of one credential, which never starts a new login,
     /// even when a refresh rotates the refresh token.
     pub(super) fn register_patched(&self, before: &Arc<Credential>, after: &Arc<Credential>) {
-        let since = self.registered(&before.id).since;
-        self.register(std::slice::from_ref(before), std::slice::from_ref(after));
         let mut registrations = self.registrations.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(registered) = registrations.get_mut(&after.id) {
-            registered.since = since;
-        }
+        let kept = registrations
+            .get_mut(&before.id)
+            .expect("patched credential is registered");
+        kept.credential_version += u64::from(credentials_changed(before, after));
     }
 
     /// The current credential `id` while it is under `registration` (`NotFound` otherwise)
@@ -142,6 +156,6 @@ impl CredentialStore {
     /// leaves the set loses its registration (Go `Manager.Remove`).
     pub(super) fn register(&self, before: &[Arc<Credential>], after: &[Arc<Credential>]) {
         let mut registrations = self.registrations.lock().unwrap_or_else(PoisonError::into_inner);
-        register_change(&mut registrations, before, after);
+        register_change(&mut registrations, before, after, |id| self.quota_reports.remove(id));
     }
 }

@@ -279,10 +279,13 @@ impl Runtime {
             Some(_) => self.executors.prepare_forced(&view, cfg).await,
             None => self.executors.prepare(&view, cfg).await,
         };
+        let mark_refusal = queued.is_none_or(|queued| queued.trigger != RefreshTrigger::Quota);
         // Still under the preparation lock, so a refresh queued behind this one sees it.
         let patch = prepared.inspect_err(|e| {
-            self.store
-                .note_refresh_failure(refused.as_deref(), &view, registered.registration, e);
+            if mark_refusal {
+                self.store
+                    .note_refresh_failure(refused.as_deref(), &view, registered.registration, e);
+            }
         })?;
         let store = self.store.clone();
         let fence = RefreshFence { registered };
@@ -294,7 +297,7 @@ impl Runtime {
                 move || {
                     let _guard = guard;
                     let _document_lock = document_lock;
-                    commit_refresh(&store, &id, &current, fence, &patch)
+                    commit_refresh(&store, &id, &current, fence, &patch, mark_refusal)
                 }
             })
             .await
@@ -337,7 +340,7 @@ impl Runtime {
     ) -> Result<(), ExecError> {
         validate_queued_identity(&self.store, &current.id, queued, current, registered)?;
         let eligible = match queued.trigger {
-            RefreshTrigger::Due => self.executors.needs_prepare(current, cfg),
+            RefreshTrigger::Due | RefreshTrigger::Quota => self.executors.needs_prepare(current, cfg),
             RefreshTrigger::Unauthorized => self.executors.has_refresh_credential(current),
         };
         if !eligible {
@@ -393,6 +396,7 @@ pub(crate) fn commit_refresh(
     current: &Credential,
     mut fence: RefreshFence,
     patch: &MetadataPatch,
+    recover_unauthorized: bool,
 ) -> Result<RefreshAdmission, PatchError> {
     let mut revision = current.revision;
     let mut attempt = patch.clone();
@@ -403,7 +407,7 @@ pub(crate) fn commit_refresh(
             fence.clone(),
             &attempt,
             |_| {},
-            |c| credentials_changed(current, c),
+            |c| recover_unauthorized && credentials_changed(current, c),
         ) {
             // Edited since the snapshot (the prepare lock does not hold off other writers),
             // within the refresh's registration: the writer refuses a re-registered ID
