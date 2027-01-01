@@ -444,6 +444,7 @@ async fn idle_sniff_has_a_deadline_and_does_not_block_plain_http() {
         "127.0.0.1"
     };
     assert_eq!(res.text().await.unwrap(), format!("HTTP/1.1 {peer}"));
+    tokio::time::pause();
     assert_eq!(
         tokio::time::timeout(
             HANDSHAKE_DEADLINE + std::time::Duration::from_secs(2),

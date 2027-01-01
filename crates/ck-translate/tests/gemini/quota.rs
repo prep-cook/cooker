@@ -1,13 +1,14 @@
-//! Ordinary Gemini requests fit the default metadata quota through ingress, the trusted
+//! Ordinary Gemini requests fit a bounded metadata quota through ingress, the trusted
 //! reader and Gemini egress.
 use super::*;
 
-/// Runs ingress in `chunk`-byte pieces under the default stream limits, encodes the request
+/// Runs ingress in `chunk`-byte pieces under the given fraction of the metadata quota, encodes the request
 /// for Gemini and rebuilds it from its records.
-fn fits(input: &str, chunk: usize) -> Result<(), String> {
+fn fits(input: &str, chunk: usize, quota_divisor: usize) -> Result<usize, String> {
     let directory = std::env::temp_dir().join(format!("ck-gemini-quota-{}", uuid::Uuid::new_v4()));
     let mut config = ck_stream::Config::new(directory.clone());
     config.workers = 1;
+    config.max_metadata_bytes /= quota_divisor;
     let mut store =
         ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
     let mut writer = store.create().unwrap();
@@ -38,7 +39,12 @@ fn fits(input: &str, chunk: usize) -> Result<(), String> {
         drop(ingress);
         let mut reader = store.reader(writer.id(), 0).map_err(|e| format!("reader {e:?}"))?;
         codec::chat::request::read_request(&mut writer, &mut reader).map_err(|e| format!("read_request {e:?}"))?;
-        Ok(())
+        let mut reader = store.reader(writer.id(), 0).map_err(|e| format!("observer {e:?}"))?;
+        let mut records = 0;
+        while let std::task::Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() {
+            records += usize::from(lease.record().kind == codec::event::Kind::Data as u32);
+        }
+        Ok(records)
     })();
     drop(writer);
     store.shutdown().unwrap();
@@ -62,14 +68,17 @@ fn tool_rounds(n: usize) -> String {
 /// default 8 MiB: 484 rounds fit (485 exhaust the trusted reader); Chat fits 584.
 #[test]
 fn tool_rounds_fit_the_default_quota() {
-    fits(&tool_rounds(256), 1 << 20).unwrap();
+    fits(&tool_rounds(256), 1 << 20, 1).unwrap();
 }
 
 #[test]
-fn fragmented_long_text_fits_the_default_quota() {
+fn fragmented_long_text_fits_a_tight_quota() {
     let text = "a".repeat(2048);
-    let parts: Vec<_> = (0..512)
+    let parts: Vec<_> = (0..64)
         .map(|_| format!(r#"{{"role":"user","parts":[{{"text":"{text}"}}]}}"#))
         .collect();
-    fits(&format!(r#"{{"contents":[{}]}}"#, parts.join(",")), 16).unwrap();
+    // Scale the quota with the input: it fits the text, not a record for each read.
+    let records = fits(&format!(r#"{{"contents":[{}]}}"#, parts.join(",")), 16, 32).unwrap();
+    // The initial fragment and the buffered remainder each fit in one record.
+    assert_eq!(records, 2 * parts.len());
 }

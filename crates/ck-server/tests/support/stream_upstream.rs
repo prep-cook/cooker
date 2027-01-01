@@ -352,7 +352,9 @@ async fn respond(socket: &mut TcpStream, reply: &Reply, log: &mut Log) -> std::i
     }
     write(socket, head.as_bytes()).await?;
     log.head = Some(Instant::now());
-    tokio::time::sleep(reply.first_byte_delay).await;
+    if !reply.first_byte_delay.is_zero() {
+        tokio::time::sleep(reply.first_byte_delay).await;
+    }
     let end = reply.cut_after.unwrap_or(reply.body.len());
     let (step, interval) = reply.cadence.unwrap_or((end.max(1), Duration::ZERO));
     while log.written < end {
@@ -369,7 +371,9 @@ async fn respond(socket: &mut TcpStream, reply: &Reply, log: &mut Log) -> std::i
         log.writes.push(Instant::now());
         write(socket, &chunk).await?;
         log.written += piece.len();
-        tokio::time::sleep(interval).await;
+        if !interval.is_zero() {
+            tokio::time::sleep(interval).await;
+        }
     }
     if reply.cut_after.is_some() || reply.length.is_some() {
         return Ok(reply.length.is_some_and(|length| length == reply.body.len()));
@@ -452,7 +456,9 @@ async fn read_exact(
         let start = body.len();
         body.resize(end.min(start + step), 0);
         socket.read_exact(&mut body[start..]).await.ok()?;
-        tokio::time::sleep(interval).await;
+        if !interval.is_zero() {
+            tokio::time::sleep(interval).await;
+        }
     }
     Some(())
 }

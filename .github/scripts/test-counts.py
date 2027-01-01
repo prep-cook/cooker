@@ -6,10 +6,9 @@
 
 `shard` reads `cargo nextest list --partition hash:<n>/<shards> --message-format json` and
 the shard's log, checks that nextest ran exactly the tests the list assigns to the shard,
-and writes its counts. `total` checks that the shards are 1 to N with the same full list
-and that their tests add up to every test in it that is not ignored, then prints the totals
-for the whole suite in the same form as before sharding: nextest's tests and cargo test's
-result lines (doc tests), with ignored tests counted as ignored.
+reports its ten slowest tests, and writes its counts. `total` checks that the shards are
+1 to N with the same full list and that they ran every test in it that is not ignored.
+It prints the totals for nextest's tests and cargo test's result lines (doc tests).
 """
 import json
 from pathlib import Path
@@ -17,9 +16,25 @@ import re
 import sys
 
 
+MAX_TEST_SECONDS = 20
+
+
 def fail(message):
-    print(f"::error::{message}")
+    print(f"::error::{message}", file=sys.stderr)
     sys.exit(1)
+
+
+def check_times(number, log, passed):
+    statuses = re.findall(r"^ *(?:PASS|LEAK) +\[ *(\d+\.\d+)s\] +\( *\d+/\d+\) +(.+)$", log, re.MULTILINE)
+    if len(statuses) != passed:
+        fail(f"shard {number}: found {len(statuses)} test timings for {passed} passed tests")
+    slowest = sorted(((float(seconds), name) for seconds, name in statuses), reverse=True)[:10]
+    print(f"Shard {number}: ten slowest tests", file=sys.stderr)
+    for seconds, name in slowest:
+        print(f"{seconds:7.3f}s {name}", file=sys.stderr)
+    if slowest and slowest[0][0] > MAX_TEST_SECONDS:
+        seconds, name = slowest[0]
+        fail(f"shard {number}: {name} took {seconds:.3f}s (limit {MAX_TEST_SECONDS}s)")
 
 
 def shard(number, list_path, log_path):
@@ -43,6 +58,7 @@ def shard(number, list_path, log_path):
     if words.get("tests run") != mine:
         fail(f"shard {number}: nextest ran {words.get('tests run')} tests, its partition lists {mine}")
     passed, failed, cargo_ignored = words.get("passed", 0), words.get("failed", 0), 0
+    check_times(number, log, passed)
     for p, f, i in re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", log, re.MULTILINE):
         passed, failed, cargo_ignored = passed + int(p), failed + int(f), cargo_ignored + int(i)
     json.dump({"shard": number, "listed": total, "listed_ignored": ignored, "ran": mine,

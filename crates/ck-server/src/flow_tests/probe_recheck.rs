@@ -1,15 +1,12 @@
 //! A cooled credential's trial place when the dispatch recheck refuses the credential.
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 
 use super::stream_upstream::{Reply, StreamUpstream};
 use super::{BODY, BOOM, REPLY, head, serving, status_line};
-
-/// The shortest trust `max-trusted-cooldown` takes, and a margin past it.
-const WINDOW: Duration = Duration::from_millis(10_100);
 
 async fn send(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -41,7 +38,16 @@ async fn a_trial_refused_at_the_recheck_leaves_its_place_free() {
     let (rt, addr, server) = serving(&text).await;
     let status = status_line(&mut send(addr).await).await;
     assert!(status.contains(" 429 "), "{status}");
-    tokio::time::sleep(WINDOW).await;
+    let credential = &rt.store.snapshot()[0];
+    let cooldowns = rt.control.selector().upstream();
+    let (now, wall) = (Instant::now(), SystemTime::now());
+    let records = cooldowns.records(&credential.id, &credential.provider, now, wall);
+    let [record] = records.as_slice() else {
+        panic!("expected one cooldown: {records:?}");
+    };
+    // Keep the real 429 and its bounded retry window, but install it in the past.
+    cooldowns.reset_cooldowns(&credential.id);
+    assert!(cooldowns.restore(&credential.id, record, now - Duration::from_secs(11), wall));
 
     let (ready, selected) = oneshot::channel();
     let (resume, release) = oneshot::channel();

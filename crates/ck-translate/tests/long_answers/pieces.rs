@@ -4,7 +4,7 @@
 use super::*;
 
 /// How many pieces the answers below come in.
-const PIECES: usize = 20_000;
+const PIECES: usize = 640;
 
 /// Pieces of a text, with characters that JSON escapes and one of two bytes.
 fn pieces() -> impl Iterator<Item = String> {
@@ -184,22 +184,23 @@ fn answer(client: Client, tool: bool, body: &Value) -> String {
 }
 
 /// Every client's whole answer of `upstream`, and the event that repeats the whole answer at the
-/// end of a stream to a Responses client, under the production quotas. Each record is released
-/// once it is read, so the pool holds only what the ingress and the egress keep.
+/// end of a stream to a Responses client. Released records leave room for the text but
+/// not for a frame per piece, so keeping the individual records exhausts the pool.
 fn check_pieces(upstream: Upstream) {
     let whole = CLIENTS.map(|client| (client, BodyMode::Buffered));
     for tool in [false, true] {
+        let events = events(upstream, tool);
         for (client, mode) in whole.into_iter().chain([(Client::Responses, BodyMode::Streaming)]) {
             // A Gemini call comes whole, and a Gemini client gets each part of a Gemini text as
             // a part of its own, which costs what a part costs.
             if matches!(upstream, Upstream::Gemini) && (tool || client == Client::Gemini) {
                 continue;
             }
-            let streams = Streams::with_all_limits(4096, 8 << 20, 16 << 20);
+            let streams = Streams::with_limits(96, 512 << 10);
             let mut writer = streams.request();
             let mut reader = streams.reader(writer.id());
             let mut ingress = ingress(&streams, &mut writer, upstream, BodyMode::Streaming);
-            let mut events = events(upstream, tool).into_iter();
+            let mut events = events.iter();
             let (mut read, mut finished) = (None, false);
             let records = delivered(&mut writer, client, mode, &mut |writer| {
                 if let Some(end) = read.take() {

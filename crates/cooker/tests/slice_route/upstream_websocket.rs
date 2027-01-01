@@ -193,60 +193,67 @@ async fn xai_turns_reuse_the_upstream_socket_without_a_native_reference() {
 
 /// A turn without a session of the client's is named by the connection's, over either
 /// upstream transport.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_turn_records_name_the_connection() {
-    for reject_upgrade in [false, true] {
-        let (_mock, service) = fixture("codex", "gpt-5.4", reject_upgrade).await;
-        let mut ws = socket(service.port).await;
-        let create = json!({"type":"response.create","model":"fast","input":"hi","store":false});
-        turn(&mut ws, create.clone()).await;
-        turn(&mut ws, create).await;
-        let url = format!("http://127.0.0.1:{}/admin/v0/usage/queue/drain?count=10", service.port);
-        let records = tokio::time::timeout(Duration::from_secs(8), async {
-            let mut records: Vec<Value> = Vec::new();
-            loop {
-                let reply = wreq::Client::new()
-                    .post(&url)
-                    .header("authorization", "Bearer dummy-ws-management")
-                    .send()
-                    .await
-                    .unwrap();
-                let mut answer: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
-                records.extend(serde_json::from_value::<Vec<Value>>(answer["records"].take()).unwrap());
-                if records.len() >= 2 {
-                    return records;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+async fn check_codex_turn_records(reject_upgrade: bool) {
+    let (_mock, service) = fixture("codex", "gpt-5.4", reject_upgrade).await;
+    let mut ws = socket(service.port).await;
+    let create = json!({"type":"response.create","model":"fast","input":"hi","store":false});
+    turn(&mut ws, create.clone()).await;
+    turn(&mut ws, create).await;
+    let url = format!("http://127.0.0.1:{}/admin/v0/usage/queue/drain?count=10", service.port);
+    let records = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut records: Vec<Value> = Vec::new();
+        loop {
+            let reply = wreq::Client::new()
+                .post(&url)
+                .header("authorization", "Bearer dummy-ws-management")
+                .send()
+                .await
+                .unwrap();
+            let mut answer: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+            records.extend(serde_json::from_value::<Vec<Value>>(answer["records"].take()).unwrap());
+            if records.len() >= 2 {
+                return records;
             }
-        })
-        .await
-        .unwrap();
-        let record = &records[0];
-        assert_eq!(record["session_source"], "execution", "{reject_upgrade}: {record}");
-        assert!(record["session_id"].is_string(), "{reject_upgrade}: {record}");
-        // Both turns are named by the upgrade, whose access log line shows the id's end.
-        let id = record["request_id"].as_str().unwrap();
-        assert_eq!(records[1]["request_id"], id, "{records:?}");
-        assert_eq!(id.len(), 36, "{record}");
-        let shown = format!("[{}]", &id[28..]);
-        assert!(
-            service
-                .log()
-                .lines()
-                .any(|line| line.contains(&shown) && line.contains("\"/v1/responses\"")),
-            "{id} not logged:\n{}",
-            service.log()
-        );
-        // The fourth turn spends the quota of 30; the refusal of the fifth names the upgrade too.
-        let create = json!({"type":"response.create","model":"fast","input":"hi","store":false});
-        turn(&mut ws, create.clone()).await;
-        turn(&mut ws, create.clone()).await;
-        service.wait_remaining(0);
-        let create = wreq::ws::message::Message::text(create.to_string());
-        ws.send(create).await.unwrap();
-        ws.next().await.unwrap().unwrap();
-        let lines = service.wait_lines("demo", 5);
-        let refused = lines.iter().find(|line| line.contains("refused=")).unwrap();
-        assert_eq!(field(refused, "request_id").as_deref(), Some(id), "{refused}");
-    }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let record = &records[0];
+    assert_eq!(record["session_source"], "execution", "{reject_upgrade}: {record}");
+    assert!(record["session_id"].is_string(), "{reject_upgrade}: {record}");
+    // Both turns are named by the upgrade, whose access log line shows the id's end.
+    let id = record["request_id"].as_str().unwrap();
+    assert_eq!(records[1]["request_id"], id, "{records:?}");
+    assert_eq!(id.len(), 36, "{record}");
+    let shown = format!("[{}]", &id[28..]);
+    assert!(
+        service
+            .log()
+            .lines()
+            .any(|line| line.contains(&shown) && line.contains("\"/v1/responses\"")),
+        "{id} not logged:\n{}",
+        service.log()
+    );
+    // The fourth turn spends the quota of 30; the refusal of the fifth names the upgrade too.
+    let create = json!({"type":"response.create","model":"fast","input":"hi","store":false});
+    turn(&mut ws, create.clone()).await;
+    turn(&mut ws, create.clone()).await;
+    service.wait_remaining(0);
+    let create = wreq::ws::message::Message::text(create.to_string());
+    ws.send(create).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+    let lines = service.wait_lines("demo", 5);
+    let refused = lines.iter().find(|line| line.contains("refused=")).unwrap();
+    assert_eq!(field(refused, "request_id").as_deref(), Some(id), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_websocket_turn_records_name_the_connection() {
+    check_codex_turn_records(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_http_turn_records_name_the_connection() {
+    check_codex_turn_records(true).await;
 }

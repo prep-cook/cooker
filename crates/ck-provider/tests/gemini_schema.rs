@@ -1,7 +1,5 @@
 //! Differential test for ck_provider::gemini_schema against the pinned Go cleaners
-//! (recorded at v8.0.35). One test per
-//! cleaner, so nextest runs them in parallel: Go's own reference-budget inputs make the
-//! cleaners quadratic for seconds per call, in Go as here.
+//! (recorded at v8.0.35). Reference-budget cases cost more than the rest of the fixture.
 
 use ck_provider::gemini_schema as gs;
 use serde_json::Value;
@@ -68,13 +66,12 @@ fn matches_go(name: &str, clean: fn(&[u8], &mut gs::SchemaWork) -> Vec<u8>) {
     let mut failures = vec![];
     for f in &fixtures {
         let input = bytes(&f["input"]);
-        let want = bytes(&f["outputs"][name]);
+        let want = since_fixed(name, &input).unwrap_or_else(|| bytes(&f["outputs"][name]));
         let got = clean(&input, &mut gs::SchemaWork::default());
-        let same = got == since_fixed(name, &input).unwrap_or_else(|| want.clone());
-        if !same {
+        if got != want {
             let cut = |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(2000)]).into_owned();
             failures.push(format!(
-                "{}\n  go:   {}\n  rust: {}",
+                "{}\n  want: {}\n  rust: {}",
                 cut(&input),
                 cut(&want),
                 cut(&got)

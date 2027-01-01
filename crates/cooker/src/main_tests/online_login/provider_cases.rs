@@ -33,7 +33,10 @@ pub(super) async fn kimi(owner: &Owner<'_>, kimi_grants: &AtomicUsize) {
                 "e61bbe28-07ef-466d-8e5d-a344f94ab305",
             )
             .with_oauth_host(base);
+            // The credential save, not the device polling interval, is under test here.
+            tokio::time::pause();
             let result = ck_provider::kimi_auth::login_with(flow, provider, scratch.path(), true, Some(save)).await;
+            tokio::time::resume();
             let error = failure.lock().unwrap().take();
             if case == "success" {
                 let path = result.unwrap();
