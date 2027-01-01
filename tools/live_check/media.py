@@ -27,8 +27,10 @@ def picture(probe):
         reply = probe.http("Gemini", path, "generate one picture", body)
         images = [part["data"] for part in inline(reply, "image")]
     else:
-        body = {"model": probe.model.id, "prompt": PICTURE, "n": 1, "size": "1024x1024",
-                "response_format": "b64_json"}
+        body = {"model": probe.model.id, "prompt": PICTURE, "n": 1, "size": "1024x1024"}
+        # OpenAI's image models always answer with the picture itself and refuse the field.
+        if probe.model.family != "gpt-image":
+            body["response_format"] = "b64_json"
         reply = probe.http("Images", "/v1/images/generations", "generate one picture", body)
         images = [item["b64_json"] for item in reply["data"]]
     require(len(images) == 1, "expected one generated picture")

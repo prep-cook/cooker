@@ -12,6 +12,8 @@ MESSAGES = "/v1/messages"
 ANTHROPIC = {"anthropic-version": "2023-06-01"}
 SUM = "Compute 17 + 26. Reply with the number only."
 TOTAL = str(17 + 26)
+# Room for the thinking that some models do unasked; a model that is done stops earlier.
+LIMIT = 2048
 
 
 def user(text):
@@ -27,23 +29,23 @@ def responses(model, content, **extra):
 
 
 def messages(model, content, **extra):
-    return {"model": model, "messages": content, "max_tokens": 256, **extra}
+    return {"model": model, "messages": content, "max_tokens": LIMIT, **extra}
 
 
 def gemini(model, parts, stream=False):
     action = "streamGenerateContent?alt=sse" if stream else "generateContent"
     path = f"/v1beta/models/{quote(model, safe='')}:{action}"
-    return path, {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 256}}
+    return path, {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": LIMIT}}
 
 
 def prompt_request(protocol, model, stream):
     if protocol == "Chat":
-        body = chat(model, [user(SUM)], stream=stream, max_completion_tokens=256)
+        body = chat(model, [user(SUM)], stream=stream, max_completion_tokens=LIMIT)
         if stream:
             body["stream_options"] = {"include_usage": True}
         return CHAT, body, None
     if protocol == "Responses":
-        return RESPONSES, responses(model, SUM, stream=stream, max_output_tokens=256), None
+        return RESPONSES, responses(model, SUM, stream=stream, max_output_tokens=LIMIT), None
     if protocol == "Messages":
         return MESSAGES, messages(model, [user(SUM)], stream=stream), ANTHROPIC
     path, body = gemini(model, [{"text": SUM}], stream)
