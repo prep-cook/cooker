@@ -25,6 +25,7 @@ pub(crate) use cloak::{count_cache_controls, ensure_cache_control};
 mod detect;
 mod execute;
 mod headers;
+mod history;
 mod identity;
 mod profile;
 mod replay;
@@ -302,6 +303,7 @@ impl<'a> Ctx<'a> {
         } else {
             self.count_body(req, translated, baseline)?
         };
+        let body = self.join_turns(body);
         let (mut extra_betas, body) = extract_betas(body, confirmed);
         // count_tokens is generally available: a caller-preserving contract request adds no
         // beta for it.

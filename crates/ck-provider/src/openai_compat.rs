@@ -27,8 +27,11 @@ pub fn handles(provider: &str) -> bool {
 
 /// Whether the upstream host or model identifies DeepSeek.
 pub fn is_deepseek(base_url: &str, model: &str) -> bool {
-    model.trim().starts_with("deepseek")
-        || url::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("api.deepseek.com"))
+    model.trim().starts_with("deepseek") || deepseek_host(base_url)
+}
+
+pub(crate) fn deepseek_host(base_url: &str) -> bool {
+    url::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("api.deepseek.com"))
 }
 
 #[derive(Default)]

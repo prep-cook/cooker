@@ -153,6 +153,7 @@ fn endpoint_capability(attempt: &Attempt<'_>, base: &str, settings: &super::Sett
     let first_party = crate::tokens::first_party(base);
     policy.allow_missing_max_tokens = !first_party;
     policy.web_search = first_party
+        || crate::openai_compat::deepseek_host(base)
         || policy.web_search
             && super::compatible_native_tools(settings, attempt.credential, base.trim_end_matches('/'));
     policy

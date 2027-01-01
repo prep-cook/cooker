@@ -108,7 +108,8 @@ pub(super) fn build_config_models(
                 .thinking
                 .clone()
                 .map(normalize_thinking)
-                .or_else(|| pinned().lookup(base).and_then(|i| i.thinking.clone()));
+                .or_else(|| pinned().lookup(base).and_then(|i| i.thinking.clone()))
+                .or_else(|| (kind == "claude" && name.starts_with("deepseek")).then(deepseek_thinking));
             Some(Spec {
                 id: alias.to_owned(),
                 metadata_model_id: if name.is_empty() {
@@ -135,6 +136,15 @@ pub(super) fn build_config_models(
             })
         })
         .collect()
+}
+
+/// What DeepSeek takes at its Anthropic address; no catalog describes its models.
+fn deepseek_thinking() -> ThinkingSupport {
+    ThinkingSupport {
+        zero_allowed: true,
+        levels: ["low", "medium", "high", "xhigh", "max"].map(str::to_owned).to_vec(),
+        ..Default::default()
+    }
 }
 
 /// `NormalizeThinkingSupport`: lowercase unique levels; `none` and `auto` flags.

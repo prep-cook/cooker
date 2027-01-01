@@ -55,6 +55,7 @@ impl<'a> Ctx<'a> {
         if !confirmed {
             body = body::prepare_content(body, self.first_party, translated, default_hour);
         }
+        let body = self.join_turns(body);
         let (body, extra_betas) = self.seal(body, cch, confirmed)?;
         let fast = betas::uses_fast_mode(&body, &betas::requested("", &[]));
         let (headers, order) = self
