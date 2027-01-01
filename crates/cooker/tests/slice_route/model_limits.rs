@@ -8,21 +8,15 @@ use super::*;
 const MANAGEMENT_KEY: &str = "dummy-model-limits-management";
 const SONNET: &str = "claude-sonnet-4-5-20250929";
 
-/// One Claude key; `models` is its `models` list, empty for the default one.
 fn claude(mock: &Mock, models: &str) -> Service {
     provider("claude", mock, models)
 }
 
 fn provider(kind: &str, mock: &Mock, models: &str) -> Service {
-    let models = if models.is_empty() {
-        String::new()
-    } else {
-        format!(", models: [{models}]")
-    };
     let mut service = Service::configured(
         false,
         &format!(
-            "management: {{secret-key: {MANAGEMENT_KEY}}}\napi-keys:\n  {kind}:\n    - name: up\n      base-url: {}\n      keys: [{{api-key: {UPSTREAM_KEY}{models}}}]\n",
+            "management: {{secret-key: {MANAGEMENT_KEY}}}\napi-keys:\n  {kind}:\n    - name: up\n      base-url: {}\n      keys: [{{api-key: {UPSTREAM_KEY}, models: [{models}]}}]\n",
             mock.base_url().trim_end_matches("/v1"),
         ),
     );
@@ -82,8 +76,7 @@ fn a_claude_request_without_a_limit_gets_the_models_own() {
         "{{name: {SONNET}}}, {{name: claude-opus-5-5, alias: house-opus}}, {{name: claude-opus-4-6, alias: forced-opus, force-mapping: true}}"
     );
     for (models, model, limit) in [
-        ("", SONNET, 64000),
-        ("", "claude-opus-5-5", 128_000),
+        ("{name: claude-opus-5-5}", "claude-opus-5-5", 128_000),
         (&listed, SONNET, 64000),
         (&listed, "house-opus", 128_000),
         (&listed, "forced-opus", 128_000),
@@ -109,7 +102,7 @@ fn a_claude_request_without_a_limit_gets_the_models_own() {
 #[test]
 fn a_thinking_budget_above_the_default_limit_is_lowered() {
     let mock = Mock::start(Vec::new());
-    let service = claude(&mock, "");
+    let service = claude(&mock, &format!("{{name: {SONNET}}}"));
     let body = json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}],
         "generationConfig": {"thinkingConfig": {"thinkingBudget": 100_000}}});
     let path = format!("/v1beta/models/{SONNET}:generateContent");

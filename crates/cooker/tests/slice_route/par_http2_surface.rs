@@ -413,7 +413,7 @@ fn meta_patch_sse() -> String {
 async fn par_http2_meta_serves_apply_patch_and_its_continuation() {
     let up = upstream(|_, _| event_stream(meta_patch_sse())).await;
     let tail = format!(
-        "api-keys:\n  meta:\n    - base-url: {}/v1\n      keys:\n        - api-key: fake-meta\n",
+        "api-keys:\n  meta:\n    - base-url: {}/v1\n      models: [{{name: muse-wonder-1.0}}]\n      keys:\n        - api-key: fake-meta\n",
         up.url
     );
     let service = serve(&tail, 1000);

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::credential::Source;
-use crate::model_probes::key_lists::Directory;
+use crate::model_probes::key_lists::openai_base;
 
 impl CodexExecutor {
     pub(super) async fn count_request(
@@ -20,7 +20,7 @@ impl CodexExecutor {
             return Err(crate::pipeline::local_count_refused());
         }
         let (mut view, settings) = response_view(attempt, request)?;
-        if !(Directory::OpenAi { responses: true }).matches_base(view.base_url) {
+        if !openai_base(view.base_url) {
             return Err(crate::pipeline::local_count_refused());
         }
         view.base_url = view.base_url.trim().trim_end_matches('/');

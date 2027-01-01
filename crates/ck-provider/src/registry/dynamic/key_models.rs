@@ -1,9 +1,41 @@
-//! Qualification of built-in models by a key's directory.
+//! Model availability and capabilities for key directories.
 
 use std::collections::{HashMap, HashSet};
 
-use super::{ProbedModels, Spec, apply_excluded, excluded_id};
+use super::config::deepseek_thinking;
+use super::{ProbedModels, Spec, apply_excluded, excluded_id, pinned};
 use crate::model_probes::key_lists::gemini_chat;
+
+pub(super) fn relay_models(provider: &str, answer: &ProbedModels) -> Vec<Spec> {
+    let channel = if provider == "codex" { "codex-pro" } else { provider };
+    let catalog = pinned();
+    let mut seen = HashSet::new();
+    answer
+        .listed
+        .iter()
+        .filter(|row| seen.insert(row.id.as_str()))
+        .map(|row| {
+            let known = catalog
+                .channel(channel)
+                .iter()
+                .find(|m| m.id == row.id)
+                .or_else(|| catalog.lookup(&row.id));
+            let Some(known) = known else {
+                return Spec {
+                    thinking: deepseek_thinking(&row.kind, &row.id),
+                    ..row.clone()
+                };
+            };
+            let mut spec = Spec::from_static(known);
+            spec.id.clone_from(&row.id);
+            spec.kind.clone_from(&row.kind);
+            if provider == "codex" {
+                spec.support_configuration_update = false;
+            }
+            spec
+        })
+        .collect()
+}
 
 pub(super) fn qualify(builtins: Vec<Spec>, answer: &ProbedModels, excluded: &[String]) -> Vec<Spec> {
     let exact: HashMap<_, _> = answer.listed.iter().map(|m| (m.id.as_str(), m)).collect();
@@ -118,5 +150,26 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gemini-flash-latest");
         assert_eq!(models[0].supported_generation_methods, ["generateContent"]);
+    }
+
+    #[test]
+    fn deepseek_models_of_an_anthropic_relay_take_an_effort() {
+        let listed = ["deepseek-flash", "vendor-chat"].map(|id| Spec {
+            id: id.into(),
+            kind: "claude".into(),
+            ..Default::default()
+        });
+        let models = relay_models(
+            "claude",
+            &ProbedModels {
+                provider: "claude",
+                listed: listed.to_vec(),
+                ..Default::default()
+            },
+        );
+        let thinking = models[0].thinking.as_ref().unwrap();
+        assert!(thinking.zero_allowed);
+        assert_eq!(thinking.levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(models[1].thinking.is_none());
     }
 }

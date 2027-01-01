@@ -44,9 +44,17 @@ The Interactions client route (`/v1beta/interactions`) returns 501.
 
 A `codex` or `xai` entry needs a `base-url`; without one its keys are not used. A `meta` key defaults to `https://api.meta.ai/v1`.
 
-The proxy reads each Claude, OpenAI, Gemini or Meta API key's model list in the background when the key uses its official endpoint and the entry has no `models` list. It uses the built-in list until a read succeeds and keeps the last good list after a failure. `excluded-models` still applies.
+The proxy reads each `claude`, `codex`, `gemini` or `meta` API key's model list in the background, unless the entry has a `models` list. It uses the built-in list until a read succeeds and keeps the last good list after a failure. `excluded-models`, prefixes and aliases still apply.
 
-For Meta, the proxy lists and routes the built-in models named in the key's list, plus new chat models.
+At the official Meta address, the proxy lists and routes the built-in models named in the key's list, plus new chat models. At an address of your own it reads the list there:
+
+| Entry | Path appended to `base-url` |
+| --- | --- |
+| `claude` | `/v1/models` |
+| `codex`, `meta` | `/models` |
+| `gemini` | `/v1beta/models` |
+
+It then lists and routes what the address returns, except voice and embedding models and image models it cannot serve. Known IDs keep their catalogue capabilities. DeepSeek has no list below its Anthropic address; there the proxy reads `https://api.deepseek.com/models`. If an address has no list, name its models in the entry.
 
 xAI accounts and API keys serve text to speech (`grok-tts`) on `/v1/audio/speech` and [transcription](../api/audio.md) (`grok-stt`) on `/v1/audio/transcriptions`. Transcription sends a multipart request upstream; JSON payload rules do not apply.
 
