@@ -268,6 +268,10 @@ async fn foreign_with(route: &str, body: Value, model: &str, configure: impl FnO
             let mut ingress = responses::request::Ingress::new(&mut request, store, request_id, op, LIMIT).unwrap();
             fixture.start(&mut ingress, &mut request, &body).await
         }
+        "anthropic" => {
+            let mut ingress = anthropic::request::Ingress::new(&mut request, store, request_id, op, LIMIT).unwrap();
+            fixture.start(&mut ingress, &mut request, &body).await
+        }
         _ => {
             let mut ingress = gemini::request::Ingress::new(&mut request, store, request_id, op, model, LIMIT).unwrap();
             fixture.start(&mut ingress, &mut request, &body).await
@@ -549,5 +553,7 @@ mod response;
 #[path = "exec_anthropic/stop_reasons.rs"]
 mod stop_reasons;
 
+#[path = "exec_anthropic/url_history.rs"]
+mod url_history;
 #[path = "exec_anthropic/web_search.rs"]
 mod web_search;
