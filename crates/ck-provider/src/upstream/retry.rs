@@ -22,7 +22,9 @@ pub(crate) fn rate_limit_delay(status: u16, headers: &HeaderMap) -> Option<Durat
 
 /// A shorter HTTP delay must not cut a provider cooldown short.
 pub(crate) fn attach_headers(error: &mut ExecError, headers: HeaderMap) {
-    error.retry_after = error.retry_after.max(rate_limit_delay(error.status, &headers));
+    error.retry_after = error
+        .retry_after
+        .max(rate_limit_delay(crate::classify::go_status(error), &headers));
     *error.headers = headers;
 }
 

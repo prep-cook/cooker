@@ -329,6 +329,8 @@ pub enum FailureScope {
     Model,
     /// This credential is unusable right now (auth, quota, upstream fault).
     Credential,
+    /// This credential is out of quota, even if the upstream did not use HTTP 429.
+    CredentialQuotaExhausted,
     /// Connection/transport lifecycle fault: may fail over, must not cool credentials.
     Transport,
 }

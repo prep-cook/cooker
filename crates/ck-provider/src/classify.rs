@@ -43,12 +43,12 @@ fn explicit_request_scoped(e: &ExecError) -> bool {
     e.scope == FailureScope::Request && e.headers.is_empty()
 }
 
-/// The Go status of an error: transport faults have none.
+/// The status used for routing, not necessarily the status sent to the client.
 pub fn go_status(e: &ExecError) -> u16 {
-    if e.scope == FailureScope::Transport {
-        0
-    } else {
-        e.status
+    match e.scope {
+        FailureScope::Transport => 0,
+        FailureScope::CredentialQuotaExhausted => 429,
+        _ => e.status,
     }
 }
 
@@ -327,7 +327,7 @@ pub fn is_count_endpoint_missing(e: &ExecError, requested_model: &str) -> bool {
 
 /// Executor-reported credential-wide quota (`IsCredentialScoped`).
 pub fn credential_scoped(e: &ExecError) -> bool {
-    e.scope == FailureScope::Credential && e.status == 429
+    e.scope == FailureScope::CredentialQuotaExhausted || (e.scope == FailureScope::Credential && e.status == 429)
 }
 
 /// A statusless model-scoped error: a built-in executor's Go `fmt.Errorf` that is no connection fault (the
@@ -431,7 +431,7 @@ pub fn is_transport(e: &ExecError) -> bool {
 /// (`isTransientTransportError`), which leaves out the lifecycle-only texts.
 pub fn is_retry_round(e: &ExecError) -> bool {
     is_transport(e)
-        || (matches!(e.status, 403 | 408 | 429 | 500 | 502 | 503 | 504) && !is_cloudflare_client_block(e))
+        || (matches!(go_status(e), 403 | 408 | 429 | 500 | 502 | 503 | 504) && !is_cloudflare_client_block(e))
         || statusless(e).is_some_and(|(_, lower)| transient_message(&lower))
 }
 

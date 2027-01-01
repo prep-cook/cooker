@@ -276,3 +276,29 @@ fn websocket_handshake_uses_an_upgrade_capable_base() {
         assert_eq!(target.url, expected);
     }
 }
+
+#[test]
+fn xai_websocket_applies_the_http_refusal_policy() {
+    for event_type in [serde_json::json!("error"), Value::Null] {
+        let context = serde_json::json!({"type":event_type,"status":400,
+            "error":{"message":"[input_too_large] The prompt is too long (12 tokens > 10 tokens)."}});
+        let error = ws_error(context.to_string().as_bytes()).unwrap();
+        assert!(crate::classify::is_request_invalid(&error));
+        let detail = error.reported_error.unwrap().client.unwrap();
+        assert_eq!(
+            detail.message.as_deref(),
+            Some("prompt is too long: 12 tokens > 10 maximum")
+        );
+
+        let mut credits = serde_json::json!({"type":event_type,"status":403,
+            "code":"personal-team-blocked:spending-limit","error":"You have run out of credits"});
+        if !event_type.is_null() {
+            credits["headers"] = serde_json::json!({"retry-after":"2400"});
+        }
+        let error = ws_error(credits.to_string().as_bytes()).unwrap();
+        assert_eq!(error.status, 403);
+        assert_eq!(error.scope, FailureScope::CredentialQuotaExhausted);
+        let seconds = if event_type.is_null() { 1800 } else { 2400 };
+        assert_eq!(error.retry_after, Some(Duration::from_secs(seconds)));
+    }
+}

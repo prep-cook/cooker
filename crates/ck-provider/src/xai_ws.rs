@@ -183,17 +183,15 @@ fn warmup_completed(created: &[u8]) -> Vec<u8> {
     ensure_responses_usage_details(&completed)
 }
 
-/// `parseXAIWebsocketError`: an `error` frame classified like Codex's, then remapped by
-/// `xaiStatusErr` (403 bad credentials to 401, the free-usage retry hint); a bare frame
-/// with an `error` field takes its status from the frame.
+/// Use the same refusal policy for frames as for HTTP responses. A bare frame can
+/// name a status without the event type.
 fn ws_error(payload: &[u8]) -> Option<ExecError> {
     let text_payload = String::from_utf8_lossy(payload);
     if let Some(mut error) = codex_ws::ws_error(&text_payload, false) {
-        let xai = response::status_error(error.status, payload);
-        error.status = xai.status;
-        error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
-        if xai.retry_after.is_some() {
-            error.retry_after = xai.retry_after;
+        let status = error.status;
+        response::apply_status_error(&mut error, payload);
+        if error.status != status {
+            error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
         }
         return Some(error);
     }
@@ -216,7 +214,10 @@ fn ws_error(payload: &[u8]) -> Option<ExecError> {
     }
     // Go keeps any int status; ExecError carries u16 (a larger code reads as 500).
     let mut error = response::status_error(u16::try_from(status).unwrap_or(500), &out);
-    error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
+    if error.reported_error.is_none() {
+        error.reported_error = crate::reported_error::ReportedError::openai(&text_payload, error.status);
+        response::normalize_refusal(&mut error, payload);
+    }
     Some(error)
 }
 

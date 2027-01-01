@@ -266,6 +266,8 @@ mod session_callers;
 mod undispatched;
 #[path = "flow_tests/websocket_drain.rs"]
 mod websocket_drain;
+#[path = "flow_tests/xai_errors.rs"]
+mod xai_errors;
 
 #[tokio::test]
 async fn a_provider_429_ends_its_lease_before_the_next_credential_serves() {
