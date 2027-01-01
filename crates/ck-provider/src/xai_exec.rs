@@ -1,11 +1,11 @@
 //! The xAI executor over the internal stream.
 //!
-//! Generation always streams upstream: `/responses` with `stream: true` under the chat base
+//! Ordinary generation streams upstream: `/responses` with `stream: true` under the chat base
 //! URL, through the Responses request egress; the upstream body passes xAI's line rules
 //! (`xai_events`) into the Responses response ingress. A native compact goes buffered to
 //! `/responses/compact` on the official API. The executor shapes its encoded upload, never the client body
-//! (`xai_shape`), with the payload rules last. Compaction triggers are sent to xAI as
-//! ordinary generation input; only xAI performs compaction.
+//! (`xai_shape`), with the payload rules last. HTTP Responses compaction triggers use the native
+//! compact endpoint and return through the Responses generation egress.
 
 use crate::codec::document::{Document, Value};
 use crate::codec::event::Identity;
@@ -33,6 +33,11 @@ use crate::xai_shape::{self as shape, Inbound};
 
 /// The capability key of xAI credentials.
 pub const DESTINATION: &str = "xai";
+
+/// Whether a Responses body asks for a native compact instead of generation.
+pub fn is_compaction_trigger(body: &[u8]) -> bool {
+    crate::responses_compaction::has_trigger(body)
+}
 
 /// Responses generation, its token count, the Responses native compact, and images, speech and
 /// video jobs (`xai_media`).
@@ -103,8 +108,11 @@ impl Execute for XaiExecutor {
         if let Operation::Media(media) = request.validated().view().operation {
             return self.serve_media(attempt, request, streams, media).await;
         }
-        let (upload, mark) = encode_generation(request, streams.request)?;
         let call = Call::new(attempt, request)?;
+        if call.source == Format::OpenAIResponse && is_compaction_trigger(request.client.original) {
+            return self.compact_request(&call, streams, true).await;
+        }
+        let (upload, mark) = encode_generation(request, streams.request)?;
         let mut prepared = call.shape(&upload, Some(&self.replay), true)?;
         call.report(&prepared.body);
         let headers = call.headers(&prepared.session_id, true, true);
@@ -149,8 +157,7 @@ impl Execute for XaiExecutor {
             .client
             .streaming
             .unwrap_or_else(|| gj::get(request.client.original, "stream").bool());
-        // Attach once before the xAI wrapper adds its baseline reasoning-replay observer.
-        // The buffered public framing still consumes the terminal echo and reported usage.
+        // Buffered clients also need the terminal echo and reported usage.
         let headers = if wire.uses_alternate {
             alternate_headers.unwrap_or(headers)
         } else {
@@ -190,25 +197,45 @@ impl Execute for XaiExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Upstream<XaiIngress>, ExecError> {
-        let upload = encode(&request.validated(), false, streams.request)?;
-        let previous = text(&gj::get(&upload, "previous_response_id"));
         let call = Call::new(attempt, request)?;
+        self.compact_request(&call, streams, false).await
+    }
+}
+
+impl XaiExecutor {
+    async fn compact_request(
+        &self,
+        call: &Call<'_>,
+        streams: Streams<'_>,
+        trigger: bool,
+    ) -> Result<Upstream<XaiIngress>, ExecError> {
+        let attempt = call.attempt;
+        let upload = encode(&call.request.validated(), false, streams.request)?;
+        let previous = text(&gj::get(&upload, "previous_response_id"));
         let mut prepared = call.shape(&upload, Some(&self.replay), false)?;
         let body = shape::compact_body(std::mem::take(&mut prepared.body), &previous);
         call.report(&body);
         let body = call.rules(Format::OpenAIResponse, &upload, body)?;
         let headers = call.headers(&prepared.session_id, false, false);
         let url = xai::endpoint(&xai::compact_base_url(attempt.credential), "/responses/compact");
-        let ingress = Ingress::new(
-            streams.response,
-            attempt.identity,
-            Operation::Compact,
-            BodyMode::Buffered,
-            MAX_LINE as u64,
-        )
+        let ingress = if trigger {
+            let client = &call.request.client;
+            let streaming = client
+                .streaming
+                .unwrap_or_else(|| gj::get(client.original, "stream").bool());
+            Ingress::compaction_trigger(streams.response, attempt.identity, MAX_LINE as u64, streaming)
+        } else {
+            Ingress::new(
+                streams.response,
+                attempt.identity,
+                Operation::Compact,
+                BodyMode::Buffered,
+                MAX_LINE as u64,
+            )
+        }
         .map_err(encoding)?;
         let scope = prepared.replay_scope;
-        let upstream = self.send(&call, url, headers, body).await?;
+        let upstream = self.send(call, url, headers, body).await?;
         Ok(Upstream {
             status: upstream.status,
             headers: upstream.headers,
@@ -219,9 +246,7 @@ impl Execute for XaiExecutor {
             })),
         })
     }
-}
 
-impl XaiExecutor {
     /// Posts `body` to `url` through the credential's client; a non-2xx answer is the
     /// attempt's failure with `xaiStatusErr`'s status and retry hint and the upstream's body
     /// and headers as received. The request, the answer's metadata and every body chunk go

@@ -77,8 +77,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("shapes_responses_request", "codec refusal"),
     ("custom_tool_history_normalized", "codec refusal"),
     ("replay_responses_turn2_tool_output", "codec refusal"),
-    // The upstream's generation response is relayed where Go synthesized a compaction.
-    ("compaction_trigger_stream", "remote compaction"),
     // A text delta for an item never announced: the ingress refuses it as invalid upstream
     // data (502) before the body ends; `eof_before_completion_fails_like_go` covers the 408.
     ("disconnected_before_completed", "invalid event order"),
@@ -244,7 +242,11 @@ async fn responses_uploads_match_the_go_executor() {
         let up = &s["upstream"];
         let reply = Reply::status(
             up["status"].as_u64().unwrap() as u16,
-            "text/event-stream",
+            if name == "compaction_trigger_stream" {
+                "application/json"
+            } else {
+                "text/event-stream"
+            },
             up["body"].as_str().unwrap_or_default().to_owned(),
         );
         let upstream = StreamUpstream::start([reply]).await;
@@ -263,6 +265,17 @@ async fn responses_uploads_match_the_go_executor() {
         count += 1;
         let raw = s["request"].as_str().unwrap();
         let (sent, mut want) = (messages(json_body(&captured)), messages(recorded_body(raw)));
+        if name == "compaction_trigger_stream" {
+            assert_eq!(captured.path, "/v1/responses/compact");
+            let out = outcome.as_ref().unwrap();
+            assert_eq!(out["output"].as_array().unwrap().len(), 1);
+            assert_eq!(out["output"][0]["type"], "compaction");
+            assert_eq!(out["output"][0]["encrypted_content"], "opaque");
+            assert_eq!(out["usage"]["total_tokens"], 22);
+            // The native compact path keeps cooker's Responses storage and replay controls.
+            want["store"] = json!(false);
+            want["include"] = json!(["reasoning.encrypted_content"]);
+        }
         if name == "tools_clamped_to_200" {
             let input: Value = serde_json::from_str(s["payload"].as_str().unwrap()).unwrap();
             want["tools"] = input["tools"].clone();
@@ -284,28 +297,5 @@ async fn responses_uploads_match_the_go_executor() {
         "{} of {count} differ:\n{}",
         failures.len(),
         failures.join("\n")
-    );
-}
-
-#[tokio::test]
-async fn compaction_trigger_uses_the_contract_path() {
-    let payload = r#"{"model":"grok-4.3","input":[{"type":"compaction_trigger","threshold":123}],"stream":true}"#;
-    let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
-    let streams = Streams::new();
-    let run = run(&streams, &upstream, Client::Responses, payload, 7).await;
-    let (result, _, mut owner) = produce(&streams, run.started.unwrap()).await;
-    result.unwrap();
-    let delivered = responses_json(&streams, &mut owner);
-    assert_eq!(
-        delivered["id"], "resp_test",
-        "the client sees the pinned local response id"
-    );
-    assert_eq!(delivered["output"][0]["content"][0]["text"], "hello");
-    let captured = upstream.captured();
-    assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].path, "/v1/responses");
-    assert_eq!(
-        json_body(&captured[0])["input"][0],
-        json!({"type":"compaction_trigger","threshold":123})
     );
 }

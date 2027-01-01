@@ -73,13 +73,15 @@ fn turns_take_the_recorded_address_and_headers() {
         let (Some(url), Some(raw)) = (s["url"].as_str(), s["request"].as_str()) else {
             continue;
         };
-        // The API runs a compaction trigger as a turn; the recording sent it to compact.
-        if !matches!(op, "execute" | "stream") || name == "compaction_trigger_stream" {
+        if !matches!(op, "execute" | "stream") {
             continue;
         }
         let cfg = Config::parse(s["config"].as_str().unwrap_or_default()).unwrap();
         let cred = credential(s, &cfg);
-        let compact = s["alt"] == "responses/compact";
+        let compact = s["alt"] == "responses/compact"
+            || s["payload"]
+                .as_str()
+                .is_some_and(|body| crate::xai_exec::is_compaction_trigger(body.as_bytes()));
         let chosen = if compact {
             endpoint(&compact_base_url(&cred), "/responses/compact")
         } else {

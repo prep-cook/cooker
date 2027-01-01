@@ -92,6 +92,7 @@ impl Ingress {
                 classified: false,
                 held: false,
                 sentinel: false,
+                compaction_trigger: None,
             },
             failed: false,
         })
@@ -316,6 +317,7 @@ struct State {
     held: bool,
     /// See [`Ingress::done_sentinel`].
     sentinel: bool,
+    compaction_trigger: Option<bool>,
 }
 impl Item {
     fn scope(&self, block: Option<u64>) -> Scope {

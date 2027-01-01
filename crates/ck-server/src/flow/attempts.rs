@@ -566,7 +566,12 @@ impl Run<'_> {
         let action = self.rules.error_action(credential, error);
         // A missing operation endpoint is not evidence that the credential should cool.
         let operation = self.call.protocol.operation();
-        let compact = (operation == Operation::Compact).then(|| classify::compact_class(error));
+        let trigger = operation == Operation::Generate
+            && self.call.protocol.format() == Format::OpenAIResponse
+            && credential.provider == ck_provider::xai::PROVIDER
+            && (self.call.socket.is_none() || self.router_tokens.is_some() || !Executors::upstream_socket(credential))
+            && ck_provider::xai_exec::is_compaction_trigger(&self.call.body);
+        let compact = (operation == Operation::Compact || trigger).then(|| classify::compact_class(error));
         let neutral = !action.force_cooldown
             && (compact == Some(classify::CompactClass::Unsupported)
                 || (operation == Operation::CountTokens && classify::is_count_endpoint_missing(error, upstream)));

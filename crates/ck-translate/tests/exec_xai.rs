@@ -124,7 +124,7 @@ async fn run_with<I: RequestIngress>(
     let validated = executors
         .refence(&attempt, validated.view())
         .expect("the re-fence accepts");
-    let mut request = exchange.request(validated);
+    let mut request = exchange.request_with(validated, body);
     request.client.execution_session = sessions.execution;
     request.client.derived_session = sessions.derived;
     let started = executors
