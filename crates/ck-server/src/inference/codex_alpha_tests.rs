@@ -21,6 +21,8 @@ type Script = Arc<Mutex<Vec<(u16, &'static str)>>>;
 const RESULT: &str =
     r#"{"output":"Rust","encrypted_output":"b3BhcXVl","results":[{"ref_id":"turn0search0","rank":1}],"next":null}"#;
 const SEARCH: &str = r#"{"id":"s-1","model":"gpt-5.5","commands":{"search_query":[{"q":"rust <ws>"}]},"prompt_cache_key":"k","prompt_cache_retention":"24h"}"#;
+const WEB_REFUSAL: &str =
+    "<html>\n  <head><meta name=\"viewport\"><style global>body{font-family:Arial}</style></head></html>";
 
 struct Case {
     name: &'static str,
@@ -69,6 +71,12 @@ fn cases() -> Vec<Case> {
                 200,
                 RESULT,
             )
+        },
+        Case {
+            oauth: &["b", "c"],
+            script: &[(403, WEB_REFUSAL), (200, RESULT)],
+            tokens: &["at-b", "at-c"],
+            ..case("a web refusal fails over to the next credential", SEARCH, 200, RESULT)
         },
         // Go selects with the route model: no credential registers this one.
         case(
@@ -120,7 +128,12 @@ fn upstream(seen: Seen, script: Script) -> axum::Router {
             seen.lock().unwrap().push((uri.path().to_owned(), headers, body));
             let (status, body) = script.lock().unwrap().remove(0);
             let status = StatusCode::from_u16(status).unwrap();
-            (status, [("content-type", "application/json")], body).into_response()
+            let content_type = if body.starts_with("<html>") {
+                "text/html"
+            } else {
+                "application/json"
+            };
+            (status, [("content-type", content_type)], body).into_response()
         }
     })
 }
@@ -243,6 +256,46 @@ async fn alpha_search_serves_eligible_credentials_and_fails_over_before_answerin
     for case in cases() {
         check(case).await;
     }
+}
+
+#[tokio::test]
+async fn alpha_search_web_refusal_does_not_cool_the_account() {
+    let seen: Seen = Arc::default();
+    let script = Arc::new(Mutex::new(vec![(403, WEB_REFUSAL), (200, RESULT)]));
+    let (upstream_url, upstream_server) = serve(upstream(seen.clone(), script)).await;
+    let directory = std::env::temp_dir().join(format!("ck-alpha-{}", uuid::Uuid::new_v4().simple()));
+    let rt = runtime(&directory, &upstream_url, &["b"]).await;
+    let (proxy, server) = serve(crate::router(rt.clone())).await;
+    let client = wreq::Client::new();
+    let send = |path: &str| {
+        client
+            .post(format!("{proxy}{path}"))
+            .header("user-agent", "Python-urllib/3.13")
+            .header("authorization", "Bearer test-key")
+            .body(SEARCH)
+            .send()
+    };
+    let first = send("/v1/alpha/search").await.unwrap();
+    assert_eq!(first.status().as_u16(), 403);
+    let text = first.text().await.unwrap();
+    let cooldowns = rt.cooldowns("b-oauth.json");
+    let second = send("/backend-api/codex/alpha/search").await.unwrap();
+    assert_eq!(second.status().as_u16(), 200);
+    assert!(cooldowns.is_empty(), "{cooldowns:?}");
+    assert!(
+        text.contains("The upstream's web protection refused the request."),
+        "{text}"
+    );
+    assert!(!text.contains("html"), "{text}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (_, headers, _) in seen.iter() {
+        assert_eq!(headers["authorization"], "Bearer at-b");
+        assert!(headers["user-agent"].to_str().unwrap().starts_with("codex-tui/"));
+    }
+    server.abort();
+    upstream_server.abort();
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test]

@@ -17,11 +17,11 @@ impl CodexExecutor {
     pub(crate) fn alpha_call(
         &self,
         view: &View<'_>,
+        settings: &Settings,
         body: &[u8],
         client: &HeaderMap,
         upstream_model: &str,
     ) -> Result<AlphaCall, ExecError> {
-        let credential = view.credential;
         let mut body = sanitize_alpha_search(body);
         let Some(url) = self.alpha_search_url_for(view) else {
             return Err(ExecError::local(
@@ -34,42 +34,77 @@ impl CodexExecutor {
             body = rewrite_alpha_search_model(body, upstream_model.trim());
         }
         // `PrepareRequest` (inside `NewHttpRequest`): Sign in with ChatGPT needs its token.
-        crate::codex_siwc::require_token(credential)?;
-        let mut headers = HeaderMap::new();
-        let mut set = |name: &'static str, value: &str| {
-            if let Ok(value) = http::HeaderValue::from_bytes(value.as_bytes()) {
-                headers.insert(name, value);
-            }
-        };
-        set("content-type", "application/json");
-        set("accept", "application/json");
-        set("originator", "codex_cli_rs");
-        for name in ["version", "user-agent", "session_id", "x-client-request-id"] {
-            let value = request::header(client, name).trim();
-            if !value.is_empty() {
-                set(name, value);
-            }
-        }
-        if let Some(account) = credential.str("account_id").map(str::trim).filter(|s| !s.is_empty()) {
-            set("chatgpt-account-id", account);
-        }
-        // PrepareRequest: bearer from the API key or access token, then operator headers.
-        if !view.token.trim().is_empty() {
-            set("authorization", &format!("Bearer {}", view.token));
-        }
-        for (name, value) in request::custom_headers(view, client) {
-            if let (Ok(name), Ok(value)) = (
-                http::HeaderName::try_from(name.as_str()),
-                http::HeaderValue::from_bytes(value.as_bytes()),
-            ) {
-                headers.insert(name, value);
-            }
-        }
-        if view.api_key {
-            headers.insert(http::header::USER_AGENT, http::HeaderValue::from_static("cooker"));
-        }
+        crate::codex_siwc::require_token(view.credential)?;
+        let headers = alpha_headers(view, settings, client);
         Ok(AlphaCall { url, headers, body })
     }
+}
+
+fn alpha_headers(view: &View<'_>, settings: &Settings, client: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let mut set = |name: &'static str, value: &str| {
+        if let Ok(value) = http::HeaderValue::from_bytes(value.as_bytes()) {
+            headers.insert(name, value);
+        }
+    };
+    set("content-type", "application/json");
+    set("accept", "application/json");
+    let agent = request::header(client, "user-agent").trim();
+    let codex_client = crate::wire_codex_client::is_codex_client_user_agent(agent);
+    if view.api_key {
+        set("originator", "codex_cli_rs");
+    } else if codex_client {
+        let originator = request::header(client, "originator").trim();
+        let product = agent.split_once('/').map_or(agent, |(product, _)| product);
+        set("originator", if originator.is_empty() { product } else { originator });
+        set("user-agent", agent);
+    } else {
+        // A generic client's version and originator do not describe the server's agent.
+        let default = &settings.default_user_agent;
+        set("originator", request::ORIGINATOR);
+        set(
+            "user-agent",
+            if default.is_empty() {
+                request::USER_AGENT
+            } else {
+                default
+            },
+        );
+    }
+    let version = request::header(client, "version").trim();
+    if (view.api_key || codex_client) && !version.is_empty() {
+        set("version", version);
+    }
+    for name in ["session_id", "x-client-request-id"] {
+        let value = request::header(client, name).trim();
+        if !value.is_empty() {
+            set(name, value);
+        }
+    }
+    if let Some(account) = view
+        .credential
+        .str("account_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        set("chatgpt-account-id", account);
+    }
+    // PrepareRequest: bearer from the API key or access token, then operator headers.
+    if !view.token.trim().is_empty() {
+        set("authorization", &format!("Bearer {}", view.token));
+    }
+    for (name, value) in request::custom_headers(view, client) {
+        if let (Ok(name), Ok(value)) = (
+            http::HeaderName::try_from(name.as_str()),
+            http::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            headers.insert(name, value);
+        }
+    }
+    if view.api_key {
+        headers.insert(http::header::USER_AGENT, http::HeaderValue::from_static("cooker"));
+    }
+    headers
 }
 
 /// What an Alpha Search sends upstream.

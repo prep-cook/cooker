@@ -9,6 +9,72 @@ use std::path::Path;
 #[path = "codex_tests_siwc.rs"]
 mod siwc;
 
+#[test]
+fn alpha_search_selects_client_or_server_identity() {
+    let mut credential = crate::credentials::from_file(
+        Path::new("/fake"),
+        Path::new("/fake/codex.json"),
+        br#"{"type":"codex","access_token":"fake"}"#,
+    )
+    .unwrap()
+    .unwrap();
+    let executor = CodexExecutor::default();
+    let cfg = Config::parse("oauth: {providers: {codex: {header-defaults: {user-agent: configured/1}}}}").unwrap();
+    let default = Config::default();
+    let scenarios = [
+        (
+            "codex_cli_rs/0.160.0 (Linux)",
+            &cfg,
+            "codex_cli_rs/0.160.0 (Linux)",
+            "client-origin",
+            "0.160.0",
+        ),
+        ("opencode/1.2.0", &default, request::USER_AGENT, request::ORIGINATOR, ""),
+        (
+            "Python-urllib/3.13",
+            &default,
+            request::USER_AGENT,
+            request::ORIGINATOR,
+            "",
+        ),
+        ("Python-urllib/3.13", &cfg, "configured/1", request::ORIGINATOR, ""),
+    ];
+    let client = |ua: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", ua.parse().unwrap());
+        headers.insert("originator", "client-origin".parse().unwrap());
+        headers.insert("version", "0.160.0".parse().unwrap());
+        headers
+    };
+    for (ua, cfg, agent, originator, version) in scenarios {
+        let view = View::for_request(&credential, cfg);
+        let settings = Settings::scoped(cfg, &view);
+        let headers = executor
+            .alpha_call(&view, &settings, b"{}", &client(ua), "")
+            .unwrap()
+            .headers;
+        assert_eq!(headers["user-agent"], agent, "{ua}");
+        assert_eq!(headers["originator"], originator, "{ua}");
+        assert_eq!(request::header(&headers, "version"), version, "{ua}");
+    }
+    for (name, value) in [
+        ("User-Agent", "operator/2"),
+        ("Originator", "operator"),
+        ("Version", "2"),
+    ] {
+        credential.attributes.insert(format!("header:{name}"), value.into());
+    }
+    let view = View::for_request(&credential, &cfg);
+    let settings = Settings::scoped(&cfg, &view);
+    let headers = executor
+        .alpha_call(&view, &settings, b"{}", &client("Python-urllib/3.13"), "")
+        .unwrap()
+        .headers;
+    assert_eq!(headers["user-agent"], "operator/2");
+    assert_eq!(headers["originator"], "operator");
+    assert_eq!(headers["version"], "2");
+}
+
 /// The credential's proxy wins over the global one. A loopback HTTP proxy answers the token
 /// request, so the unresolvable token host proves the request went through it.
 #[tokio::test]

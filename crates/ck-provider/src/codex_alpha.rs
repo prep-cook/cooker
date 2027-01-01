@@ -51,7 +51,8 @@ impl CodexExecutor {
         let view = View::for_request(attempt.credential, attempt.cfg).with_session(session);
         let settings = Settings::scoped(attempt.cfg, &view);
         let model = request::base_model(attempt.model);
-        let AlphaCall { url, headers, body } = self.alpha_call(&view, &upload, request.client.headers, &model)?;
+        let AlphaCall { url, headers, body } =
+            self.alpha_call(&view, &settings, &upload, request.client.headers, &model)?;
         let mut body = String::from_utf8(body).map_err(|_| encoding(crate::codec::Error::Schema))?;
         body.shrink_to_fit();
         let usage = request.client.usage;
