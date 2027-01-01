@@ -131,21 +131,24 @@ pub(crate) fn uses_max_completion_tokens(compat: Option<&Compat>, upstream: &str
         .is_some_and(|m| m.use_max_completion_tokens)
 }
 
-/// `NormalizeOpenAIMaxTokens` in one direction: a model configured for `max_completion_tokens`
-/// gets `max_tokens` renamed. Go also renamed `max_completion_tokens` to the deprecated
-/// `max_tokens` for every other model, which o-series models reject; the official name stays.
-pub(crate) fn normalize_max_tokens(mut payload: Vec<u8>, use_max_completion_tokens: bool) -> Vec<u8> {
-    if !use_max_completion_tokens {
+/// Names the output limit as the upstream reads it: DeepSeek's own address ignores
+/// `max_completion_tokens`, so it gets `max_tokens`. Elsewhere a model configured for
+/// `max_completion_tokens` gets that name, and any other keeps what the client sent.
+pub(crate) fn normalize_max_tokens(mut payload: Vec<u8>, use_max_completion_tokens: bool, base_url: &str) -> Vec<u8> {
+    let legacy = crate::openai_compat::deepseek_host(base_url);
+    let (from, to) = if legacy {
+        ("max_completion_tokens", "max_tokens")
+    } else if use_max_completion_tokens {
+        ("max_tokens", "max_completion_tokens")
+    } else {
         return payload;
-    }
-    let (from, to) = ("max_tokens", "max_completion_tokens");
+    };
     let source = gj::get(&payload, from);
-    let (has_from, raw) = (source.exists(), source.raw().to_vec());
-    let has_to = gj::get(&payload, to).exists();
-    if has_from && !has_to {
-        gj::set_raw(&mut payload, to, &raw);
-    }
-    if has_from {
+    if source.exists() {
+        if legacy || !gj::get(&payload, to).exists() {
+            let raw = source.raw().to_vec();
+            gj::set_raw(&mut payload, to, raw);
+        }
         gj::delete(&mut payload, from);
     }
     payload
@@ -474,16 +477,46 @@ mod tests {
 
     #[test]
     fn max_tokens_rewrites_raw_values() {
+        let relay = "https://relay.example/v1";
         assert_eq!(
-            normalize_max_tokens(br#"{"max_tokens":1.50,"x":1}"#.to_vec(), true),
+            normalize_max_tokens(br#"{"max_tokens":1.50,"x":1}"#.to_vec(), true, relay),
             br#"{"x":1,"max_completion_tokens":1.50}"#
         );
-        assert_eq!(normalize_max_tokens(br#"{"x":1}"#.to_vec(), true), br#"{"x":1}"#);
+        assert_eq!(normalize_max_tokens(br#"{"x":1}"#.to_vec(), true, relay), br#"{"x":1}"#);
+        let both = br#"{"max_tokens":2,"max_completion_tokens":3}"#;
+        assert_eq!(
+            normalize_max_tokens(both.to_vec(), true, relay),
+            br#"{"max_completion_tokens":3}"#
+        );
         for kept in [
-            br#"{"max_tokens":2,"max_completion_tokens":3}"#.as_slice(),
+            both.as_slice(),
             br#"{"max_completion_tokens":3}"#,
+            br#"{"max_tokens":2}"#,
+            br#"{}"#,
         ] {
-            assert_eq!(normalize_max_tokens(kept.to_vec(), false), kept);
+            assert_eq!(normalize_max_tokens(kept.to_vec(), false, relay), kept);
+        }
+    }
+
+    #[test]
+    fn deepseek_host_normalizes_max_tokens() {
+        let deepseek = "https://api.deepseek.com/v1";
+        for (input, expected) in [
+            (r#"{ "max_tokens": 60 }"#, r#"{ "max_tokens": 60 }"#),
+            (r#"{"max_completion_tokens":60}"#, r#"{"max_tokens":60}"#),
+            (
+                r#"{"max_tokens":30,"max_completion_tokens":60}"#,
+                r#"{"max_tokens":60}"#,
+            ),
+            (r#"{ "model": "m" }"#, r#"{ "model": "m" }"#),
+        ] {
+            for configured in [false, true] {
+                assert_eq!(
+                    normalize_max_tokens(input.as_bytes().to_vec(), configured, deepseek),
+                    expected.as_bytes(),
+                    "{input} with use-max-completion-tokens={configured}"
+                );
+            }
         }
     }
 

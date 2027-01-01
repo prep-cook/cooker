@@ -9,6 +9,7 @@ type Prepared = (Vec<u8>, Option<Vec<u8>>, String);
 pub(super) struct Relay<'r> {
     attempt: &'r Attempt<'r>,
     request: &'r Request<'r>,
+    base_url: &'r str,
     /// The upstream model without its thinking suffix.
     pub(super) base_model: String,
     /// The client's protocol, named as payload rules and cache keys name it.
@@ -17,11 +18,16 @@ pub(super) struct Relay<'r> {
 }
 
 impl<'r> Relay<'r> {
-    pub(super) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, base_url: &str) -> Result<Self, ExecError> {
+    pub(super) fn new(
+        attempt: &'r Attempt<'r>,
+        request: &'r Request<'r>,
+        base_url: &'r str,
+    ) -> Result<Self, ExecError> {
         let base_model = parse_suffix(attempt.model).model_name.trim().to_owned();
         Ok(Self {
             attempt,
             request,
+            base_url,
             deepseek: compat::is_deepseek(base_url, &base_model),
             base_model,
             source: source(request.validated().view().document).map_err(encoding)?,
@@ -40,7 +46,7 @@ impl<'r> Relay<'r> {
             body = payload::normalize_tool_results_text_only(body);
         }
         let mct = payload::uses_max_completion_tokens(compat, &self.base_model, &requested);
-        body = payload::normalize_max_tokens(body, mct);
+        body = payload::normalize_max_tokens(body, mct, self.base_url);
         self.prompt_cache_key(compat, &mut body);
         if stream {
             payload::set_bool_if_different(&mut body, "stream_options.include_usage", true);
