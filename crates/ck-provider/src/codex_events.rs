@@ -50,6 +50,7 @@ pub(crate) struct Events {
     /// Scratch storage on the response stream for the announced items.
     scratch: Writer,
     items: Items,
+    pub(crate) assemble_output: bool,
     /// The request renamed the `collaboration` namespace.
     restore: bool,
     backend: Backend,
@@ -146,6 +147,7 @@ impl Events {
             sse: crate::codex_sse::DataLines::new(SCANNER_MAX_LINE),
             scratch,
             items: Items::default(),
+            assemble_output: true,
             restore,
             backend,
             replay,
@@ -301,7 +303,7 @@ impl Events {
         }
         self.show(kind.str(), payload);
         match kind.str() {
-            "response.output_item.done" => self.collect(payload)?,
+            "response.output_item.done" if self.assemble_output => self.collect(payload)?,
             kind @ ("response.completed" | "response.incomplete") => {
                 let incomplete = kind == "response.incomplete";
                 return self.completion(payload.to_owned(), incomplete);
@@ -347,6 +349,10 @@ impl Events {
     /// Queues the completion: a listed output gets the announced items' ids where it lacks
     /// them (`hydrateCodexCompletedOutputItemIDs`); an empty one gets the items.
     fn completion(&mut self, payload: String, incomplete: bool) -> Result<(), ExecError> {
+        if !self.assemble_output {
+            self.phase = Phase::Ending(None);
+            return self.data_out(payload.as_bytes());
+        }
         let output = rawjson::get(&payload, "response.output");
         let listed = output.kind() == Kind::Array && !output.items().is_empty();
         if listed || self.items.len() == 0 || self.bridge.is_some() {

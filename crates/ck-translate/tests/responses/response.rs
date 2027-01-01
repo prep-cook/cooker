@@ -20,6 +20,41 @@ fn compact_preserves_opaque_items_and_usage_presence() {
 }
 
 #[test]
+fn streamed_compaction_keeps_only_the_status_each_item_reports() {
+    let added = json!({"type":"compaction", "id":"cmp_1", "status":"in_progress"});
+    for status in [None, Some("completed")] {
+        let mut done = json!({"type":"compaction", "id":"cmp_1", "encrypted_content":"opaque-value"});
+        if let Some(status) = status {
+            done["status"] = json!(status);
+        }
+        let wire: String = [
+            json!({"type":"response.output_item.added","output_index":0,"item":added}),
+            json!({"type":"response.output_item.done","output_index":0,"item":done}),
+            json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[done]}}),
+        ]
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+        let (out, _) = response(
+            wire.as_bytes(),
+            BodyMode::Streaming,
+            BodyMode::Streaming,
+            Operation::Generate,
+        );
+        let frames: Vec<Value> = std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|json| serde_json::from_str(json).unwrap())
+            .collect();
+        let frame = |kind| frames.iter().find(|frame| frame["type"] == kind).unwrap();
+        assert_eq!(frame("response.output_item.added")["item"], added);
+        assert_eq!(frame("response.output_item.done")["item"], done);
+        assert_eq!(frame("response.completed")["response"]["output"], json!([done]));
+    }
+}
+
+#[test]
 fn buffered_response_decomposes_text_tools_and_encrypted_reasoning() {
     let input = json!({"id":"r","model":"m","created_at":42,"status":"completed","output":[{"id":"reason","type":"reasoning","summary":[{"type":"summary_text","text":"hmm"}],"encrypted_content":"opaque=="},{"id":"msg","type":"message","role":"assistant","content":[{"type":"output_text","text":"hello","logprobs":[{"token":"hello","logprob":-0.2}]}]},{"id":"tool","type":"function_call","call_id":"call","name":"f","arguments":"{\"x\":1}"}],"usage":{"input_tokens":3,"output_tokens":2}});
     for mode in [BodyMode::Buffered, BodyMode::Streaming] {

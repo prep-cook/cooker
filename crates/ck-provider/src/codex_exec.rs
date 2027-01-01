@@ -1,6 +1,6 @@
 //! The Codex executor over the internal stream: generation
-//! goes to `/responses` and a native compact to `/responses/compact` through the Responses
-//! request egress, and a token count is local (the Codex backend has no count endpoint).
+//! goes to `/responses` through the Responses request egress, a native compact is in
+//! [`compact`], and a token count is local (the Codex backend has no count endpoint).
 //!
 //! The executor adjusts its own encoded upload, never the client body, in Go's order: the
 //! Codex backend's required members (`codex_upload`), the model suffix's thinking, the Codex
@@ -32,6 +32,8 @@ use crate::codex_response::SCANNER_MAX_LINE;
 use crate::codex_shape::{self, ClientBody, ClientFacts, Inbound};
 use crate::codex_upload::{Upload, configuration_update, text, utf8};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
+
+mod compact;
 
 #[cfg(test)]
 #[path = "codex_exec_bytes_tests.rs"]
@@ -142,32 +144,7 @@ impl Execute for CodexExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
-        let (view, settings) = response_view(attempt, request)?;
-        let upload = Upload::park(encode(&request.validated(), streams.request, false)?);
-        let shaped = Shape::new(attempt, request, &upload)?;
-        let ingress = Ingress::new(
-            streams.response,
-            attempt.identity,
-            Operation::Compact,
-            BodyMode::Buffered,
-            SCANNER_MAX_LINE as u64,
-        )
-        .map_err(encoding)?;
-        let mut body = shaped.compact(upload, &view, &settings)?;
-        let upstream = self
-            .post_shaped(&view, &settings, &mut body, Call::Compact, request.client.usage)
-            .await
-            .map_err(crate::codex::compact_error)?;
-        let restored = events::compaction(upstream.body, body.optimized);
-        Ok(Upstream {
-            status: upstream.status,
-            headers: upstream.headers,
-            body: Box::pin(futures_util::TryStreamExt::map_err(
-                restored,
-                crate::codex::compact_error,
-            )),
-            ingress: CodexIngress::Responses(Box::new(ingress)),
-        })
+        self.compact_request(attempt, request, streams).await
     }
 }
 
@@ -185,8 +162,9 @@ impl CodexExecutor {
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         let mut body = shape.generate(upload, &view, &settings, call, &self.replay)?;
         let ingress = ingress.with_tools(&body.text);
+        let usage = shape.request.client.usage;
         let upstream = self
-            .post_shaped(&view, &settings, &mut body, call, shape.request.client.usage)
+            .post_shaped(&view, &settings, &mut body, call, Operation::Generate, usage)
             .await?;
         let replay = Some((self.replay.clone(), body.scope));
         let mut rules = Events::new(
@@ -219,6 +197,7 @@ impl CodexExecutor {
         settings: &Settings,
         body: &mut Shaped<'_>,
         call: Call,
+        operation: Operation,
         usage: &UsageSink,
     ) -> Result<crate::proxy::Upstream, ExecError> {
         let generate = call != Call::Compact;
@@ -237,7 +216,7 @@ impl CodexExecutor {
             _ => ("responses/compact", ErrorBody::Lossy),
         };
         let url = format!("{}/{path}", view.base_url);
-        report(usage, generate, &body.text);
+        report(usage, operation == Operation::Generate, &body.text);
         // The request log masks credentials in the captured headers.
         let wire = Wire::new(usage.capture(), view.credential);
         usage.round_trip_started();
@@ -475,22 +454,6 @@ impl<'r> Shape<'r> {
             &shaped.finalize,
             shaped.body,
             (shaped.optimized, scope),
-        )
-    }
-
-    /// A `/responses/compact` body: the upload is already the Responses request compact sends.
-    fn compact(&self, mut upload: Upload, view: &View<'_>, settings: &Settings) -> Result<Shaped<'r>, ExecError> {
-        let baseline = baseline(&mut upload, settings);
-        self.think(&mut upload, Format::OpenAIResponse)?;
-        let inbound = self.inbound();
-        let shaped = codex_shape::shape_body(&inbound, view, settings, Call::Compact, upload, baseline);
-        self.finish(
-            view,
-            &inbound,
-            settings,
-            &shaped.finalize,
-            shaped.body,
-            (shaped.optimized, Scope::default()),
         )
     }
 

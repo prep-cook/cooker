@@ -52,6 +52,16 @@ impl Ingress {
         if operation == Operation::CountTokens || (operation == Operation::Compact && mode == BodyMode::Streaming) {
             return Err(Error::Unsupported);
         }
+        Self::with_mode(owner, identity, operation, mode, limit)
+    }
+
+    fn with_mode(
+        owner: &mut Writer,
+        identity: Identity,
+        operation: Operation,
+        mode: BodyMode,
+        limit: u64,
+    ) -> Result<Self> {
         Ok(Self {
             owner: owner.id(),
             source: if mode == BodyMode::Streaming {
@@ -73,6 +83,7 @@ impl Ingress {
                 emitter: Emitter::new(identity),
                 identity,
                 operation,
+                streamed_compact: (operation == Operation::Compact && mode == BodyMode::Streaming).then_some(false),
                 base: None,
                 items: Table::new(owner)?,
                 usage: Usage::default(),
@@ -292,6 +303,8 @@ struct State {
     emitter: Emitter,
     identity: Identity,
     operation: Operation,
+    // Streamed compaction must report its item before completion.
+    streamed_compact: Option<bool>,
     base: Option<Document>,
     items: Table<Item>,
     usage: Usage,
@@ -335,14 +348,6 @@ impl Item {
     }
 }
 impl State {
-    fn lifecycle_exclusions(&self) -> &'static [&'static str] {
-        if self.private_reference {
-            &["output", "usage", "audio", "previous_response_id"]
-        } else {
-            &["output", "usage", "audio"]
-        }
-    }
-
     fn start(&mut self, owner: &mut Writer, doc: Option<(&Document, usize)>) -> Result<()> {
         let existed = self.base.is_some();
         let now = codec::unix_now();

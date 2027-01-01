@@ -25,7 +25,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             let id = doc.node(doc.required(x, "item_id")?)?.value;
             doc.set(item, "id", id)?;
         }
-        doc.set(item, "status", Value::Text("in_progress"))?;
+        if !is(doc, item, "type", "compaction")? {
+            doc.set(item, "status", Value::Text("in_progress"))?;
+        }
         if is(doc, item, "type", "message")? {
             if doc.member(item, "role")?.is_none() {
                 doc.set(item, "role", Value::Text("assistant"))?;
@@ -486,10 +488,14 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             self.announce(owner, output)?;
         }
         let doc = &mut self.document;
+        let compaction = is(doc, item, "type", "compaction")?;
         if let Some(attrs) = doc.member(node, "attributes")? {
+            if compaction && doc.member(attrs, "status")?.is_none() {
+                doc.remove(item, "status")?;
+            }
             doc.merge(item, attrs)?;
         }
-        if doc.member(item, "status")?.is_none() || is(doc, item, "status", "in_progress")? {
+        if !compaction && (doc.member(item, "status")?.is_none() || is(doc, item, "status", "in_progress")?) {
             doc.set(
                 item,
                 "status",

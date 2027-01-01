@@ -3,6 +3,8 @@
 
 pub(crate) mod claude;
 pub(crate) mod codex_alpha;
+#[cfg(test)]
+mod codex_compact_tests;
 mod codex_models;
 #[cfg(test)]
 mod copilot_tests;

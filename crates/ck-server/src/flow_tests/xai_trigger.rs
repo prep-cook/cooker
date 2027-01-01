@@ -60,12 +60,8 @@ fn assert_compact_requests(upstream: &StreamUpstream, count: usize) {
 
 fn assert_compaction(response: &Value) {
     assert_eq!(response["output"].as_array().unwrap().len(), 1);
-    let item = &response["output"][0];
-    let expected = answer();
-    for field in ["type", "id", "encrypted_content"] {
-        assert_eq!(item[field], expected["output"][0][field]);
-    }
-    assert_eq!(item["status"], "completed");
+    // The client sends the item back, and a provider refuses a member it does not know.
+    assert_eq!(response["output"][0], answer()["output"][0]);
 }
 
 fn assert_usage(response: &Value) {
