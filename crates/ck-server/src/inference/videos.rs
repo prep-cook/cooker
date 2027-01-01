@@ -8,6 +8,7 @@ use ck_provider::codec::video::{Action, Dialect};
 use ck_provider::gostr::GoStr;
 use ck_provider::json::{self as gj, Kind};
 use ck_provider::mime::{MediaType, parse_media_type};
+use ck_provider::registry::dynamic::Registry;
 
 use super::images::{model_parts, multipart_boundary};
 use crate::http::body_limit::Limit;
@@ -375,11 +376,11 @@ fn text(body: &[u8], key: &str) -> String {
 
 pub(crate) struct OpenAiUpload {
     pub body: Vec<u8>,
-    pub model: &'static str,
+    pub model: String,
     pub echo: Vec<u8>,
 }
 
-pub(crate) fn openai_create(body: &[u8]) -> Result<OpenAiUpload, Box<Response>> {
+pub(crate) fn openai_create(body: &[u8], registry: &Registry) -> Result<OpenAiUpload, Box<Response>> {
     let invalid = |message: &str| Box::new(respond::error_detail(400, message, "invalid_request_error"));
     if !gj::std_valid(body) {
         return Err(invalid("Invalid request: body must be valid JSON"));
@@ -389,15 +390,18 @@ pub(crate) fn openai_create(body: &[u8]) -> Result<OpenAiUpload, Box<Response>> 
         "" => XAI_MODEL,
         model => model,
     };
-    if !is_xai(model) && !is_sora(model) {
+    let discovered = registry.discovered_alias(model);
+    let canonical = discovered.unwrap_or(model);
+    if !is_xai(canonical) && !is_sora(canonical) {
         return Err(invalid(&format!(
             "Model {model} is not supported on {OPENAI_VIDEOS_PATH}. Use {SORA_MODEL}."
         )));
     }
-    let (body, meta) = create_request(body, model).map_err(|error| invalid(&format!("Invalid request: {error}")))?;
+    let (body, meta) =
+        create_request(body, canonical).map_err(|error| invalid(&format!("Invalid request: {error}")))?;
     Ok(OpenAiUpload {
         body,
-        model: meta.routing,
+        model: if discovered.is_some() { model } else { meta.routing }.to_owned(),
         echo: meta.echo(),
     })
 }
@@ -481,7 +485,7 @@ pub(crate) async fn read_openai_create(
     }
 }
 
-pub(crate) fn native_create(body: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+pub(crate) fn native_create(body: &[u8], registry: &Registry) -> Result<(Vec<u8>, String), String> {
     if !gj::std_valid(body) {
         return Err("Invalid request: body must be valid JSON".into());
     }
@@ -490,14 +494,19 @@ pub(crate) fn native_create(body: &[u8]) -> Result<(Vec<u8>, &'static str), Stri
         "" => XAI_MODEL,
         model => model,
     };
-    if !is_xai(model) {
+    let discovered = registry.discovered_alias(model);
+    let target = discovered.unwrap_or(model);
+    if !is_xai(target) {
         return Err(format!(
             "Model {model} is not supported on {XAI_GENERATIONS_API}, {XAI_EDITS_API}, or {XAI_EXTENSIONS_API}. Use {XAI_MODEL}."
         ));
     }
     let mut raw = body.to_vec();
-    gj::set_str(&mut raw, "model", canonical(model));
-    Ok((raw, routing(model)))
+    gj::set_str(&mut raw, "model", canonical(target));
+    Ok((
+        raw,
+        if discovered.is_some() { model } else { routing(target) }.to_owned(),
+    ))
 }
 
 pub(crate) fn check_content_variant(query: &str) -> Result<(), String> {

@@ -173,7 +173,12 @@ async fn run(
     let aliases = registry::global_aliases(&config);
     let session = resolve_session(&call);
     // An image-only or speech-only model serves only its own routes.
-    let model = gojson::trim(canonical_model_raw(&call.model));
+    let base = gojson::trim(canonical_model_raw(&call.model));
+    let model = if call.job_pin.is_some() || matches!(call.protocol, Protocol::Search { .. }) {
+        base
+    } else {
+        registry.discovered_alias(&call.model).unwrap_or(base)
+    };
     if let Err(failure) = check_route_only(model, media_kind(call.protocol)) {
         return refuse(failure);
     }

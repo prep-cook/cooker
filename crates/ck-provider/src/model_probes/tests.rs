@@ -179,9 +179,9 @@ const LITE_ANSWER: &str = r#"{"models":{"gemini-3.1-flash-lite":{}},"webSearchMo
 fn models(available: &[&str], web_search: &[&str]) -> Arc<ProbedModels> {
     Arc::new(ProbedModels {
         provider: "antigravity",
-        listed: Vec::new(),
         available: ids(available),
         web_search: ids(web_search),
+        ..Default::default()
     })
 }
 
@@ -234,9 +234,7 @@ fn parse_follows_json_unmarshal() {
         parse(br#"{"models":{"x":{"disabled":true}}}"#),
         Some(ProbedModels {
             provider: "antigravity",
-            listed: Vec::new(),
-            available: ids(&[]),
-            web_search: ids(&[])
+            ..Default::default()
         })
     );
 }

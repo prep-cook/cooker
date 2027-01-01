@@ -274,6 +274,8 @@ mod websocket_drain;
 mod xai_count;
 #[path = "flow_tests/xai_errors.rs"]
 mod xai_errors;
+#[path = "flow_tests/xai_names.rs"]
+mod xai_names;
 
 #[tokio::test]
 async fn a_provider_429_ends_its_lease_before_the_next_credential_serves() {

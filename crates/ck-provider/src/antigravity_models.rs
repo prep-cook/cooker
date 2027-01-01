@@ -61,9 +61,9 @@ pub(super) fn parse(body: &[u8]) -> Option<ProbedModels> {
     }
     Some(ProbedModels {
         provider: "antigravity",
-        listed: Vec::new(),
         available,
         web_search: parse_web_search_ids(&root)?,
+        ..Default::default()
     })
 }
 

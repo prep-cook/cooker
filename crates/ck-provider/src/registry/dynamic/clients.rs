@@ -1,5 +1,8 @@
 //! The registry of clients and their models.
 
+use std::collections::HashSet;
+
+use super::models::{probed_models, register};
 use super::*;
 
 pub(super) struct Registration {
@@ -65,6 +68,7 @@ pub struct Registry {
     pub(super) models: Vec<Registration>,
     pub(super) index: HashMap<String, usize>,
     pub(super) clients: HashMap<String, Client>,
+    discovered_aliases: HashMap<String, String>,
 }
 
 impl Registry {
@@ -79,15 +83,96 @@ impl Registry {
         let aliases = global_aliases(cfg);
         let mut registry = Self::default();
         for c in credentials {
-            let models = account_models(cfg, &aliases, c, now, catalogs);
+            let answer = probed_models(c);
+            let models = register(
+                cfg,
+                &aliases,
+                c,
+                now,
+                catalogs,
+                &excluded_for(cfg, c),
+                answer.as_deref(),
+            );
             if !models.is_empty() {
                 registry.register(&c.id, &provider_key(c), models);
                 if openai_compat(c) {
                     registry.register_compat_execution(c, now);
                 }
+                if let Some(answer) = answer.filter(|a| a.provider == "xai" && !is_api_key(c)) {
+                    registry.register_discovered_aliases(c, &answer);
+                }
             }
         }
+        registry.drop_shadowed_aliases(cfg, credentials, &aliases);
         registry
+    }
+
+    fn register_discovered_aliases(&mut self, c: &Credential, answer: &ProbedModels) {
+        let prefix = credential_prefix(c);
+        for (alias, id) in &answer.aliases {
+            if self.xai_source(c, id) {
+                self.discovered_aliases
+                    .entry(alias.clone())
+                    .or_insert_with(|| id.clone());
+            }
+            if !prefix.is_empty() {
+                let route = format!("{prefix}/{id}");
+                if self.xai_source(c, &route) {
+                    self.discovered_aliases
+                        .entry(format!("{prefix}/{alias}").go_lower())
+                        .or_insert(route);
+                }
+            }
+        }
+    }
+
+    fn drop_shadowed_aliases(
+        &mut self,
+        cfg: &Config,
+        credentials: &[Arc<Credential>],
+        aliases: &HashMap<String, Vec<OAuthAlias>>,
+    ) {
+        if self.discovered_aliases.is_empty() {
+            return;
+        }
+        // Reserve public names and operator names even when their targets are unavailable.
+        let mut reserved: HashSet<_> = self.index.keys().map(|id| id.go_lower()).collect();
+        reserved.extend(cfg.load_balancers.iter().map(|lb| lb.name.go_lower()));
+        reserved.extend(cfg.model_routers().map(|router| router.name().go_lower()));
+        reserved.extend(aliases.values().flatten().map(|entry| entry.alias.go_lower()));
+        for c in credentials.iter().filter(|c| !c.disabled) {
+            let prefix = credential_prefix(c);
+            for entry in oauth_aliases_for(aliases, c) {
+                if !prefix.is_empty() {
+                    reserved.insert(format!("{prefix}/{}", entry.alias).go_lower());
+                }
+                reserved.insert(entry.alias.go_lower());
+            }
+        }
+        self.discovered_aliases.retain(|alias, _| !reserved.contains(alias));
+    }
+
+    /// The registered route of a provider alias, without any request thinking suffix.
+    pub fn discovered_alias(&self, requested: &str) -> Option<&str> {
+        if self.discovered_aliases.is_empty() {
+            return None;
+        }
+        let base = canonical_model(requested);
+        let target = self.discovered_aliases.get(&base.go_lower())?;
+        (base == requested.trim() || self.providers(requested.trim()).is_empty()).then_some(target.as_str())
+    }
+
+    /// A discovered alias can only reach a sign-in's own registration of the ID.
+    pub(crate) fn xai_source(&self, c: &Credential, route: &str) -> bool {
+        c.provider == "xai"
+            && !is_api_key(c)
+            && self
+                .clients
+                .get(&c.id)
+                .and_then(|client| client.models.get(route))
+                .is_some_and(|spec| {
+                    spec.metadata_model_id.is_empty() || spec.metadata_model_id == strip_prefix(route, c)
+                })
     }
 
     /// Go `RegisterClient` for a client not yet registered: duplicate IDs keep the

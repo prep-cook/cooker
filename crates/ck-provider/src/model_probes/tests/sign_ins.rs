@@ -15,7 +15,7 @@ const CODEX: &str = r#"{"models":[
 const API: &str = r#"{"data":[
     {"id":"grok-4.20-0309-non-reasoning"},{"id":"grok-4.20-0309-reasoning"},
     {"id":"grok-4.20-multi-agent-0309"},{"id":"grok-4.3"},{"id":"grok-4.5"},
-    {"id":"grok-4.6"},{"id":"grok-4.7"},{"id":"grok-imagine-image"},
+    {"id":"grok-4.6","aliases":["grok-4.6-latest"]},{"id":"grok-4.7"},{"id":"grok-imagine-image"},
     {"id":"grok-imagine-image-2.0"},{"id":"grok-imagine-video"},
     {"id":"grok-imagine-video-1.5","aliases":["grok-imagine-video-1.5-preview","alias-only"]},
     {"id":"grok-imagine-video-1.5-lite"},{"id":"grok-next","created":123,"owned_by":"team"}
@@ -152,7 +152,7 @@ async fn xai_cached_answer_does_not_postpone_refresh() {
 }
 
 #[tokio::test]
-async fn xai_unites_api_and_chat_but_only_registers_known_aliases() {
+async fn xai_unites_api_and_chat_but_keeps_aliases_out_of_the_list() {
     let api = upstream(|_| Reply::Answer(200, API)).await;
     let chat = upstream(|_| Reply::Answer(200, CHAT)).await;
     let c = Arc::new(login("xai", "probe-grok.json", ""));
@@ -176,7 +176,6 @@ async fn xai_unites_api_and_chat_but_only_registers_known_aliases() {
         "grok-voice-tts-1.0",
         "grok-stt",
         "grok-imagine-image-quality",
-        "grok-imagine-video-1.5-preview",
     ] {
         assert!(r.client_supports(&c.id, id), "{id}");
     }
@@ -186,9 +185,17 @@ async fn xai_unites_api_and_chat_but_only_registers_known_aliases() {
         "grok-3-mini-fast",
         "grok-composer-2.5-fast",
         "alias-only",
+        "grok-4.6-latest",
+        "grok-imagine-video-1.5-preview",
     ] {
         assert!(!r.client_supports(&c.id, id), "{id}");
     }
+    assert_eq!(r.discovered_alias("grok-4.6-latest(high)"), Some("grok-4.6"));
+    assert_eq!(r.discovered_alias("alias-only"), Some("grok-imagine-video-1.5"));
+    assert_eq!(
+        r.discovered_alias("grok-imagine-video-1.5-preview"),
+        Some("grok-imagine-video-1.5")
+    );
     let new = r.client_model(&c.id, "grok-next").unwrap();
     assert_eq!(new.display_name, "Next");
     assert_eq!(new.context_length, 45000);
@@ -198,6 +205,32 @@ async fn xai_unites_api_and_chat_but_only_registers_known_aliases() {
     set_probed_models(&c.id, None);
     let empty = upstream(|_| Reply::Answer(200, r#"{"data":[]}"#)).await;
     assert_eq!(query(empty.base).await, Err(ProbeError::Transient));
+}
+
+#[tokio::test]
+async fn xai_late_directory_cannot_replace_newer_aliases() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let held = gate.clone();
+    let old = upstream(move |_| Reply::Gated(held.clone(), 200, API)).await;
+    let new = upstream(|_| Reply::Answer(200, r#"{"data":[{"id":"grok-4.6","aliases":["current"]}]}"#)).await;
+    let clients = executors();
+    let probes = Arc::new(Probes::new(CACHE_TTL));
+    let cfg = Arc::new(Config::default());
+    let mut c = login("xai", "probe-late-xai.json", &old.base);
+    let key = ProbeKey::new(&c, "", 0);
+    let probe = |c: &Credential| probes.registered(&clients, &[Arc::new(c.clone())], &cfg);
+    probe(&c);
+    until(|| old.hits.load(Ordering::SeqCst) == 1).await;
+    c.revision += 1;
+    c.attributes.insert("base_url".into(), new.base.clone());
+    probe(&c);
+    let registry = || Registry::build(&cfg, &[Arc::new(c.clone())]);
+    until(|| registry().discovered_alias("current").is_some()).await;
+    gate.notify_one();
+    until(|| probes.capabilities.cached(&key, probes.capabilities.now()).is_some()).await;
+    assert_eq!(registry().discovered_alias("current"), Some("grok-4.6"));
+    assert_eq!(registry().discovered_alias("grok-4.6-latest"), None);
+    probes.registered(&clients, &[], &cfg);
 }
 
 #[tokio::test]
@@ -287,13 +320,18 @@ async fn failed_refreshes_keep_the_last_answer_until_the_token_is_renewed() {
             })
             .await;
             until(|| !listed(&c).client_supports(&c.id, after)).await;
-            assert!(listed(&c).client_supports(&c.id, before));
+            let registry = listed(&c);
+            assert!(registry.client_supports(&c.id, before));
+            if provider == "xai" {
+                assert_eq!(registry.discovered_alias("grok-4.6-latest"), Some("grok-4.6"));
+            }
         }
         c.revision += 1;
         c.metadata.insert("access_token".into(), json!("renewed"));
         probes.registered(&clients, &[Arc::new(c.clone())], &cfg);
         until(|| listed(&c).client_supports(&c.id, after)).await;
         assert!(!listed(&c).client_supports(&c.id, before));
+        assert_eq!(listed(&c).discovered_alias("grok-4.6-latest"), None);
         assert_eq!(up.hits.load(Ordering::SeqCst), 6);
         probes.registered(&clients, &[], &cfg);
     }

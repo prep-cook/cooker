@@ -13,6 +13,7 @@ pub struct ProbedModels {
     pub provider: &'static str,
     pub listed: Vec<Spec>,
     pub available: HashSet<String>,
+    pub aliases: HashMap<String, String>,
     pub web_search: HashSet<String>,
 }
 
@@ -45,16 +46,19 @@ pub fn capabilities_generation() -> u64 {
     CAPABILITIES_GENERATION.load(Ordering::Acquire)
 }
 
-fn discovered(c: &Credential, mut models: Vec<Spec>) -> Vec<Spec> {
+pub(super) fn probed_models(c: &Credential) -> Option<Arc<ProbedModels>> {
+    if !matches!(c.provider.as_str(), "antigravity" | "codex" | "xai") {
+        return None;
+    }
     let answers = PROBED_MODELS.read().unwrap_or_else(PoisonError::into_inner);
-    let Some((account, answer)) = answers.get(&c.id) else {
+    let (account, answer) = answers.get(&c.id)?;
+    (answer.provider == c.provider && account.same(&AccountId::of(c))).then(|| answer.clone())
+}
+
+fn discovered(answer: Option<&ProbedModels>, mut models: Vec<Spec>, c: &Credential) -> Vec<Spec> {
+    let Some(answer) = answer else {
         return models;
     };
-    if answer.provider != c.provider || !account.same(&AccountId::of(c)) {
-        return models;
-    }
-    let answer = answer.clone();
-    drop(answers);
     if c.provider == "antigravity" {
         // An answer that names none of our models says nothing about the account.
         if models.iter().any(|model| answer.available.contains(&model.id)) {
@@ -105,7 +109,15 @@ pub fn account_models(
     now: i64,
     catalogs: &crate::copilot::Catalogs,
 ) -> Vec<Spec> {
-    register(cfg, aliases, c, now, catalogs, &excluded_for(cfg, c))
+    register(
+        cfg,
+        aliases,
+        c,
+        now,
+        catalogs,
+        &excluded_for(cfg, c),
+        probed_models(c).as_deref(),
+    )
 }
 
 /// Each public name in registration order and whether exclusions remove it.
@@ -118,13 +130,14 @@ pub fn account_model_listing(
     catalogs: &crate::copilot::Catalogs,
 ) -> impl Iterator<Item = (Spec, bool)> {
     let excluded = excluded_for(cfg, c);
+    let answer = probed_models(c);
     let served = (!excluded.is_empty()).then(|| {
-        register(cfg, aliases, c, now, catalogs, &excluded)
+        register(cfg, aliases, c, now, catalogs, &excluded, answer.as_deref())
             .into_iter()
             .map(|m| m.id)
             .collect::<std::collections::HashSet<_>>()
     });
-    register(cfg, aliases, c, now, catalogs, &[])
+    register(cfg, aliases, c, now, catalogs, &[], answer.as_deref())
         .into_iter()
         .map(move |model| {
             let excluded = served.as_ref().is_some_and(|ids| !ids.contains(&model.id));
@@ -132,13 +145,14 @@ pub fn account_model_listing(
         })
 }
 
-fn register(
+pub(super) fn register(
     cfg: &Config,
     aliases: &HashMap<String, Vec<OAuthAlias>>,
     c: &Credential,
     now: i64,
     catalogs: &crate::copilot::Catalogs,
     excluded: &[String],
+    answer: Option<&ProbedModels>,
 ) -> Vec<Spec> {
     if c.disabled {
         return Vec::new();
@@ -165,7 +179,7 @@ fn register(
         }
         "vertex" => vertex_service_account_models(aliases, c, channel("vertex"), now),
         "aistudio" => channel("aistudio"),
-        "antigravity" => discovered(c, channel("antigravity")),
+        "antigravity" => discovered(answer, channel("antigravity"), c),
         "claude" => with_config(channel("claude"), "anthropic", "claude", "claude"),
         "codex" if api_key => {
             if configured.is_empty() {
@@ -178,9 +192,9 @@ fn register(
                 build_config_models(&configured, "openai", "openai", "codex", now)
             }
         }
-        "codex" => discovered(c, codex_sign_in(c)),
+        "codex" => discovered(answer, codex_sign_in(c), c),
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
-        "xai" if !api_key && configured.is_empty() => discovered(c, static_channel("xai")),
+        "xai" if !api_key && configured.is_empty() => discovered(answer, static_channel("xai"), c),
         "xai" => with_config(static_channel("xai"), "xai", "xai", "xai"),
         "meta" => with_config(channel("meta"), "meta", "meta", "meta"),
         // Some presets need the account to name an endpoint before they can be offered.

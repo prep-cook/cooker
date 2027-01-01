@@ -91,13 +91,15 @@ fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
         "" => DEFAULT_TOOL_MODEL,
         name => name,
     };
-    let xai = xai_model(model);
+    let discovered = registry.discovered_alias(model);
+    let target = discovered.unwrap_or(model);
+    let xai = xai_model(target);
     if xai.is_none()
-        && !is_codex_tool_model(model)
-        && !registry.info(model, None).map_or_else(
+        && !is_codex_tool_model(target)
+        && !registry.info(target, None).map_or_else(
             || {
                 registry::pinned()
-                    .lookup(model)
+                    .lookup(target)
                     .is_some_and(|info| info.kind == "openai-image")
             },
             |info| {
@@ -113,7 +115,12 @@ fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
             "Model {model} is not supported on /v1/images/generations or /v1/images/edits. Use {codex}, {xai}, or a configured openai-compatibility image model."
         )));
     }
-    Ok(xai.unwrap_or(model).to_owned())
+    Ok(if discovered.is_some() {
+        model
+    } else {
+        xai.unwrap_or(model)
+    }
+    .to_owned())
 }
 
 fn response_format(raw: &str) -> Delivery {

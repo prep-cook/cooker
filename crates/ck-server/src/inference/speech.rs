@@ -2,6 +2,7 @@
 
 use ck_provider::gostr::{GoStr, trim_space};
 use ck_provider::json::{self as gj, Kind};
+use ck_provider::registry::dynamic::Registry;
 
 use crate::http::gojson::trim;
 
@@ -31,15 +32,19 @@ const VOICES: [(&str, &str); 11] = [
 ];
 
 /// The baseline validation order is body size, model alias, then speech options.
-pub(crate) fn request(body: &[u8]) -> Result<(&'static str, Vec<u8>), String> {
+pub(crate) fn request(body: &[u8], registry: &Registry) -> Result<(String, Vec<u8>), String> {
     if body.len() > MAX_BODY {
         return Err("request body is larger than 1MB".into());
     }
     let requested = gj::get(body, "model").str();
     let requested = trim(&requested);
-    let model = routing_model(requested)
+    let discovered = registry.discovered_alias(requested);
+    let model = routing_model(discovered.unwrap_or(requested))
         .ok_or_else(|| format!("Model {requested} is not supported on /v1/audio/speech. Use {DEFAULT_MODEL}."))?;
-    Ok((model, normalize(body, model)?))
+    Ok((
+        if discovered.is_some() { requested } else { model }.to_owned(),
+        normalize(body, model)?,
+    ))
 }
 
 /// `speechRoutingModel`: the OpenAI TTS models and Grok TTS route to `grok-tts`; the

@@ -2,6 +2,7 @@
 
 use super::{Credential, ProbeError, ProbedModels};
 use crate::codex_request;
+use crate::gostr::GoStr;
 use crate::proxy::{self, GoHeaders};
 use crate::registry::{ThinkingSupport, dynamic::Spec};
 use crate::xai_auth::{CLI_CHAT_PROXY_BASE_URL, DEFAULT_API_BASE_URL};
@@ -164,7 +165,12 @@ pub(super) async fn xai_lists(
                 return Err(ProbeError::Transient);
             }
             answer.available.insert(id.into());
-            answer.available.extend(row.aliases.unwrap_or_default());
+            for alias in row.aliases.into_iter().flatten() {
+                let alias = alias.trim();
+                if !alias.is_empty() && !alias.go_eq_fold(id) {
+                    answer.aliases.entry(alias.go_lower()).or_insert_with(|| id.to_owned());
+                }
+            }
             // A chat row can supply a name and limits for an ID already seen at the API.
             let index = *positions.entry(id.to_owned()).or_insert_with(|| {
                 answer.listed.push(Spec {

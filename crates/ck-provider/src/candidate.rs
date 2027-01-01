@@ -17,7 +17,9 @@ use crate::codex_siwc;
 use crate::credential::Credential;
 use crate::exec::{ExecError, FailureScope};
 use crate::gostr::GoStr;
-use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider_key, selection_model};
+use crate::registry::dynamic::{
+    OAuthAlias, Registry, credential_prefix, preserve_suffix, provider_key, selection_model, strip_prefix,
+};
 
 mod oauth_rules;
 use oauth_rules::oauth_error_rules;
@@ -373,12 +375,19 @@ pub fn candidates(
     windows: &dyn Fn(&Credential) -> Windows,
 ) -> Vec<ProviderCandidate> {
     let mut out = Vec::new();
+    let discovered = targets
+        .is_none()
+        .then(|| registry.discovered_alias(&route.model))
+        .flatten()
+        .filter(|_| route.providers.iter().any(|p| p == crate::xai::PROVIDER));
     for c in credentials {
         let (route_model, model) = match targets {
-            None => match admission(registry, aliases, &route.providers, c, &route.model) {
-                Some(m) => (route.model.clone(), m),
-                None => continue,
-            },
+            None => {
+                let Some((model, key)) = plain_target(registry, aliases, route, c, discovered) else {
+                    continue;
+                };
+                (model, key)
+            }
             Some(targets) => {
                 let entry = c.attributes.get("compat_name").map(|n| n.trim()).unwrap_or_default();
                 let entry = if entry.is_empty() {
@@ -416,6 +425,26 @@ pub fn candidates(
         ));
     }
     out
+}
+
+fn plain_target(
+    registry: &Registry,
+    aliases: &HashMap<String, Vec<OAuthAlias>>,
+    route: &RouteMatch,
+    c: &Credential,
+    discovered: Option<&str>,
+) -> Option<(String, String)> {
+    let Some(id) = discovered else {
+        let key = admission(registry, aliases, &route.providers, c, &route.model)?;
+        return Some((route.model.clone(), key));
+    };
+    if !registry.xai_source(c, id) {
+        return None;
+    }
+    let model = preserve_suffix(id, &route.model);
+    let key = admission(registry, aliases, &route.providers, c, &model)?;
+    // An operator mapping of the destination must not change the discovered wire ID.
+    (key == strip_prefix(&model, c)).then_some((model, key))
 }
 
 /// Resolves a model by exact name, then by lowercase name. A load balancer supplies
@@ -461,7 +490,11 @@ pub fn route_match(
         None => (
             RouteMatch {
                 model: model.to_owned(),
-                providers: registry.providers(base),
+                providers: if registry.discovered_alias(model).is_some() {
+                    vec![crate::xai::PROVIDER.to_owned()]
+                } else {
+                    registry.providers(base)
+                },
                 load_balancer: None,
                 retry_round: 0,
             },

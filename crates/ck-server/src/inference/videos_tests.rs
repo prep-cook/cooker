@@ -23,5 +23,10 @@ fn a_form_lists_its_reference_images() {
 fn a_long_reference_list_stops_one_past_the_limit_and_is_refused() {
     let body = form(&format!("prompt=p&reference_image_urls={}", "a,".repeat(1 << 20)));
     assert_eq!(gj::get(&body, "reference_image_urls.#").int(), 8);
-    assert_eq!(openai_create(&body).err().map(|r| r.status().as_u16()), Some(400));
+    assert_eq!(
+        openai_create(&body, &Registry::default())
+            .err()
+            .map(|r| r.status().as_u16()),
+        Some(400)
+    );
 }
