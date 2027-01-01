@@ -401,8 +401,8 @@ fn log_end(end: End, started: Instant, counts: &Counts, cancelled: bool) {
         };
     }
     match end {
-        End::ClientClose(_) | End::Shutdown => record!(info),
-        End::ClientGone => record!(warn),
+        // Many clients drop the connection without a close frame once they are done.
+        End::ClientClose(_) | End::ClientGone | End::Shutdown => record!(info),
         End::RelayError => record!(error),
     }
 }
