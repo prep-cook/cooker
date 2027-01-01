@@ -27,6 +27,25 @@ impl Ingress {
 }
 
 impl State {
+    /// An interrupted response's `null` keeps the counts reported earlier.
+    pub(super) fn update_usage(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<bool> {
+        let Some(usage) = doc.member(root, "usage")? else {
+            return Ok(false);
+        };
+        if self.interrupted && matches!(doc.node(usage)?.value, Value::Null) {
+            return Ok(false);
+        }
+        self.usage.update(owner, doc, usage)?;
+        Ok(true)
+    }
+
+    pub(super) fn lifecycle_usage(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
+        if self.update_usage(owner, doc, root)? {
+            self.usage.emit(owner, &mut self.emitter, false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn failure(
         &mut self,
         owner: &mut Writer,
@@ -35,6 +54,13 @@ impl State {
         detail: Option<&crate::reported_error::ReportedError>,
     ) -> Result<()> {
         if !self.terminal || self.held {
+            if self.summary.is_some() && self.usage.seen() {
+                self.start(owner, None)?;
+                // Invalid usage must not replace the failure the executor classified.
+                if let Err(Error::Storage(error)) = self.usage.emit(owner, &mut self.emitter, true) {
+                    return Err(Error::Storage(error));
+                }
+            }
             codec::upstream_failure_with(&mut self.emitter, owner, status, scope, detail)?;
             self.terminal = true;
             self.held = false;
@@ -113,21 +139,8 @@ impl State {
         if let Some(publish) = self.final_usage.take() {
             publish(&mut self.emitter, owner)?;
         }
-        if let Some(usage) = self.reported_usage(doc, root)? {
-            self.usage.update(owner, doc, usage)?;
-        }
-        if self.usage.seen() {
-            self.emitter.emit(
-                owner,
-                Kind::Usage,
-                Scope::default(),
-                |e| {
-                    e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, true)
-                },
-                |_| Ok(()),
-            )?;
-        }
+        self.update_usage(owner, doc, root)?;
+        self.usage.emit(owner, &mut self.emitter, true)?;
         self.tool_usage(owner, doc, root)?;
         let skip = self.lifecycle_exclusions();
         self.emitter.emit(
@@ -233,6 +246,9 @@ impl State {
     pub(super) fn publish_failed(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
         if !matches!(doc.node(root)?.value, Value::Object) {
             return Err(Error::Schema);
+        }
+        if self.summary.is_some() {
+            return self.update_usage(owner, doc, root).map(drop);
         }
         self.lifecycle(owner, doc, root)?;
         self.tool_usage(owner, doc, root)?;

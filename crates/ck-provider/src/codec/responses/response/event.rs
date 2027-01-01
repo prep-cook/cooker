@@ -227,7 +227,7 @@ impl State {
         }
         if !event.has_data(source)? {
             // Before echo confirmation, control-only frames cannot start delivery.
-            if self.opening.is_none() && !event.fields().is_empty() {
+            if self.summary.is_none() && self.opening.is_none() && !event.fields().is_empty() {
                 if self.base.is_none() {
                     self.start(owner, None)?;
                 }
@@ -246,6 +246,17 @@ impl State {
         };
         let root = doc.root();
         let class = classify(&doc, source, event)?;
+        if self.summary.is_some() {
+            match class {
+                Some(Class::Failure | Class::ExplicitError | Class::Terminal { .. }) => {}
+                Some(Class::Lifecycle(_)) => {
+                    return self
+                        .update_usage(owner, &doc, doc.required(root, "response")?)
+                        .map(drop);
+                }
+                _ => return Ok(()),
+            }
+        }
         if let Some(confirm) = self.opening.take() {
             // An explicit upstream failure is not a successful response without an echo.
             if !matches!(class, Some(Class::Failure | Class::ExplicitError)) {
@@ -359,6 +370,9 @@ impl State {
         completed: bool,
     ) -> Result<()> {
         let response = doc.required(doc.root(), "response")?;
+        if self.summary.is_some() {
+            return self.summarize(owner, doc, response, completed);
+        }
         if let Some(has_item) = self.streamed_compact {
             return self.complete_compact(owner, doc, response, completed && has_item);
         }
@@ -400,6 +414,9 @@ impl State {
                 if invalid {
                     return Err(Error::Json);
                 }
+                if self.summary.is_some() {
+                    return Ok(None);
+                }
                 if let Some(confirm) = self.opening.take() {
                     confirm(None);
                     return Err(Error::Schema);
@@ -421,32 +438,6 @@ impl State {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// The usage of `response`. An interrupted response's `null` keeps the counts reported earlier.
-    pub(super) fn reported_usage(&self, doc: &Document, response: usize) -> Result<Option<usize>> {
-        let Some(usage) = doc.member(response, "usage")? else {
-            return Ok(None);
-        };
-        let keeps = self.interrupted && matches!(doc.node(usage)?.value, Value::Null);
-        Ok((!keeps).then_some(usage))
-    }
-
-    fn lifecycle_usage(&mut self, owner: &mut Writer, doc: &Document, response: usize) -> Result<()> {
-        if let Some(usage) = self.reported_usage(doc, response)? {
-            self.usage.update(owner, doc, usage)?;
-            self.emitter.emit(
-                owner,
-                Kind::Usage,
-                Scope::default(),
-                |e| {
-                    e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, false)
-                },
-                |_| Ok(()),
-            )?;
-        }
-        Ok(())
     }
 
     /// Restores the response identity, and publishes usage reported before the terminal event.

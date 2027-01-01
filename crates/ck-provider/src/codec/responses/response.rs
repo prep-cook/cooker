@@ -17,6 +17,7 @@ mod complete;
 mod event;
 mod fragment;
 mod item;
+mod summary;
 mod timestamp;
 mod tools;
 pub(super) use fragment::suffix;
@@ -95,6 +96,7 @@ impl Ingress {
                 audio: None,
                 completed: None,
                 final_usage: None,
+                summary: None,
                 opening: None,
                 private_reference: false,
                 xai: false,
@@ -125,12 +127,6 @@ impl Ingress {
     /// Some executors shape the upload after constructing the ingress.
     pub(crate) fn sent_tools(&mut self, request: &[u8]) {
         self.state.image_tool = crate::codec::images::response::usage::sent_tool(request);
-    }
-
-    /// A synthesized response can report usage from the actual upstream's protocol.
-    pub(in crate::codec) fn with_final_usage(mut self, publish: FinalUsage) -> Self {
-        self.state.final_usage = Some(publish);
-        self
     }
 
     /// Observes the validated terminal response document without another parse or body copy.
@@ -319,6 +315,7 @@ struct State {
     audio: Option<super::audio::Ingress>,
     completed: Option<Completed>,
     final_usage: Option<FinalUsage>,
+    summary: Option<codec::summary::Summary>,
     opening: Option<Opening>,
     private_reference: bool,
     xai: bool,

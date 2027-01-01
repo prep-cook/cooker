@@ -53,7 +53,7 @@ pub(super) fn response_ingress(
         ingress.set_model(attempt.model.to_owned());
     }
     if let Some(summary) = summary {
-        summary_request::check_summary_upload(prepared.body.as_bytes())?;
+        summary_request::check_summary_upload(prepared.body.as_bytes(), BodyMode::Buffered)?;
         ingress = ingress.with_summary(summary);
     }
     Ok(ingress)
