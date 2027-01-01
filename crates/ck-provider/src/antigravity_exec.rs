@@ -116,7 +116,7 @@ impl Protocol {
         }
     }
 
-    /// The decoder of an answer in this protocol; `published` reads `owner` from its start.
+    /// Decodes the answer; `published` reads `owner` from its start.
     fn ingress(
         self,
         owner: &mut Writer,
@@ -130,15 +130,16 @@ impl Protocol {
             Self::Chat => AntigravityIngress::Chat(Box::new(chat::response::Ingress::reading(
                 owner, published, identity, operation, mode, limit,
             )?)),
-            Self::Responses => AntigravityIngress::Responses(Box::new(responses::response::Ingress::new(
-                owner, identity, operation, mode, limit,
-            )?)),
+            Self::Responses if operation != Operation::CountTokens => AntigravityIngress::Responses(Box::new(
+                responses::response::Ingress::new(owner, identity, operation, mode, limit)?,
+            )),
             Self::Anthropic => AntigravityIngress::Anthropic(Box::new(anthropic::response::Ingress::new(
                 owner, identity, operation, mode, limit,
             )?)),
-            Self::Gemini => AntigravityIngress::Gemini(Box::new(gemini_codec::response::Ingress::new(
-                owner, identity, operation, mode, limit,
-            )?)),
+            // Responses counts keep the upstream count shape so the Gemini decoder can publish it.
+            Self::Responses | Self::Gemini => AntigravityIngress::Gemini(Box::new(
+                gemini_codec::response::Ingress::new(owner, identity, operation, mode, limit)?,
+            )),
         })
     }
 }

@@ -1,6 +1,6 @@
 use super::super::{is, string};
 use super::write::results::outcome;
-use super::{foreign, reasoning};
+use super::{ANTIGRAVITY, foreign, reasoning};
 use crate::codec::chat::request::gemini::{json_mode, plain_text};
 use crate::codec::chat::request::json_schema;
 use crate::codec::chat::request_schema::only;
@@ -24,9 +24,9 @@ struct Calls<'a> {
     ordinal: u64,
 }
 
-/// The Responses API itself has no token-count endpoint.
+/// The Responses API itself has no token-count endpoint; Antigravity has its own counter.
 pub fn validate(view: RequestView<'_>, destination: &str) -> Result<()> {
-    if view.operation == Operation::CountTokens {
+    if view.operation == Operation::CountTokens && destination != ANTIGRAVITY {
         return Err(Error::Unsupported);
     }
     check(view, destination, false)

@@ -262,6 +262,8 @@ mod refusal;
 mod request_ingress;
 #[path = "flow_tests/request_snapshot.rs"]
 mod request_snapshot;
+#[path = "flow_tests/responses_count.rs"]
+mod responses_count;
 #[path = "flow_tests/resume_asked.rs"]
 mod resume_asked;
 #[path = "flow_tests/retry_wait.rs"]
