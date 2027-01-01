@@ -6,6 +6,7 @@ use super::{
 mod block;
 mod compact;
 mod event;
+mod summary;
 use crate::codec::{
     self, BodyMode, Error, Operation, Result,
     client_tools::{ClientTools, CustomInput, text},
@@ -45,6 +46,7 @@ struct State {
     emitter: Emitter,
     identity: Identity,
     operation: Operation,
+    summary: Option<codec::summary::Summary>,
     model: Option<String>,
     base: Option<Document>,
     blocks: Table<Block>,
@@ -90,6 +92,7 @@ impl Ingress {
                 emitter: Emitter::new(identity),
                 identity,
                 operation,
+                summary: None,
                 model: None,
                 base: None,
                 blocks: Table::new(owner)?,
@@ -109,6 +112,11 @@ impl Ingress {
     }
     pub(crate) fn with_tools(mut self, tools: ClientTools) -> Self {
         self.state.tools = tools;
+        self
+    }
+
+    pub(crate) fn with_summary(mut self, summary: codec::summary::Summary) -> Self {
+        self.state.summary = Some(summary);
         self
     }
 
@@ -304,6 +312,9 @@ impl State {
         let root = doc.root();
         if doc.member(root, "error")?.is_some() || is(doc, root, "type", "error")? {
             return Err(Error::Schema);
+        }
+        if let Some(summary) = self.summary.take() {
+            return self.summarize(owner, doc, summary);
         }
         self.message_started = true;
         self.start(

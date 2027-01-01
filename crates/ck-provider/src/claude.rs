@@ -188,7 +188,7 @@ impl ClaudeExecutor {
         self.oauth.prepare(credential, &Proxy::effective(credential, cfg)).await
     }
 
-    fn base_url_for<'a>(&'a self, credential: &'a Credential) -> &'a str {
+    pub(crate) fn base_url_for<'a>(&'a self, credential: &'a Credential) -> &'a str {
         credential
             .attributes
             .get("base_url")

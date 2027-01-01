@@ -59,7 +59,8 @@ impl Buffered {
             if let Some(index) = self.active {
                 self.collect(owner, state, index, false)?;
             }
-            if self.active.is_none()
+            if state.summary.is_none()
+                && self.active.is_none()
                 && let Some(wire) = self.input.string
             {
                 self.begin(owner, state, wire)?;
@@ -111,6 +112,9 @@ impl Buffered {
         self.scan(owner, state, |input, _| input.finish())?;
         if let Some(index) = self.active {
             self.collect(owner, state, index, true)?;
+        }
+        if let Some(summary) = state.summary.take() {
+            return state.summarize(owner, &self.input.document, summary);
         }
         state.document(owner, &mut self.input.document, true, None)?;
         state.done(owner, None)

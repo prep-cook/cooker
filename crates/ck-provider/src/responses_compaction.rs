@@ -1,9 +1,10 @@
-//! Responses compaction for the Gemini API and Antigravity routes: a summary turn sealed into
+//! Responses compaction for routes without native support: a summary turn sealed into
 //! an opaque `compaction` item, and expanded again when a later request carries it.
 //!
-//! Capsules are AES-256-GCM under a key derived from a fixed secret, so either route and any
-//! CLIProxyAPI instance can open them: `cpa-ag-compact-v1:`, then unpadded URL-safe base64 of
-//! nonce, ciphertext and tag.
+//! Summary routes share the capsule format: `cpa-ag-compact-v1:`, then unpadded URL-safe base64
+//! of nonce, ciphertext and tag.
+
+pub(crate) mod request;
 
 use crate::json as gj;
 use btls::symm::{Cipher, decrypt_aead, encrypt_aead};
@@ -81,7 +82,7 @@ fn key() -> [u8; 32] {
     Sha256::digest(KEY_SECRET).into()
 }
 
-/// Seals the summary in the format both routes replay.
+/// Seals the summary in the format shared by the summary routes.
 pub(crate) fn seal(summary: &str, model: &str) -> Result<String, String> {
     let mut plaintext = b"{\"summary\":".to_vec();
     gj::marshal_str(&mut plaintext, summary.as_bytes(), true);

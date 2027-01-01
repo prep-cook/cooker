@@ -26,6 +26,7 @@ use crate::openai_compat_headers::request_headers;
 use crate::openai_compat_http as wire;
 use crate::openai_compat_http::GoHeaders;
 use crate::openai_compat_payload as payload;
+use crate::responses_compaction::request as compaction;
 use crate::types::{Attempt, Counted, Execute, NativeAttempt, Request, Streams, Upstream};
 use crate::upstream::{record_answer, record_failure, record_send};
 use sha2::{Digest, Sha256};
@@ -68,7 +69,10 @@ impl Execute for OpenAICompatExecutor {
             return crate::openai_compat_media::images(attempt, request, streams, self.route(attempt)?, media).await;
         }
         let route = self.route(attempt)?;
-        if source(request.validated().view().document).map_err(encoding)? == Format::OpenAIResponse {
+        let doc = request.validated().view().document;
+        if compaction::summary_operation(doc).map_err(encoding)?.is_none()
+            && source(doc).map_err(encoding)? == Format::OpenAIResponse
+        {
             return self.responses(attempt, request, streams, route).await;
         }
         relay_chat(attempt, request, streams, route).await
@@ -386,7 +390,9 @@ pub(crate) async fn chat(
     route: Route,
 ) -> Result<Upstream<ChatIngress>, ExecError> {
     let document = request.validated().view().document;
-    let stream = streaming(document).map_err(encoding)?;
+    let summary = compaction::summary_operation(document).map_err(encoding)?;
+    let client_stream = streaming(document).map_err(encoding)?;
+    let stream = client_stream && summary.is_none();
     let egress = ChatEgress {
         destination: request.validated().destination(),
         upstream_stream: stream,
@@ -410,6 +416,16 @@ pub(crate) async fn chat(
     .map_err(encoding)?
     .with_glm(thinking::glm::is_model(&relay.base_model))
     .with_tools(codec::client_tools::ClientTools::of(document).map_err(encoding)?);
+    let ingress = if let Some(operation) = summary {
+        compaction::check_summary_upload(&body)?;
+        ingress.with_summary(codec::summary::Summary::new(
+            &relay.base_model,
+            client_stream,
+            operation,
+        ))
+    } else {
+        ingress
+    };
     let upstream = send(
         &route,
         attempt,

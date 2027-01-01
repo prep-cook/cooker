@@ -9,8 +9,6 @@
 
 mod compaction;
 
-pub use compaction::prepare_compaction;
-
 use std::time::Duration;
 
 use crate::antigravity_auth::parse_retry_delay;
@@ -52,7 +50,9 @@ impl Execute for GeminiExecutor {
         request: &mut Request<'_>,
         streams: Streams<'_>,
     ) -> Result<Upstream<Ingress>, ExecError> {
-        let summary = compaction::is_summary(request.validated().view().document).map_err(encoding)?;
+        let summary = crate::responses_compaction::request::summary_operation(request.validated().view().document)
+            .map_err(encoding)?
+            .is_some();
         let stream = match request.gemini_wire {
             GeminiWire::ForcedAliasNoAlt => request
                 .client

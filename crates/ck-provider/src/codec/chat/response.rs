@@ -25,6 +25,8 @@ mod media_events;
 mod reasoning;
 #[path = "response_snapshot.rs"]
 mod snapshot;
+#[path = "response_summary.rs"]
+mod summary;
 #[path = "response_tool.rs"]
 mod tool;
 #[path = "response_validate.rs"]
@@ -97,6 +99,7 @@ impl Ingress {
                 tools: ClientTools::default(),
                 network_error: false,
                 identity,
+                summary: None,
                 serial: 0,
                 published: Table::new(owner)?,
                 reader: published,
@@ -105,6 +108,11 @@ impl Ingress {
 
             failed: false,
         })
+    }
+
+    pub(crate) fn with_summary(mut self, summary: codec::summary::Summary) -> Self {
+        self.state.summary = Some(summary);
+        self
     }
 
     /// Selects GLM's abnormal finish-reason contract for this response.
@@ -261,6 +269,7 @@ struct State {
     tools: ClientTools,
     network_error: bool,
     identity: Identity,
+    summary: Option<codec::summary::Summary>,
     serial: u64,
     published: Table<buffered::Published>,
     reader: ck_stream::Reader,

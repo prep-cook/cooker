@@ -64,7 +64,10 @@ impl Capability for ModelCapability {
     }
 
     fn validate(&self, view: RequestView<'_>) -> codec::Result<()> {
-        if view.operation == Operation::Generate && source(view.document)? == Format::OpenAIResponse {
+        if view.operation == Operation::Generate
+            && source(view.document)? == Format::OpenAIResponse
+            && compaction::summary_operation(view.document)?.is_none()
+        {
             return crate::codec::responses::request::validate::validate(view, self.destination());
         }
         self.validate_chat(view)
