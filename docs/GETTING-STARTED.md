@@ -7,8 +7,8 @@ This guide connects a coding tool to your own accounts or API keys through cooke
 You need Linux 5.14 or newer and Docker. Get the image, then start it with a named volume and a dashboard password:
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.12
-docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' ghcr.io/prep-cook/cooker:0.1.0-alpha.12
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.13
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' ghcr.io/prep-cook/cooker:0.1.0-alpha.13
 ```
 
 [INSTALL.md](INSTALL.md#docker) covers building the image yourself, the volume and an optional initial `config.yaml`. An empty volume starts with the default settings on port 8317 and creates `/data/cooker.db`. If `/data/config.yaml` exists, the first start imports it; later starts use the database. Two settings control access:
