@@ -16,6 +16,8 @@ use super::quota_tests::{next_data, serve, until, upstream_fixture};
 use crate::Runtime;
 use crate::realtime::fixture::realtime_test_runtime;
 
+mod voice;
+
 const AT_ONCE: &str = "API key has too many requests at once";
 
 /// An upstream that accepts every offer as `call-123` and reports the text its sockets get.
@@ -56,8 +58,20 @@ async fn start(access: &str) -> (Arc<Runtime>, String, Upstream) {
 
 /// The status and body of a request that opens no socket, or the open socket.
 async fn connect(proxy: &str, query: &str) -> Result<wreq::ws::WebSocket, (u16, String)> {
+    connect_as(proxy, query, "held", None).await
+}
+
+async fn connect_as(
+    proxy: &str,
+    query: &str,
+    key: &str,
+    session: Option<&str>,
+) -> Result<wreq::ws::WebSocket, (u16, String)> {
     let url = format!("ws{}/v1/realtime?{query}", proxy.trim_start_matches("http"));
-    let request = wreq::Client::new().websocket(url).bearer_auth("held");
+    let mut request = wreq::Client::new().websocket(url).bearer_auth(key);
+    if let Some(session) = session {
+        request = request.header("session-id", session);
+    }
     let mut response = request.send().await.unwrap();
     let status = response.status().as_u16();
     if status == 101 {
@@ -214,10 +228,13 @@ fn only_a_model_the_key_may_not_use_is_refused_in_an_update() {
 
 #[tokio::test]
 async fn cooldown_reports_rate_limit_and_retry_after() {
-    let rejection = super::selection_error(super::AcquireError::Cooldown {
-        wait: Duration::from_millis(1500),
-        cause: None,
-    });
+    let rejection = super::selection_error(
+        super::AcquireError::Cooldown {
+            wait: Duration::from_millis(1500),
+            cause: None,
+        },
+        "codex",
+    );
     let response = rejection.render();
     assert_eq!(response.status(), 429);
     assert_eq!(response.headers()["retry-after"], "2");

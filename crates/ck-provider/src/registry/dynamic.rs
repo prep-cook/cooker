@@ -31,7 +31,7 @@ use config::*;
 pub use config::{ConfigModel, config_models, normalize_thinking};
 mod aliases;
 use aliases::*;
-pub use aliases::{OAuthAlias, global_aliases};
+pub use aliases::{OAuthAlias, excluded, global_aliases};
 mod definitions;
 pub use definitions::static_definitions;
 use definitions::*;

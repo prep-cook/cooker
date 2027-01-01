@@ -430,11 +430,6 @@ impl CodexExecutor {
                 map.append(name, value);
             }
         }
-        let fail = |message: &str| DialError {
-            response: None,
-            status: None,
-            message: message.into(),
-        };
         // gorilla's dialer offers the client's subprotocols as one header and accepts
         // whatever the upstream selects, or none; wreq's own negotiation rejects both
         // cases, so the offer goes out as a plain header and the answer is read here.
@@ -443,59 +438,67 @@ impl CodexExecutor {
         {
             map.insert(http::header::SEC_WEBSOCKET_PROTOCOL, value);
         }
-        let builder = self
-            .transport
-            .standard(&view.proxy)
-            .websocket(url)
-            .headers(map)
-            .max_frame_size(MAX_WS_MESSAGE)
-            .max_message_size(MAX_WS_MESSAGE);
-        let attempt = async {
-            let mut res = builder
-                .send()
-                .await
-                .map_err(|e| fail(&crate::upstream::transport_text(&e)))?;
-            let status = res.status().as_u16();
-            let headers = res.headers().clone();
-            if status != 101 {
-                use futures_util::StreamExt;
-                let inner = std::mem::replace(&mut *res, wreq::Response::from(http::Response::new(Vec::<u8>::new())));
-                let mut stream = inner.bytes_stream();
-                let mut body = Vec::new();
-                while body.len() < MAX_HANDSHAKE_BODY {
-                    match stream.next().await {
-                        Some(Ok(chunk)) => {
-                            body.extend_from_slice(&chunk[..chunk.len().min(MAX_HANDSHAKE_BODY - body.len())])
-                        }
-                        _ => break,
-                    }
-                }
-                return Err(DialError {
-                    response: Some(Box::new(HandshakeResponse { status, headers, body })),
-                    status: None,
-                    message: "websocket: bad handshake".into(),
-                });
-            }
-            let protocol = res
-                .headers_mut()
-                .remove(http::header::SEC_WEBSOCKET_PROTOCOL)
-                .and_then(|p| p.to_str().ok().map(str::to_owned))
-                .filter(|p| !p.is_empty());
-            let socket = res
-                .into_websocket()
-                .await
-                .map_err(|_| fail("websocket: bad handshake"))?;
-            Ok(LiveSocket {
-                socket,
-                protocol,
-                status,
-                headers,
-            })
-        };
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt)
-            .await
-            .unwrap_or_else(|_| Err(fail("websocket: handshake timed out")))
+        dial(self.transport.standard(&view.proxy), url, map).await
     }
+}
+
+/// Both Realtime providers use the same handshake limits and frame transport.
+pub(crate) async fn dial(client: wreq::Client, url: &str, map: HeaderMap) -> Result<LiveSocket, DialError> {
+    let fail = |message: &str| DialError {
+        response: None,
+        status: None,
+        message: message.into(),
+    };
+    let builder = client
+        .websocket(url)
+        .headers(map)
+        .max_frame_size(MAX_WS_MESSAGE)
+        .max_message_size(MAX_WS_MESSAGE);
+    let attempt = async {
+        let mut res = builder
+            .send()
+            .await
+            .map_err(|e| fail(&crate::upstream::transport_text(&e)))?;
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        if status != 101 {
+            use futures_util::StreamExt;
+            let inner = std::mem::replace(&mut *res, wreq::Response::from(http::Response::new(Vec::<u8>::new())));
+            let mut stream = inner.bytes_stream();
+            let mut body = Vec::new();
+            while body.len() < MAX_HANDSHAKE_BODY {
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        body.extend_from_slice(&chunk[..chunk.len().min(MAX_HANDSHAKE_BODY - body.len())])
+                    }
+                    _ => break,
+                }
+            }
+            return Err(DialError {
+                response: Some(Box::new(HandshakeResponse { status, headers, body })),
+                status: None,
+                message: "websocket: bad handshake".into(),
+            });
+        }
+        let protocol = res
+            .headers_mut()
+            .remove(http::header::SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|p| p.to_str().ok().map(str::to_owned))
+            .filter(|p| !p.is_empty());
+        let socket = res
+            .into_websocket()
+            .await
+            .map_err(|_| fail("websocket: bad handshake"))?;
+        Ok(LiveSocket {
+            socket,
+            protocol,
+            status,
+            headers,
+        })
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt)
+        .await
+        .unwrap_or_else(|_| Err(fail("websocket: handshake timed out")))
 }
 
 // Live calls alone decode quoted-printable SDP and session fields.

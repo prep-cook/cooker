@@ -6,41 +6,16 @@ use std::time::Instant;
 use axum::extract::Request;
 use axum::http::{Method, header};
 use axum::response::Response;
-use ck_data_control::select::{RouteMatch, Selection, SessionKeys};
+use ck_data_control::select::{Selection, SessionKeys};
 use ck_data_control::{Full, KeyRecord, Refused, RequestContext, allowed};
-use ck_provider::candidate::ProviderCandidate;
 use ck_provider::codex_live::{DEFAULT_MODEL, DEFAULT_STANDARD_MODEL, codex_model};
 use ck_provider::credential::Credential;
 use ck_provider::json;
-use ck_provider::registry::dynamic::auth_kind;
+use ck_provider::registry::dynamic::credential_prefix;
 
-use super::{Principal, realtime_error};
+use super::{LiveModel, Principal, realtime_error};
 use crate::net::access;
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
-
-// Live routes select by sign-in kind, not by model.
-pub(super) fn oauth_route() -> RouteMatch {
-    RouteMatch {
-        providers: vec!["codex".into()],
-        ..RouteMatch::default()
-    }
-}
-
-pub(super) fn oauth_candidate(
-    rt: &Runtime,
-    snapshot: &RoutingSnapshot,
-    credential: &Arc<Credential>,
-) -> Option<ProviderCandidate> {
-    (credential.provider == "codex" && auth_kind(credential) == Some("oauth")).then(|| {
-        ProviderCandidate::new(
-            credential.clone(),
-            &snapshot.rules,
-            "",
-            String::new(),
-            rt.executors.windows(credential),
-        )
-    })
-}
 
 /// Whether the live selector can choose this credential for a key, without taking a lease.
 pub(crate) fn can_select_live(
@@ -50,24 +25,38 @@ pub(crate) fn can_select_live(
     key: &ck_config::ClientKey,
 ) -> bool {
     let models = key.models.as_deref();
+    let can_pick = |model: LiveModel<'_>| {
+        let Some(candidate) = model.candidate(rt, snapshot, credential) else {
+            return false;
+        };
+        let cfg = snapshot.view.config();
+        if key.cost_limited() && !rt.costs.priced(cfg, credential, model.upstream().unwrap_or_default()) {
+            return false;
+        }
+        let selection = Selection {
+            routing: &cfg.routing,
+            route: &model.route(),
+            session: &SessionKeys::default(),
+            lcp: None,
+            exclude: &[],
+        };
+        rt.control
+            .selector()
+            .can_pick(selection, &[&candidate], Instant::now())
+            .is_ok()
+    };
+    if credential.provider == ck_provider::xai::PROVIDER {
+        let prefix = credential_prefix(credential);
+        let selectable = |name: &str| allowed(models, name) && can_pick(LiveModel::direct(name));
+        return ["grok-voice-latest", "grok-voice-3.0"]
+            .into_iter()
+            .chain(models.unwrap_or_default().iter().map(String::as_str))
+            .any(|name| selectable(name) || !prefix.is_empty() && selectable(&format!("{prefix}/{name}")));
+    }
     let live = allowed(models, DEFAULT_STANDARD_MODEL)
         || allowed(models, DEFAULT_MODEL)
         || models.is_some_and(|names| names.iter().any(|name| codex_model(name) == DEFAULT_MODEL));
-    if !live || key.cost_limited() && !rt.costs.priced(snapshot.view.config(), credential, DEFAULT_MODEL) {
-        return false;
-    }
-    let Some(candidate) = oauth_candidate(rt, snapshot, credential) else {
-        return false;
-    };
-    let selection = Selection {
-        routing: &snapshot.view.config().routing,
-        route: &oauth_route(),
-        session: &SessionKeys::default(),
-        lcp: None,
-        exclude: &[],
-    };
-    let selector = rt.control.selector();
-    selector.can_pick(selection, &[&candidate], Instant::now()).is_ok()
+    live && can_pick(LiveModel::direct(DEFAULT_MODEL))
 }
 
 /// Whether `req` opens a session, which holds a place of its key until it ends: a call's offer,

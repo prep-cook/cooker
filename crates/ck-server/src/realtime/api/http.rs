@@ -133,6 +133,9 @@ pub(super) async fn call(
     if let Some(refusal) = principal.refuse_model(asked) {
         return refusal;
     }
+    if super::provider::voice_call(asked, &uri) {
+        return live_error(400, "Grok voice requires a Realtime WebSocket, not WebRTC.");
+    }
     let Some(relay) = relay else {
         return no_relay();
     };
@@ -145,7 +148,7 @@ pub(super) async fn call(
         &rt,
         &principal,
         None,
-        Some(&call.model),
+        &super::LiveModel::Codex(Some(call.model.clone())),
         &selection_headers,
         &body,
         None,

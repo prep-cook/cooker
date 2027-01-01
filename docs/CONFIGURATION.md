@@ -529,6 +529,9 @@ cooker reads the setting from SQLite before the request runtime starts. Changing
 
 ## realtime
 
+Use the Realtime WebSocket (`GET /v1/realtime?model=grok-voice-latest`), not WebRTC, for `grok-voice` models with a Grok sign-in or an xAI API key at `https://api.x.ai/v1`.
+xAI bills voice by time and reports zero tokens, so a client key with a dollar limit needs explicit input and output prices.
+
 | Setting | What it does |
 |---|---|
 | `realtime.ping-interval-seconds` | Seconds between the WebSocket pings the gateway sends to a realtime client; default 30. Must be less than `realtime.read-timeout-seconds`. Deploy-only; restart required. |
