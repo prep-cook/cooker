@@ -86,10 +86,11 @@ async fn trigger_returns_a_compaction_and_charges_once() {
 }
 
 #[tokio::test]
-async fn antigravity_capsule_replays_on_gemini() {
+async fn antigravity_capsule_replays_on_gemini_and_counts_on_antigravity() {
     let upstream = StreamUpstream::start([
         Reply::json(json!({"response":answer()}).to_string()),
         Reply::json(answer().to_string()),
+        Reply::json(r#"{"totalTokens":9}"#),
     ])
     .await;
     let rt = crate::testing::runtime(&format!("access: {{api-keys: [demo-key]}}\n{}", gemini(&upstream))).await;
@@ -117,11 +118,29 @@ async fn antigravity_capsule_replays_on_gemini() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(
+        &rt,
+        "/v1/responses/input_tokens",
+        json!({"model":"summary/gemini-3-flash","input":[item,{"role":"user","content":"continue"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"object":"response.input_tokens","input_tokens":9})
+    );
     let sent = upstream.captured();
+    assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].path, "/v1internal:generateContent");
     let generation: Value = serde_json::from_slice(&sent[1].body).unwrap();
     assert_eq!(
         generation["systemInstruction"]["parts"][0]["text"],
+        format!("Context summary from previous turns:\n{SUMMARY}")
+    );
+    assert_eq!(sent[2].path, "/v1internal:countTokens");
+    let count: Value = serde_json::from_slice(&sent[2].body).unwrap();
+    assert_eq!(
+        count["request"]["systemInstruction"]["parts"][0]["text"],
         format!("Context summary from previous turns:\n{SUMMARY}")
     );
 }

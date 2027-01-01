@@ -11,10 +11,11 @@ impl AntigravityExecutor {
         req: ExecRequest,
         cfg: &Config,
     ) -> Result<ExecResponse, ExecError> {
-        if req.operation == Operation::CountTokens {
+        let counting = req.operation == Operation::CountTokens;
+        if counting && req.source_format != Format::OpenAIResponse {
             return self.count_tokens(credential, req, cfg).await;
         }
-        if req.stream && req.alt.as_deref() == Some(gemini::COMPACT_ALT) {
+        if !counting && req.stream && req.alt.as_deref() == Some(gemini::COMPACT_ALT) {
             return Err(gemini::status_err(
                 400,
                 "streaming not supported for /responses/compact",
@@ -28,6 +29,9 @@ impl AntigravityExecutor {
                     Bytes::from(compaction::expand(&req.original_body).unwrap_or_else(|_| expanded.clone()));
             }
             req.body = Bytes::from(expanded);
+        }
+        if counting {
+            return self.count_tokens(credential, req, cfg).await;
         }
         let triggered = compaction::has_trigger(&req.body) || compaction::has_trigger(&req.original_body);
         if triggered || (!req.stream && req.alt.as_deref() == Some(gemini::COMPACT_ALT)) {
