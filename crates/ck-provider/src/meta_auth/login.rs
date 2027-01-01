@@ -98,15 +98,20 @@ pub async fn login(
 ) -> Result<PathBuf, ExecError> {
     let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
-    let outcome = login_with(MetaAuth::new(client), &cfg.auth_dir, no_browser, save)
-        .await
-        .map_err(|e| {
-            ExecError::local(
-                500,
-                FailureScope::Credential,
-                format!("Meta authentication failed: {e}"),
-            )
-        })?;
+    let mut auth = MetaAuth::new(client);
+    if let Some(base) = crate::sign_in::test_provider() {
+        auth = auth
+            .with_auth_host(&base)
+            .with_mint_url(&format!("{base}/muse-code/key"))
+            .with_poll_unit(crate::sign_in::TEST_POLL);
+    }
+    let outcome = login_with(auth, &cfg.auth_dir, no_browser, save).await.map_err(|e| {
+        ExecError::local(
+            500,
+            FailureScope::Credential,
+            format!("Meta authentication failed: {e}"),
+        )
+    })?;
     Ok(outcome.path)
 }
 

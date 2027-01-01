@@ -60,8 +60,16 @@ fn show_url(url: &str, port: u16, no_browser: bool) {
 
 /// The OAuth client of a CLI login, through `requests.proxy-url`.
 pub(super) fn login_oauth(cfg: &ck_config::Config) -> CodexOAuth {
-    let proxy = Proxy::parse(cfg.proxy_url());
-    CodexOAuth::new(GoClients::new(Default::default()).get(&proxy))
+    let client = GoClients::new(Default::default()).get(&Proxy::parse(cfg.proxy_url()));
+    let Some(base) = crate::sign_in::test_provider() else {
+        return CodexOAuth::new(client);
+    };
+    CodexOAuth::with_endpoints(
+        client,
+        &format!("{base}/oauth/token"),
+        &format!("{base}/api/accounts/deviceauth/usercode"),
+        &format!("{base}/api/accounts/deviceauth/token"),
+    )
 }
 
 /// Browser PKCE login (`-codex-login`). Only the explicit CLI flag calls this.

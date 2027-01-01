@@ -338,7 +338,10 @@ pub async fn login(
 ) -> Result<PathBuf, &'static str> {
     let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
-    let auth = DevinAuth::new(client);
+    let mut auth = DevinAuth::new(client);
+    if let Some(base) = crate::sign_in::test_provider() {
+        auth = auth.with_app_base(&base).with_api_base(&base).with_server_base(&base);
+    }
     let record = login_with(&auth, no_browser, callback_port).await?;
     let auth_dir = cfg.auth_dir.clone();
     const SAVE_FAILED: &str = "could not save the Devin credential";
