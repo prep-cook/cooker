@@ -204,13 +204,13 @@ async fn image_cost(drawn: String, tool_cost: u64) {
     let (counts, writer, mut rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     let costs = &mut Arc::get_mut(&mut rt).unwrap().costs;
     Arc::get_mut(costs).unwrap().price = Some(|_, model, tokens| match model {
-        "gpt-5.4-mini" => Some(tokens.input + 10 * tokens.output),
+        "gpt-5.6-luna" => Some(tokens.input + 10 * tokens.output),
         "grok-imagine-image" => Some(10 * tokens.input + 100 * tokens.output),
         "gpt-image-2" => Some(100 * tokens.input + 1_000 * tokens.output),
         _ => None,
     });
     let request = r#"{"model":"grok-imagine-image","prompt":"a cat"}"#;
-    let rates = "{match: gpt-5.4-mini, input: 1, output: 1}, {match: grok-imagine-image, input: 1, output: 1}";
+    let rates = "{match: gpt-5.6-luna, input: 1, output: 1}, {match: grok-imagine-image, input: 1, output: 1}";
     super::chat_rejection::usd_limit(&rt, "1", rates);
     let response = ask(&rt, ("/v1/images/generations", request)).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
