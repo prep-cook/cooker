@@ -2,6 +2,13 @@ use super::*;
 use crate::{codec::images::response::usage as image_usage, reported_error::ReportedError};
 
 impl Ingress {
+    /// Only the upstream leg streams. The client still gets a buffered compact answer.
+    pub(crate) fn compact_stream(owner: &mut Writer, identity: Identity, limit: u64) -> Result<Self> {
+        let mut ingress = Self::with_mode(owner, identity, Operation::Compact, BodyMode::Streaming, limit)?;
+        ingress.classified_failures();
+        Ok(ingress)
+    }
+
     pub(super) fn fail_with(
         &mut self,
         owner: &mut Writer,
@@ -33,6 +40,56 @@ impl State {
             self.held = false;
         }
         Ok(())
+    }
+
+    pub(super) fn lifecycle_exclusions(&self) -> &'static [&'static str] {
+        if self.streamed_compact.is_some() {
+            &["output", "usage", "audio", "object"]
+        } else if self.private_reference {
+            &["output", "usage", "audio", "previous_response_id"]
+        } else {
+            &["output", "usage", "audio"]
+        }
+    }
+
+    /// The done item, not the terminal output array, carries the compaction result.
+    pub(super) fn compact_item(&mut self, owner: &mut Writer, doc: &Document) -> Result<()> {
+        let item = doc.required(doc.root(), "item")?;
+        if self.streamed_compact == Some(false) && is(doc, item, "type", "compaction")? {
+            self.start(owner, None)?;
+            self.publish_compact(owner, doc, item)?;
+            self.streamed_compact = Some(true);
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete_compact(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        root: usize,
+        complete: bool,
+    ) -> Result<()> {
+        if complete && !is(doc, root, "status", "incomplete")? {
+            return self.complete(owner, doc, root);
+        }
+        self.lifecycle(owner, doc, root)?;
+        self.failure(owner, 502, "upstream", None)
+    }
+
+    fn publish_compact(&mut self, owner: &mut Writer, doc: &Document, item: usize) -> Result<()> {
+        self.emitter
+            .emit(
+                owner,
+                Kind::Compact,
+                Scope::default(),
+                |e| {
+                    e.bytes(b",\"item\":")?;
+                    doc.write(item, e)
+                },
+                |_| Ok(()),
+            )
+            .map(drop)
     }
 
     /// Validates the terminal response and reconciles it with what was published, then ends
@@ -128,6 +185,9 @@ impl State {
             return Err(Error::Truncated);
         }
         self.start(owner, Some((doc, root)))?;
+        if self.streamed_compact.is_some() {
+            return Ok(());
+        }
         if self.compaction_trigger == Some(true) {
             // The native compact is buffered, so it has no upstream lifecycle events.
             self.emitter.emit(
@@ -145,16 +205,7 @@ impl State {
         self.complete_audio(owner, doc, root)?;
         if self.operation == Operation::Compact {
             for item in doc.children(output)? {
-                self.emitter.emit(
-                    owner,
-                    Kind::Compact,
-                    Scope::default(),
-                    |e| {
-                        e.bytes(b",\"item\":")?;
-                        doc.write(item, e)
-                    },
-                    |_| Ok(()),
-                )?;
+                self.publish_compact(owner, doc, item)?;
             }
         } else {
             self.complete_output(owner, doc, root, output)?;

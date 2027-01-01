@@ -128,21 +128,50 @@ fn for_responses(body: &str) -> String {
     body.to_string()
 }
 
+/// The streaming endpoint takes the compact body with generation controls and a trigger.
+fn for_compact_stream(body: &str) -> String {
+    let mut body = fixture(body);
+    body["stream"] = json!(true);
+    body["store"] = json!(false);
+    body["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"compaction_trigger"}));
+    body.to_string()
+}
+
+fn compact_reply() -> Reply {
+    Reply::sse(concat!(
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"compaction\",\"id\":\"cmp_1\",\"encrypted_content\":\"mock\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n",
+    ))
+}
+
 /// What `sent` differs from the recorded request `want` in.
 fn request_differences(sent: &Captured, want: &Value, api_key: bool) -> Vec<String> {
     let body = want["body"].as_str().filter(|_| want["method"] == "POST");
     // A Responses client's cache key also names the session.
     let mut headers = want["headers"].clone();
+    let compact = want["path"] == "/responses/compact";
+    let path = if compact && !api_key {
+        headers["accept"] = json!(["text/event-stream"]);
+        "/responses"
+    } else {
+        want["path"].as_str().unwrap()
+    };
     if let Some(key) = body.and_then(|body| fixture(body)["prompt_cache_key"].as_str().map(str::to_owned)) {
         headers["session-id"] = json!([key]);
     }
     let mut differences = header_differences(sent, &headers, api_key);
-    if sent.path != want["path"].as_str().unwrap() || sent.method != want["method"].as_str().unwrap() {
+    if sent.path != path || sent.method != want["method"].as_str().unwrap() {
         differences.push(format!("{} {}", sent.method, sent.path));
     }
     if let Some(body) = body {
-        let compact = want["path"] == "/responses/compact";
-        let body = if compact { body.to_owned() } else { for_responses(body) };
+        let body = match (compact, api_key) {
+            (true, false) => for_compact_stream(body),
+            (true, true) => body.to_owned(),
+            (false, _) => for_responses(body),
+        };
         differences.extend(body_differences(sent, &body));
     }
     differences
@@ -162,11 +191,16 @@ async fn responses_requests_match_the_recordings() {
         if case["source"] == "claude" || case["resolved_compat"] == true {
             continue;
         }
-        let reply = Reply::status(
-            case["upstream_status"].as_u64().unwrap() as u16,
-            case["upstream_type"].as_str().unwrap(),
-            case["upstream_body"].as_str().unwrap().to_owned(),
-        );
+        let api_key = case["attributes"].get("api_key").is_some();
+        let reply = if case["alt"] == "responses/compact" && !api_key {
+            compact_reply()
+        } else {
+            Reply::status(
+                case["upstream_status"].as_u64().unwrap() as u16,
+                case["upstream_type"].as_str().unwrap(),
+                case["upstream_body"].as_str().unwrap().to_owned(),
+            )
+        };
         let path = case["upstream"]["path"].as_str().unwrap_or("/responses");
         let replies = match case["redirect"].as_u64() {
             Some(status) => vec![
@@ -185,7 +219,6 @@ async fn responses_requests_match_the_recordings() {
             failures.push(format!("{name}: {} requests, {outcome:?}", sent.len()));
             continue;
         }
-        let api_key = case["attributes"].get("api_key").is_some();
         for (sent, want) in sent.iter().zip(hops) {
             let differences = request_differences(sent, want, api_key);
             failures.extend(differences.into_iter().map(|d| format!("{name}: {d}")));
@@ -238,9 +271,7 @@ async fn siwc_requests_match_the_recordings() {
             continue;
         }
         let reply = if call == "compact" {
-            Reply::json(
-                r#"{"id":"cmp_1","object":"response.compaction","created_at":4,"model":"m","output":[],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}"#,
-            )
+            compact_reply()
         } else {
             Reply::sse(sse())
         };
@@ -267,9 +298,16 @@ async fn siwc_requests_match_the_recordings() {
             let recorded = agent[0].as_str().unwrap();
             agent[0] = recorded.replace("amd64", arch).into();
         }
+        let body = case["body"].as_str().unwrap();
+        let (path, body) = if call == "compact" {
+            headers["accept"] = json!(["text/event-stream"]);
+            ("/responses", for_compact_stream(body))
+        } else {
+            (case["path"].as_str().unwrap(), body.to_owned())
+        };
         let mut differences = header_differences(&sent[0], &headers, false);
-        differences.extend(body_differences(&sent[0], case["body"].as_str().unwrap()));
-        assert_eq!(sent[0].path, case["path"].as_str().unwrap(), "{name}");
+        differences.extend(body_differences(&sent[0], &body));
+        assert_eq!(sent[0].path, path, "{name}");
         failures.extend(differences.into_iter().map(|d| format!("{name}: {d}")));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -337,6 +337,8 @@ impl State {
                 )?;
                 self.unknown(owner, doc, &["type", "response"], source, event)
             }
+            Class::Done if self.streamed_compact.is_some() => self.compact_item(owner, doc),
+            _ if self.streamed_compact.is_some() => Ok(()),
             _ => {
                 if self.base.is_none() {
                     self.start(owner, None)?;
@@ -357,6 +359,9 @@ impl State {
         completed: bool,
     ) -> Result<()> {
         let response = doc.required(doc.root(), "response")?;
+        if let Some(has_item) = self.streamed_compact {
+            return self.complete_compact(owner, doc, response, completed && has_item);
+        }
         self.start(owner, Some((doc, response)))?;
         self.unknown(owner, doc, &["type", "response", "sequence_number"], source, event)?;
         // A failed response ends in `Err`, so only an accepted completion is observed; an
