@@ -186,7 +186,8 @@ impl State {
         Ok(())
     }
 
-    /// Retains changed result fields; a change after the tool closed is a contradiction.
+    /// Retains changed result fields; a change after the tool closed is a contradiction, except
+    /// for the sources of a web search.
     fn server_results(
         &mut self,
         owner: &mut Writer,
@@ -205,12 +206,22 @@ impl State {
         };
         for field in server.fields() {
             if let Some(incoming) = doc.member(node, field)? {
-                if let Some(previous) = item.doc.member(results, field)?
+                let previous = item.doc.member(results, field)?;
+                if let Some(previous) = previous
                     && super::super::snapshot::equal(&item.doc, previous, doc, incoming)?
                 {
                     continue;
                 }
                 if item.tool_closed {
+                    // xAI ends every search of an answer with the sources of all of them: what
+                    // the search itself reported stands.
+                    if server == Server::Web
+                        && *field == "action"
+                        && let Some(previous) = previous
+                        && super::super::snapshot::same_search(&item.doc, previous, doc, incoming)?
+                    {
+                        continue;
+                    }
                     return Err(Error::Schema);
                 }
                 let retained = super::super::mapped(owner, |e| doc.write(incoming, e))?;
