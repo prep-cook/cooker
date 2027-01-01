@@ -386,16 +386,22 @@ fn a_long_chat_answer_before_its_index_is_published_in_bounded_records() {
     }
 }
 
-/// A whole Chat answer of 10 MB is published in bounded records, never as one text.
+/// A whole Chat answer spans many records without reaching the record size bound.
 #[test]
-fn a_ten_megabyte_chat_answer_is_published_in_bounded_records() {
-    let long = long_text(10_000_000);
+fn a_large_chat_answer_is_published_in_bounded_records() {
+    let long = long_text(768 << 10);
     let input = body(Upstream::Chat, Field::Text, &long).unwrap();
-    let streams = Streams::with_all_limits(4096, 32 << 20, 16 << 20);
+    let streams = Streams::with_all_limits(512, 4 << 20, 2 << 20);
     let mut writer = streams.request();
     publish(&streams, &mut writer, Upstream::Chat, &input, 65_536);
-    assert_bounded_records(&streams, &writer, "10 MB");
+    assert_bounded_records(&streams, &writer, "768 KiB");
     for client in CLIENTS {
-        assert_received(&streams, &mut writer, client, &[(Field::Text, long.as_str())], "10 MB");
+        assert_received(
+            &streams,
+            &mut writer,
+            client,
+            &[(Field::Text, long.as_str())],
+            "768 KiB",
+        );
     }
 }

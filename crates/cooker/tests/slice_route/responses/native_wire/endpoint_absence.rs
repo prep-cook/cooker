@@ -2,56 +2,68 @@
 
 use super::*;
 
-#[test]
-fn native_wire_endpoint_absence_switches_inside_one_attempt_and_remembers() {
+fn check_endpoint_absence(code: u16) {
     use serde_json::json;
-    for code in [404, 405, 501] {
-        let mock = Mock::start(vec![
-            Reply::Json(code, r#"{"error":{"message":"endpoint unavailable"}}"#.into()),
-            Reply::Json(200, CHAT.into()),
-            Reply::Json(200, CHAT.into()),
-            Reply::Json(200, CHAT.into()),
-        ]);
-        let service = start_with(&format!(
-            "routing: {{retry: {{max-retry-credentials: 1}}}}\n{}",
-            upstreams(&[up_a(&mock)])
-        ));
-        let first = post(&service, FIRST);
-        assert_eq!(first.status, 200, "{code}: {}", first.body);
-        assert_eq!(first.json()["usage"]["total_tokens"], 5);
-        let id = first.json()["id"].as_str().unwrap().to_owned();
-        let second = post(
-            &service,
-            &json!({"model":"fast","input":"second","previous_response_id":id}).to_string(),
-        );
-        assert_eq!(second.status, 200, "{code}: {}", second.body);
-        assert_eq!(second.json()["usage"]["total_tokens"], 5);
-        let chat = http::post_to(
-            service.port,
-            CHAT_PATH,
-            Some(CLIENT_KEY),
-            &[],
-            r#"{"model":"fast","messages":[{"role":"user","content":"ordinary"}]}"#,
-        );
-        assert_eq!(chat.status, 200, "{code}: {}", chat.body);
-        let seen = mock.seen();
-        assert_eq!(
-            seen.iter().map(|call| call.path.as_str()).collect::<Vec<_>>(),
-            [RESPONSES_PATH, CHAT_PATH, CHAT_PATH, CHAT_PATH],
-            "{code}"
-        );
-        let history = upstream_body(&seen[2]);
-        let messages = history["messages"].to_string();
-        for value in ["first", "answer", "second"] {
-            assert!(messages.contains(value), "{code}: missing {value} in {messages}");
-        }
-        assert!(!seen[2].body.contains(&id));
-        assert!(!seen[2].body.contains("upstream-private"));
-        service.wait_remaining(85);
-        let logs = attempts(&service, 3);
-        assert_eq!(logs.len(), 3, "{code}: {logs:?}");
-        assert!(logs.iter().all(|line| number(line, "charged") == 5), "{code}: {logs:?}");
+    let mock = Mock::start(vec![
+        Reply::Json(code, r#"{"error":{"message":"endpoint unavailable"}}"#.into()),
+        Reply::Json(200, CHAT.into()),
+        Reply::Json(200, CHAT.into()),
+        Reply::Json(200, CHAT.into()),
+    ]);
+    let service = start_with(&format!(
+        "routing: {{retry: {{max-retry-credentials: 1}}}}\n{}",
+        upstreams(&[up_a(&mock)])
+    ));
+    let first = post(&service, FIRST);
+    assert_eq!(first.status, 200, "{code}: {}", first.body);
+    assert_eq!(first.json()["usage"]["total_tokens"], 5);
+    let id = first.json()["id"].as_str().unwrap().to_owned();
+    let second = post(
+        &service,
+        &json!({"model":"fast","input":"second","previous_response_id":id}).to_string(),
+    );
+    assert_eq!(second.status, 200, "{code}: {}", second.body);
+    assert_eq!(second.json()["usage"]["total_tokens"], 5);
+    let chat = http::post_to(
+        service.port,
+        CHAT_PATH,
+        Some(CLIENT_KEY),
+        &[],
+        r#"{"model":"fast","messages":[{"role":"user","content":"ordinary"}]}"#,
+    );
+    assert_eq!(chat.status, 200, "{code}: {}", chat.body);
+    let seen = mock.seen();
+    assert_eq!(
+        seen.iter().map(|call| call.path.as_str()).collect::<Vec<_>>(),
+        [RESPONSES_PATH, CHAT_PATH, CHAT_PATH, CHAT_PATH],
+        "{code}"
+    );
+    let history = upstream_body(&seen[2]);
+    let messages = history["messages"].to_string();
+    for value in ["first", "answer", "second"] {
+        assert!(messages.contains(value), "{code}: missing {value} in {messages}");
     }
+    assert!(!seen[2].body.contains(&id));
+    assert!(!seen[2].body.contains("upstream-private"));
+    service.wait_remaining(85);
+    let logs = attempts(&service, 3);
+    assert_eq!(logs.len(), 3, "{code}: {logs:?}");
+    assert!(logs.iter().all(|line| number(line, "charged") == 5), "{code}: {logs:?}");
+}
+
+#[test]
+fn native_wire_endpoint_absence_404_switches_inside_one_attempt_and_remembers() {
+    check_endpoint_absence(404);
+}
+
+#[test]
+fn native_wire_endpoint_absence_405_switches_inside_one_attempt_and_remembers() {
+    check_endpoint_absence(405);
+}
+
+#[test]
+fn native_wire_endpoint_absence_501_switches_inside_one_attempt_and_remembers() {
+    check_endpoint_absence(501);
 }
 
 #[test]

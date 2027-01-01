@@ -225,8 +225,14 @@ async fn limited(server: Served) -> Served {
 
 /// The answers of every case.
 async fn answers(document: &Value) -> Vec<Answer> {
+    answers_for(document, || AREAS.iter().copied().flatten()).await
+}
+
+async fn answers_for<'a, I>(document: &Value, cases: impl Fn() -> I) -> Vec<Answer>
+where
+    I: Iterator<Item = &'a Case>,
+{
     let operations = listed(document);
-    let cases = || AREAS.iter().copied().flatten();
     let mut answers = Vec::new();
     for case in cases() {
         let (_, method, _) = named(&operations, case);
@@ -490,14 +496,14 @@ fn a_case_calls_the_path_of_its_operation() {
 
 #[tokio::test]
 async fn planted_faults_are_reported_by_name() {
-    let api = committed();
-    let real = answers(&api).await;
-    // The report after `plant` has changed a copy of the document and of the answers;
-    // the first answer is the 200 of the pilot.
+    let mut api = committed();
+    // All planted faults use the release lookup. The full contract test calls every other route.
+    api["paths"].as_object_mut().unwrap().retain(|path, _| path == VERSION);
+    let real = answers_for(&api, || SERVER.iter().filter(|case| case.path == VERSION)).await;
     let report = |plant: fn(&mut Value, &mut Vec<Answer>), exempt: &[Exemption]| {
         let (mut api, mut answers) = (api.clone(), real.clone());
         plant(&mut api, &mut answers);
-        check(&api, &answers, &[exempt, &EXEMPT.concat()].concat())
+        check(&api, &answers, exempt)
     };
     assert_eq!(report(|_, _| {}, &[]), Vec::<String>::new());
     let wrong_type = report(|_, a| a[0].body = r#"{"latest_version":1}"#.into(), &[]);
