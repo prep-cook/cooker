@@ -67,7 +67,7 @@ impl XaiExecutor {
     /// the request, and so does an address on a private network unless xAI's base URL is on one.
     async fn download_content(&self, call: &MediaCall<'_>, url: &str) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
-        let base = media_base_url(credential, false);
+        let base = chat_base_url(credential);
         let usage = call.request.client.usage;
         // `HTTPStatusFromErrorOr(err, http.StatusBadGateway)`: a failed download is a 502 unless
         // the error carries its own status.

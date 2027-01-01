@@ -2,15 +2,14 @@
 
 use super::*;
 
-/// The base URL of a media request: the chat base URL, or for speech the compact one
-/// (`xaiSpeechRequestURL`), so an OAuth credential on the CLI chat proxy sends speech to the
-/// official API.
-pub(crate) fn media_base_url(credential: &crate::credential::Credential, speech: bool) -> String {
-    if speech {
-        compact_base_url(credential)
-    } else {
-        chat_base_url(credential)
-    }
+/// The URL of a media request. The CLI chat proxy of a sign-in has no speech, transcription or
+/// video extension, so those go to the official API (`xaiSpeechRequestURL`).
+pub(crate) fn media_url(credential: &crate::credential::Credential, path: &str) -> String {
+    let base = match path {
+        "/tts" | "/stt" | VIDEOS_EXTENSIONS => compact_base_url(credential),
+        _ => chat_base_url(credential),
+    };
+    endpoint(&base, path)
 }
 
 /// One media attempt's facts the upload rules and headers read.

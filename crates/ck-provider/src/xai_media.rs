@@ -43,7 +43,7 @@ use speech::{speech_model_unavailable, speech_voice};
 mod media_call;
 use media_call::MediaCall;
 mod video_content;
-pub(crate) use media_call::media_base_url;
+pub(crate) use media_call::media_url;
 #[path = "xai_deferred_contract.rs"]
 mod deferred_chat;
 
@@ -197,8 +197,8 @@ impl XaiExecutor {
         ))
     }
 
-    /// One media request on the chat base URL (speech: the compact base URL, as
-    /// `xaiSpeechRequestURL` picks it) with the plain xAI headers. A non-2xx answer is the
+    /// One media request on the chat base URL (speech and video extensions: the compact base URL,
+    /// as `xaiSpeechRequestURL` picks it) with the plain xAI headers. A non-2xx answer is the
     /// attempt's failure as `xaiStatusErr` reads it; an unknown voice (`xaiSpeechRequestError`)
     /// is the request's fault and neither rotates nor cools the credential.
     async fn media_send(
@@ -211,8 +211,7 @@ impl XaiExecutor {
     ) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
         let speech = kind == SendKind::Speech;
-        let compact = speech || matches!(kind, SendKind::Transcription(_));
-        let url = endpoint(&media_base_url(credential, compact), path);
+        let url = media_url(credential, path);
         crate::endpoint_url::new_request(&url)?;
         if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
             return Err(error);
