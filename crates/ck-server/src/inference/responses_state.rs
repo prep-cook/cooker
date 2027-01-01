@@ -205,6 +205,7 @@ pub(crate) fn begin(
                     Stored {
                         request: (request, request_records),
                         response: (response, response_records),
+                        answer: found.turn.local_id(),
                         producer: provenance::Producer {
                             provider: &found.provider,
                             credential: &found.credential,

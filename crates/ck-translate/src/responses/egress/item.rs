@@ -1,5 +1,6 @@
 use super::super::opaque::{SIGNS_NEXT, SIGNS_PREVIOUS};
 use super::*;
+use ck_provider::codec::identity::source_call;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
     pub(super) fn emit_item(
@@ -38,8 +39,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             doc.set(item, "type", Value::Text("message"))?;
         }
         if doc.member(item, "id")?.is_none() {
-            let id = doc.node(doc.required(x, "item_id")?)?.value;
-            doc.set(item, "id", id)?;
+            let prefix = ids::item_prefix(doc, item)?;
+            let id = ids::scoped_id(doc, x, "item_id", self.id, prefix)?;
+            doc.set_id(item, "id", id)?;
         }
         if !is(doc, item, "type", "compaction")? {
             doc.set(item, "status", Value::Text("in_progress"))?;
@@ -82,8 +84,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         }
         let separate = is(doc, at.item, "type", "message")?;
+        let custom = is(doc, node, "kind", "custom")?;
         let (item, mut index) = if separate {
-            call_item(doc, x)?
+            let prefix = if custom { "ctc_" } else { "fc_" };
+            let id = ids::scoped_id(doc, x, "tool_call_id", self.id, prefix)?;
+            call_item(doc, x, id)?
         } else {
             (at.item, at.index)
         };
@@ -95,7 +100,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             doc.append(output_node, at.item)?;
             index = position(doc, item)?;
         }
-        if is(doc, node, "kind", "custom")? {
+        if custom {
             doc.set(item, "type", Value::Text("custom_tool_call"))?;
         } else {
             doc.set(item, "type", Value::Text("function_call"))?;
@@ -106,27 +111,12 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 doc.transplant(target, value)?;
             }
         }
-        if let Some(source) = doc.member(x, "source")?
-            && let Some(ids) = doc.member(source, "ids")?
-        {
-            if separate {
-                // The source names its call identifier `id`; the call item has its own id.
-                if let Some(value) = doc.member(ids, "call_id")?.or(doc.member(ids, "id")?) {
-                    let target = doc.set(item, "call_id", Value::Null)?;
-                    doc.transplant(target, value)?;
-                }
-            } else {
-                for name in ["id", "call_id"] {
-                    if let Some(value) = doc.member(ids, name)? {
-                        let target = doc.set(item, name, Value::Null)?;
-                        doc.transplant(target, value)?;
-                    }
-                }
-            }
-        }
-        if doc.member(item, "call_id")?.is_none() {
-            let value = doc.node(doc.required(x, "tool_call_id")?)?.value;
-            doc.set(item, "call_id", value)?;
+        if let Some(value) = source_call(doc, x)? {
+            let target = doc.set(item, "call_id", Value::Null)?;
+            doc.transplant(target, value)?;
+        } else if doc.member(item, "call_id")?.is_none() {
+            let id = ids::scoped_id(doc, x, "tool_call_id", self.id, "call_")?;
+            doc.set_id(item, "call_id", id)?;
         }
         if !separate {
             return Ok(());
@@ -464,6 +454,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             if compaction && doc.member(attrs, "status")?.is_none() {
                 doc.remove(item, "status")?;
             }
+            // A late snapshot may supply an id only if no generated id was already published.
+            if self.mode == BodyMode::Streaming && matches!(doc.node(doc.required(item, "id")?)?.value, Value::Id(_)) {
+                doc.remove(attrs, "id")?;
+            }
             doc.merge(item, attrs)?;
         }
         if !compaction && (doc.member(item, "status")?.is_none() || is(doc, item, "status", "in_progress")?) {
@@ -531,12 +525,11 @@ fn split_call(doc: &Document, item: usize) -> Result<bool> {
 }
 
 /// Appends a function call output item for the call that `x` starts inside a message item.
-pub(super) fn call_item(doc: &mut Document, x: usize) -> Result<(usize, u64)> {
+pub(super) fn call_item(doc: &mut Document, x: usize, id: LocalId) -> Result<(usize, u64)> {
     let output = doc.required(doc.root(), "output")?;
     let item = doc.add(None, Value::Object)?;
     doc.append(output, item)?;
-    let id = doc.node(doc.required(x, "tool_call_id")?)?.value;
-    doc.set(item, "id", id)?;
+    doc.set_id(item, "id", id)?;
     doc.set(item, "status", Value::Text("in_progress"))?;
     doc.bind_origin(item, x, Some(CALL_ITEM))?;
     Ok((item, doc.children(output)?.count() as u64 - 1))

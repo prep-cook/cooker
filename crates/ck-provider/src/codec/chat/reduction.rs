@@ -4,6 +4,7 @@ use crate::codec::{
     document::{Document, Value},
     encode::{self, Encoder},
     event::{Kind, LocalId},
+    identity::{answer_id, source_call},
     pieces::Pieces,
     table::Table,
 };
@@ -33,6 +34,7 @@ pub struct Reduction {
     pieces: Pieces,
     tools: Table<Tool>,
     dense_tool_indexes: bool,
+    answer: Option<LocalId>,
     media: Table<media_events::Projection>,
     parts: citations::TextParts,
 }
@@ -44,14 +46,16 @@ impl Reduction {
             pieces: Pieces::new(owner)?,
             tools: Table::new(owner)?,
             dense_tool_indexes: false,
+            answer: None,
             media: Table::new(owner)?,
             parts: citations::TextParts::new(owner)?,
         })
     }
 
-    /// Number translated calls for a streaming Chat client, keeping the source keys for lookup.
-    pub fn with_dense_tool_indexes(mut self, enabled: bool) -> Self {
-        self.dense_tool_indexes = enabled;
+    /// Delivery names missing call ids for the client; reconciliation stays canonical.
+    pub fn for_client(mut self, answer: LocalId, streaming: bool) -> Self {
+        self.answer = Some(answer);
+        self.dense_tool_indexes = streaming;
         self
     }
 
@@ -167,21 +171,17 @@ impl Reduction {
         let server = doc.string_is(doc.required(root, "kind")?, "server")?;
         let legacy = doc.member(x, "chat_legacy")?.is_some();
         let source = doc.required(x, "source")?;
-        // A Responses source names the call by `call_id`; its `id` is the output item's. A provider
-        // call without its own id (Gemini) takes the canonical call id.
-        let provider = match doc.member(source, "ids")? {
-            Some(ids) => match doc.member(ids, "call_id")? {
-                Some(id) => Some(id),
-                None => doc.member(ids, "id")?,
-            },
-            None => None,
+        let provider = source_call(doc, x)?;
+        let canonical = provider.is_none();
+        let id = provider.map_or_else(|| doc.required(x, "tool_call_id"), Ok)?;
+        let issued = match self.answer {
+            Some(answer) if canonical => Some(answer_id("call_", answer, local_id(doc, id)?.ok_or(Error::Schema)?)?),
+            _ => None,
         };
-        let (id, canonical) = match provider {
-            Some(id) => (id, false),
-            None => (doc.required(x, "tool_call_id")?, true),
+        let local = match issued {
+            Some(id) => Some(id),
+            None => local_id(doc, id)?,
         };
-        // A provider id equal to another call's canonical id would make both calls ambiguous.
-        let local = local_id(doc, id)?;
         if local.is_some()
             && self
                 .tools
@@ -218,7 +218,10 @@ impl Reduction {
                 e.bytes(b",\"delta\":{\"tool_calls\":[{\"index\":")?;
                 e.unsigned(wire_index)?;
                 e.bytes(b",\"id\":")?;
-                doc.write(id, e)?;
+                match issued {
+                    Some(id) => e.string(id.as_str())?,
+                    None => doc.write(id, e)?,
+                }
                 e.bytes(b",\"type\":")?;
                 e.string(if custom { "custom" } else { "function" })?;
                 e.bytes(b",")?;

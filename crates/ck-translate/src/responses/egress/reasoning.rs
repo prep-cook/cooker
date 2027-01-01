@@ -1,6 +1,7 @@
 //! The message items of sources without native items: each waits until it has something to show,
 //! and reasoning is split out of it into its own item.
 use super::*;
+use ck_provider::codec::{identity::answer_id, media::local_id};
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
     /// Announces the pending message item when event `kind` gives it something to show ([`says`]).
@@ -144,20 +145,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     ) -> Result<(usize, u64)> {
         let doc = &mut self.document;
         let output_node = doc.required(doc.root(), "output")?;
-        let message = doc.required(at.item, "id")?;
-        let block = doc.unsigned(doc.required(at.x, "block_index")?)?;
-        let lease = encode::scratch(owner, |e| {
-            e.bytes(b"\"")?;
-            doc.write_contents(message, e)?;
-            e.bytes(b"_r")?;
-            e.unsigned(block)?;
-            e.bytes(b"\"")
-        })?;
-        let id = doc.import_json(owner, lease)?;
+        let index = doc.children(output_node)?.count() as u64 - u64::from(self.pending == Some(at.item));
+        let id = answer_id("rs_", self.id, local_id(b'r', index)?)?;
         let item = doc.add(None, Value::Object)?;
         doc.append(output_node, item)?;
-        doc.rename(id, "id")?;
-        doc.append(item, id)?;
+        doc.set_id(item, "id", id)?;
         doc.set(item, "type", Value::Text("reasoning"))?;
         doc.set(item, "status", Value::Text("in_progress"))?;
         doc.set(item, "summary", Value::Array)?;
@@ -165,7 +157,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             doc.detach(output_node, at.item)?;
             doc.append(output_node, at.item)?;
         }
-        let index = position(doc, item)?;
         let payload = encode::scratch(owner, |e| {
             e.bytes(b",\"output_index\":")?;
             e.unsigned(index)?;

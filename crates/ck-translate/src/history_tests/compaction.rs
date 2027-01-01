@@ -63,7 +63,8 @@ fn compaction_truncates_the_history_before_it() {
     let stored = rig.stored(Source::SignedCompaction, usize::MAX);
     let mut allocator = stored.allocator();
     let mut reader = rig.store.reader(stored.id(), 0).unwrap();
-    let projected = project(&mut owner, &mut doc, &mut allocator, &mut reader, CODEX_A);
+    let answer = ck_provider::codec::event::LocalId::new("resp_test").unwrap();
+    let projected = project(&mut owner, &mut doc, &mut allocator, &mut reader, CODEX_A, answer);
     assert!(
         matches!(projected, Err(ck_provider::codec::Error::Unsupported)),
         "{projected:?}"

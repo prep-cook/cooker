@@ -13,7 +13,7 @@ use ck_provider::codec::{
     Error, OwnedRequest, RequestView, Result,
     document::{Document, Value},
     encode,
-    event::Identity,
+    event::{Identity, LocalId},
     media::{Encoding, Registry},
     provenance::{self, Producer},
     table::Table,
@@ -26,6 +26,7 @@ pub struct Stored<'a> {
     pub request: (&'a Writer, &'a mut Reader),
     pub response: (&'a Writer, &'a mut Reader),
     pub producer: Producer<'a>,
+    pub answer: LocalId,
 }
 
 /// Publishes the expansion of `new` over `stored` into `target`, a fresh request stream, as
@@ -63,7 +64,7 @@ pub fn expand(target: &mut Writer, identity: Identity, new: OwnedRequest, stored
     let before = doc.children(messages)?.count();
     let (response, reader) = stored.response;
     let mut decoder = response.decoder_for(target)?;
-    super::project(target, &mut doc, &mut decoder, reader, stored.producer)?;
+    super::project(target, &mut doc, &mut decoder, reader, stored.producer, stored.answer)?;
     replayed(target, &doc, doc.children(messages)?.skip(before), x, &mut named)?;
     let first_new = input.first().copied();
     for &message in input.iter() {

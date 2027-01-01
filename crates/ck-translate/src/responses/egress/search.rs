@@ -52,16 +52,12 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             self.item_start(owner, at.node, output)?;
             let next = self.pending.ok_or(Error::Schema)?;
             let doc = &mut self.document;
-            let id = encode::scratch(owner, |e| {
-                e.bytes(b"\"msg_")?;
-                doc.write_contents(doc.required(at.x, "tool_call_id")?, e)?;
-                e.bytes(b"\"")
-            })?;
-            let id = doc.import_json(owner, id)?;
-            doc.transplant(doc.required(next, "id")?, id)?;
+            let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "msg_")?;
+            doc.set_id(next, "id", id)?;
         }
         let doc = &mut self.document;
-        let (item, _) = item::call_item(doc, at.x)?;
+        let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "ws_")?;
+        let (item, _) = item::call_item(doc, at.x, id)?;
         let list = doc.required(doc.root(), "output")?;
         let pending = self.pending.ok_or(Error::Schema)?;
         doc.detach(list, pending)?;

@@ -340,13 +340,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 return Err(Error::Unsupported);
             }
             let native = encode::scratch(owner, |e| doc.write(block, e))?;
-            // The item id follows the exchange's response id: `resp_<hex>` shows `cmp_<hex>`.
-            let mut response = String::new();
-            let mut chars = doc.chars(doc.required(doc.root(), "id")?)?;
-            while let Some(c) = chars.next_scalar()? {
-                response.push(c);
-            }
-            let id = format!("cmp_{}", response.strip_prefix("resp_").unwrap_or(&response));
+            let response = self.id.as_str();
+            let id = format!("cmp_{}", response.strip_prefix("resp_").unwrap_or(response));
             let carried = encode::scratch(owner, |e| {
                 e.bytes(b"{\"type\":\"compaction\",\"id\":")?;
                 e.string(&id)?;
@@ -357,6 +352,13 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             item = doc.import_json(owner, carried)?;
         } else {
             doc.detach(node, item)?;
+            if doc.member(item, "id")?.is_none() {
+                let index = doc.children(output_node)?.count() as u64;
+                let prefix = ids::item_prefix(doc, item)?;
+                let id =
+                    ck_provider::codec::identity::answer_id(prefix, self.id, codec::media::local_id(b'i', index)?)?;
+                doc.set_id(item, "id", id)?;
+            }
         }
         doc.append(output_node, item)?;
         Ok(())

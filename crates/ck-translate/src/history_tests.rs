@@ -51,11 +51,11 @@ fn history_returns_to_its_producer_unchanged() {
             Source::Gemini,
             GEMINI_A,
             To::Gemini,
-            // The call id is the canonical one the Responses client was shown.
+            // The call id must match what the Responses client saw.
             json!([{"role": "model", "parts": [
                 {"text": "think", "thought": true, "thoughtSignature": "GSIG=="},
                 {"text": "hi"},
-                {"functionCall": {"name": "f", "id": "t2", "args": {"a": 1}}, "thoughtSignature": "G2=="}
+                {"functionCall": {"name": "f", "id": "call_test_t2", "args": {"a": 1}}, "thoughtSignature": "G2=="}
             ]}]),
         ),
         (
@@ -66,7 +66,7 @@ fn history_returns_to_its_producer_unchanged() {
                 {"type": "thought", "signature": "GSIG==", "content": [{"type": "text", "text": "think"}]},
                 {"type": "model_output", "content": [{"type": "text", "text": "hi"}]},
                 {"type": "thought", "signature": "G2=="},
-                {"type": "function_call", "name": "f", "arguments": {"a": 1}, "call_id": "t2"}
+                {"type": "function_call", "name": "f", "arguments": {"a": 1}, "call_id": "call_test_t2"}
             ]),
         ),
         (

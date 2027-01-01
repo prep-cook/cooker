@@ -337,3 +337,62 @@ async fn scattered_stored_record_under_pressure_is_retryable() {
         std::task::Poll::Ready(Some(ck_stream::Read::Record(_)))
     ));
 }
+
+#[tokio::test]
+async fn retained_gemini_calls_match_results_and_replay_their_signature() {
+    use crate::flow::{Reply, StreamUpstream};
+
+    const MODEL: &str = "gemini-2.5-flash-lite";
+    let call = json!({"modelVersion":MODEL,"candidates":[{"content":{"role":"model","parts":[
+        {"functionCall":{"name":"lookup","args":{}},"thoughtSignature":"dGhvdWdodA=="}
+    ]},"finishReason":"STOP"}]});
+    let end = json!({"modelVersion":MODEL,"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}]});
+    let upstream = StreamUpstream::start([
+        Reply::json(call.to_string()),
+        Reply::json(call.to_string()),
+        Reply::json(end.to_string()),
+    ])
+    .await;
+    let rt = crate::testing::runtime(&format!(
+        "access: {{api-keys: [client]}}\napi-keys:\n  gemini:\n    - {{base-url: '{}', keys: [{{api-key: fixture}}]}}\n",
+        upstream.url()
+    )).await;
+    let mut body = json!({"model":MODEL,"input":"look it up"});
+    let mut ids = Vec::new();
+    for turn in 0..3 {
+        let request = Request::post("/v1/responses")
+            .header(AUTH.0, AUTH.1)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = crate::router(rt.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        if turn == 2 {
+            assert_eq!(answer["output"][0]["content"][0]["text"], "done");
+        } else {
+            let seed = answer["id"].as_str().unwrap().strip_prefix("resp_").unwrap();
+            let id = format!("call_{seed}_t0");
+            assert_eq!(answer["output"][1]["call_id"], id, "{answer}");
+            body = json!({"model":MODEL,"previous_response_id":answer["id"],"input":[{
+                "type":"function_call_output","call_id":id,"output":format!("result {turn}")
+            }]});
+            ids.push(id);
+        }
+    }
+    assert_ne!(ids[0], ids[1]);
+    let sent = upstream.captured();
+    let last: Value = serde_json::from_slice(&sent[2].body).unwrap();
+    for (i, id) in ids.into_iter().enumerate() {
+        let call = &last["contents"][2 * i + 1]["parts"][0];
+        assert_eq!(
+            call,
+            &json!({"functionCall":{"name":"lookup","args":{},"id":id},"thoughtSignature":"dGhvdWdodA=="})
+        );
+        assert_eq!(
+            last["contents"][2 * i + 2]["parts"][0]["functionResponse"],
+            json!({"name":"lookup","id":id,"response":{"result":format!("result {i}")}})
+        );
+    }
+}
