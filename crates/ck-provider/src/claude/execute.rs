@@ -27,6 +27,7 @@ use crate::codec::document::Document;
 use crate::codec::{self, BodyMode, Operation, RequestEgress, ResponseIngress, ValidatedRequest};
 use crate::exec::{CaptureEvent, ExecError, ResponseBody, UsageSink, encoding, streaming};
 use crate::format::Format;
+use crate::responses_compaction::request as summary_request;
 use ck_config::Config;
 use ck_stream::Writer;
 use futures_util::StreamExt;
@@ -202,14 +203,16 @@ impl ClaudeExecutor {
         streams: Streams<'_>,
         kimi: Option<(Delegation, &Arc<crate::kimi_replay::ReplayCache>)>,
     ) -> Result<Upstream<ClaudeIngress>, ExecError> {
-        let (doc, operation) = (
-            request.validated().view().document,
-            request.validated().view().operation,
-        );
+        let codec::RequestView {
+            document: doc,
+            operation,
+            ..
+        } = request.validated().view();
         let facts = Facts::of(doc).map_err(encoding)?;
         let tools = codec::anthropic::request_tools::client_tools(doc).map_err(encoding)?;
-        // The fence refuses a streamed compaction.
-        let stream = streaming(doc).map_err(encoding)?;
+        let summary = summary_request::summary_operation(doc).map_err(encoding)?;
+        let client_stream = streaming(doc).map_err(encoding)?;
+        let stream = client_stream && summary.is_none();
         let mut ctx = context(
             self,
             attempt,
@@ -226,13 +229,12 @@ impl ClaudeExecutor {
             replaying || kimi.is_some(),
         );
         let (original, translated) = upload(shape, attempt, request, streams.request, stream)?;
-        let original: &[u8] = &original;
-        let body = translated.as_deref().unwrap_or(original);
+        let body = translated.as_deref().unwrap_or(&original);
         let usage = request.client.usage;
         // Everything below reads the encoded or client body: the request document is freed
         // before the preparation copies and the wait for the upstream.
         request.validated.release();
-        let mut input = facts.client_input(&request.client, attempt, original, stream, compaction);
+        let mut input = facts.client_input(&request.client, attempt, &original, stream, compaction);
         let cache = kimi.filter(|_| !compaction).map(|(_, cache)| cache);
         let (rebuilt, scope, kimi_scope) = self.restore(&ctx, attempt, &request.client, &input, cache, replaying);
         let rebuilt_translated;
@@ -242,11 +244,14 @@ impl ClaudeExecutor {
             input.body = rebuilt;
             sent = &rebuilt_translated;
         }
-        // A foreign client's generation always streams upstream.
-        let upstream_stream = stream || (operation == Operation::Generate && facts.client_format != Format::Claude);
+        // Foreign generation streams except when it produces a complete summary.
+        let upstream_stream =
+            stream || (summary.is_none() && operation == Operation::Generate && facts.client_format != Format::Claude);
         let mut prepared = ctx.prepare_messages(&input, sent, body, upstream_stream).await?;
-        let ingress =
-            response_ingress(attempt, streams.response, operation, prepared.stream, kimi.is_some())?.with_tools(tools);
+        let summary =
+            summary.map(|operation| codec::summary::Summary::new(&ctx.upstream_model, client_stream, operation));
+        let ingress = response_ingress(attempt, streams.response, operation, &prepared, kimi.is_some(), summary)?
+            .with_tools(tools);
         if ctx.upstream_model != ctx.base_model {
             usage.upstream_model(&ctx.upstream_model);
         }

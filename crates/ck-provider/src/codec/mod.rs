@@ -71,6 +71,7 @@ pub mod responses;
 pub mod search;
 pub mod source;
 pub mod sse;
+pub(crate) mod summary;
 pub mod table;
 pub mod usage;
 pub mod video;

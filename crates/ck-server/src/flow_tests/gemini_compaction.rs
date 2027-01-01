@@ -343,8 +343,10 @@ async fn unsupported_compaction_requests_are_not_sent() {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         }
     }
-    let (status, body) = post(&rt, "/v1/responses/compact", json!({"model":MODEL,"input":"history"})).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for request in [json!({"model":MODEL,"input":"history"}), trigger(false)] {
+        let (status, body) = post(&rt, "/v1/responses/compact", request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
     assert_eq!(upstream.requests(), 0);
 }
 
@@ -429,3 +431,6 @@ async fn interactions_still_sends_only_user_text_for_compaction_generation() {
         assert!(body.get("system_instruction").is_none(), "{body}");
     }
 }
+
+#[path = "gemini_compaction/relays.rs"]
+mod relays;

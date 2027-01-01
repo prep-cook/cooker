@@ -1,54 +1,37 @@
 use ck_stream::Writer;
 
-use super::{BodyMode, Document, Error, Operation, Result, State, Value, usage};
-use crate::codec::{ResponseIngress, client_tools, responses::response::Ingress};
-use crate::responses_compaction as capsule;
+use super::{Document, Error, Result, State, Value, usage};
+use crate::codec::{client_tools, summary::Summary};
 
-pub(super) struct Summary {
-    pub(super) model: String,
-    pub(super) mode: BodyMode,
-}
-
-impl Summary {
-    pub(super) fn finish(self, owner: &mut Writer, state: &mut State, doc: &Document) -> Result<()> {
-        let root = doc.root();
-        super::super::object(doc, root)?;
-        if let Some(error) = doc.member(root, "error")? {
-            return state.upstream_error(owner, doc, error);
-        }
-        let reported = doc.member(root, "usageMetadata")?;
-        let Some(text) = text(doc)? else {
-            if let Some(reported) = reported {
-                state.start(owner, doc)?;
-                state.usage(owner, doc, reported)?;
-            }
-            return Err(Error::Truncated);
-        };
-        let capsule = capsule::seal(&text, &self.model).map_err(|_| Error::Schema)?;
-        let mut response = Ingress::new(
-            owner,
-            state.identity,
-            Operation::Generate,
-            self.mode,
-            crate::gemini::MAX_LINE as u64,
-        )?;
-        if let Some(reported) = reported {
-            let native = super::super::mapped(owner, |e| doc.write(reported, e))?;
-            response = response.with_final_usage(Box::new(move |emitter, owner| {
-                usage::emit(emitter, owner, &native, true)
-            }));
-        }
-        // The Responses ingress owns the stream from here, including any error while publishing.
-        state.terminal = true;
-        if self.mode == BodyMode::Streaming {
-            for chunk in capsule::stream_chunks(&self.model, &capsule, None) {
-                response.advance(owner, &chunk)?;
-            }
-        } else {
-            response.advance(owner, &capsule::response(&self.model, &capsule, None))?;
-        }
-        response.finish(owner)
+pub(super) fn finish(summary: Summary, owner: &mut Writer, state: &mut State, doc: &Document) -> Result<()> {
+    let root = doc.root();
+    super::super::object(doc, root)?;
+    if let Some(error) = doc.member(root, "error")? {
+        return state.upstream_error(owner, doc, error);
     }
+    let reported = doc.member(root, "usageMetadata")?;
+    let Some(text) = text(doc)? else {
+        if let Some(reported) = reported {
+            state.start(owner, doc)?;
+            state.usage(owner, doc, reported)?;
+        }
+        return Err(Error::Truncated);
+    };
+    let native = reported
+        .map(|n| super::super::mapped(owner, |e| doc.write(n, e)))
+        .transpose()?;
+    summary.publish(
+        owner,
+        state.identity,
+        &mut state.terminal,
+        &text,
+        move |emitter, owner| {
+            if let Some(native) = native {
+                usage::emit(emitter, owner, &native, true)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Only a complete final answer can replace the history. Thoughts alone are not that answer.

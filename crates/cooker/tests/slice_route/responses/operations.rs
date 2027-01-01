@@ -213,10 +213,10 @@ fn responses_compact_classifies_availability_client_and_transient_faults() {
 }
 
 #[test]
-fn responses_compact_claude_signed_item_replays_on_generation() {
+fn a_claude_relay_summarizes_and_still_reads_the_items_of_claude() {
     const CLAUDE: &str = "claude-sonnet-4-5-20250929";
     let mock = Mock::start(vec![
-        Reply::Json(200, r#"{"id":"msg_c","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"compaction","content":"summary","signature":"sig-c"}],"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"compaction","input_tokens":9,"output_tokens":3}]}}"#.into()),
+        Reply::Json(200, r#"{"id":"msg_c","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"A summary."}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":9,"output_tokens":3}}"#.into()),
         Reply::Sse {
             events: [
                 r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}"#,
@@ -238,7 +238,14 @@ fn responses_compact_claude_signed_item_replays_on_generation() {
     let compact = compact.json();
     let item = &compact["output"][0];
     assert_eq!(item["type"], "compaction");
-    assert!(item["encrypted_content"].is_string());
+    assert!(
+        item["encrypted_content"]
+            .as_str()
+            .unwrap()
+            .starts_with("cpa-ag-compact-v1:")
+    );
+    let item = json!({"type":"compaction","encrypted_content":
+        "ck.anthropic-compaction.v1.eyJ0eXBlIjoiY29tcGFjdGlvbiIsImNvbnRlbnQiOiJzdW1tYXJ5Iiwic2lnbmF0dXJlIjoic2lnLWMifQ"});
     let replay = json!({"model":"fast","max_output_tokens":5,"input":[
         {"role":"user","content":"before"}, item, {"role":"user","content":"after"}
     ]});
@@ -252,7 +259,7 @@ fn responses_compact_claude_signed_item_replays_on_generation() {
         "{:?}",
         seen.iter().map(|r| &r.path).collect::<Vec<_>>()
     );
-    assert_eq!(upstream_body(&seen[0])["compaction"], json!({"type":"summarize"}));
+    assert!(upstream_body(&seen[0]).get("compaction").is_none());
     let follow = upstream_body(&seen[1]);
     assert_eq!(
         follow["messages"][0]["content"][0],

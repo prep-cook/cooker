@@ -142,6 +142,48 @@ impl Executors {
         }
     }
 
+    /// Prepares Responses compaction before the attempt is fenced for its upstream protocol.
+    pub fn prepare_compaction(
+        &self,
+        owner: &mut ck_stream::Writer,
+        request: &mut crate::codec::OwnedRequest,
+        credential: &crate::credential::Credential,
+    ) -> crate::codec::Result<bool> {
+        use crate::responses_compaction::request::{self as compaction, Route};
+
+        let route = match credential.provider.as_str() {
+            gemini_exec::PROVIDER => Route::Gemini,
+            "claude"
+                if credential
+                    .attributes
+                    .get("auth_kind")
+                    .is_some_and(|kind| kind == "apikey")
+                    && credential
+                        .attributes
+                        .get("api_key")
+                        .is_some_and(|key| !key.trim().is_empty() && !key.contains("sk-ant-oat"))
+                    && !crate::tokens::first_party(self.claude.base_url_for(credential)) =>
+            {
+                Route::Summary {
+                    native_items: !openai_compat::deepseek_host(self.claude.base_url_for(credential)),
+                }
+            }
+            // There is no preflight signal for relay compaction. Only a known unsupported host
+            // bypasses the native request.
+            provider
+                if openai_compat::handles(provider)
+                    && credential
+                        .attributes
+                        .get("base_url")
+                        .is_some_and(|base| openai_compat::deepseek_host(base.trim())) =>
+            {
+                Route::Summary { native_items: false }
+            }
+            _ => Route::Native,
+        };
+        compaction::prepare(owner, request, route)
+    }
+
     /// Re-fences the client view for this attempt's destination (the
     /// server closes the client fence against `ClientCapability` first).
     pub fn refence<'a>(

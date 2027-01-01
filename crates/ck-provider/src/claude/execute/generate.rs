@@ -38,10 +38,11 @@ pub(super) fn response_ingress(
     attempt: &Attempt<'_>,
     owner: &mut Writer,
     operation: Operation,
-    streamed: bool,
+    prepared: &Prepared,
     kimi: bool,
+    summary: Option<codec::summary::Summary>,
 ) -> Result<Ingress, ExecError> {
-    let mode = if streamed {
+    let mode = if prepared.stream {
         BodyMode::Streaming
     } else {
         BodyMode::Buffered
@@ -50,6 +51,10 @@ pub(super) fn response_ingress(
     let mut ingress = Ingress::new(owner, attempt.identity, operation, mode, limit).map_err(encoding)?;
     if kimi && !attempt.model.trim().is_empty() {
         ingress.set_model(attempt.model.to_owned());
+    }
+    if let Some(summary) = summary {
+        summary_request::check_summary_upload(prepared.body.as_bytes())?;
+        ingress = ingress.with_summary(summary);
     }
     Ok(ingress)
 }

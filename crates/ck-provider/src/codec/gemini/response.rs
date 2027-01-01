@@ -43,7 +43,7 @@ pub struct Ingress {
     framing: Framing,
     last_array: Option<usize>,
     state: State,
-    summary: Option<summary::Summary>,
+    summary: Option<codec::summary::Summary>,
     closed: bool,
 }
 /// `google.rpc.Code` names and the HTTP status each stands for.
@@ -236,7 +236,11 @@ impl Ingress {
 
     /// A local summary still consumes the upstream's buffered Gemini body.
     pub(crate) fn with_summary(mut self, model: String, mode: BodyMode) -> Self {
-        self.summary = Some(summary::Summary { model, mode });
+        self.summary = Some(codec::summary::Summary {
+            model,
+            mode,
+            operation: Operation::Generate,
+        });
         self
     }
 
@@ -334,7 +338,7 @@ impl codec::ResponseIngress for Ingress {
                         self.json.take().ok_or(Error::Closed)?,
                     )?;
                     if let Some(summary) = self.summary.take() {
-                        return summary.finish(owner, &mut self.state, &doc);
+                        return summary::finish(summary, owner, &mut self.state, &doc);
                     }
                     self.state.body(owner, &doc)?;
                 }
