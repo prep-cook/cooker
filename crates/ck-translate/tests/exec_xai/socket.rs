@@ -563,3 +563,21 @@ impl Captured {
         self.0.lock().unwrap().clone()
     }
 }
+
+#[tokio::test]
+async fn grok_multi_search_reaches_a_responses_socket() {
+    let body = multi_search::FIXTURE;
+    let frames = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(str::to_owned)
+        .collect();
+    let upstream = XaiSocket::start([Act::send(frames)]).await;
+    let exchange = Exchange::new(upstream.credential(), "grok-4.7", "/v1/responses");
+    let streams = Streams::new();
+    let executor = XaiExecutor::with_client(wreq::Client::new());
+    let (result, published, mut owner) = turn(&streams, &exchange, &executor, multi_search::REQUEST).await;
+    result.unwrap();
+    assert_eq!(published.terminal, Some(Terminal::Done));
+    multi_search::assert_responses(&streams, &mut owner, body, BodyMode::Streaming);
+}

@@ -296,6 +296,8 @@ mod failures;
 mod flow;
 #[path = "exec_xai/heap.rs"]
 mod heap;
+#[path = "exec_xai/multi_search.rs"]
+mod multi_search;
 #[path = "exec_xai/parity.rs"]
 mod parity;
 #[path = "exec_xai/replay.rs"]
