@@ -170,7 +170,7 @@ impl Events {
     fn advance(&mut self, owner: &mut Writer, mut bytes: &[u8]) -> codec::Result<()> {
         while let Some(end) = bytes.iter().position(|b| *b == b'\n') {
             if self.line.len() + end > MAX_LINE {
-                return self.inner.fail(owner, 500, "upstream");
+                return self.decode_failed(owner, 500, codec::Error::EventTooLarge);
             }
             self.line.extend_from_slice(&bytes[..end]);
             bytes = &bytes[end + 1..];
@@ -178,15 +178,12 @@ impl Events {
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-            let more = self.line_in(owner, &line)?;
+            self.line_in(owner, &line)?;
             line.clear();
             self.line = line;
-            if !more {
-                return Ok(());
-            }
         }
         if self.line.len() + bytes.len() > MAX_LINE {
-            return self.inner.fail(owner, 500, "upstream");
+            return self.decode_failed(owner, 500, codec::Error::EventTooLarge);
         }
         self.line.extend_from_slice(bytes);
         Ok(())
@@ -197,13 +194,11 @@ impl Events {
     /// the apply_patch bridge refuses the cut response and its 408 otherwise.
     fn finish(&mut self, owner: &mut Writer) -> codec::Result<()> {
         let line = std::mem::take(&mut self.line);
-        if !line.is_empty() && !self.line_in(owner, &line)? {
-            return Ok(());
+        if !line.is_empty() {
+            self.line_in(owner, &line)?;
         }
-        if let Some(pending) = self.pending.take()
-            && !self.emit(owner, pending)?
-        {
-            return Ok(());
+        if let Some(pending) = self.pending.take() {
+            self.emit(owner, pending)?;
         }
         self.fail(owner, 408, "upstream")
     }
@@ -217,23 +212,25 @@ impl Events {
         self.inner.fail(owner, status, scope)
     }
 
-    /// One upstream line (Go's scanner loop); false once a failure ended the response.
-    fn line_in(&mut self, owner: &mut Writer, line: &[u8]) -> codec::Result<bool> {
+    fn decode_failed(&mut self, owner: &mut Writer, status: u16, error: codec::Error) -> codec::Result<()> {
+        self.inner.fail(owner, status, "upstream")?;
+        Err(error)
+    }
+
+    /// Gives the bridge one complete upstream line at a time.
+    fn line_in(&mut self, owner: &mut Writer, line: &[u8]) -> codec::Result<()> {
         if std::str::from_utf8(line).is_err() {
-            self.put(owner, line)?;
-            return Ok(true);
+            return self.put(owner, line);
         }
         if line.starts_with(b"event:") {
             return match self.pending.replace(line.to_vec()) {
                 Some(pending) => self.emit(owner, pending),
-                None => Ok(true),
+                None => Ok(()),
             };
         }
         let Some(rest) = line.strip_prefix(b"data:") else {
-            if let Some(pending) = self.pending.take()
-                && !self.emit(owner, pending)?
-            {
-                return Ok(false);
+            if let Some(pending) = self.pending.take() {
+                self.emit(owner, pending)?;
             }
             return self.emit(owner, line.to_vec());
         };
@@ -241,16 +238,14 @@ impl Events {
         self.bridge.remember_dispatcher_event(&event);
         let Some(event) = self.unfold(event) else {
             self.pending = None;
-            return Ok(true);
+            return Ok(());
         };
         let mut event = self.restorer.restore(event);
         if !self.alias.is_empty() {
             event = response::restore_web_search_name(event, &self.alias);
         }
-        if let Some(pending) = self.pending.take()
-            && !self.emit(owner, pending)?
-        {
-            return Ok(false);
+        if let Some(pending) = self.pending.take() {
+            self.emit(owner, pending)?;
         }
         self.emit(owner, [&b"data: "[..], &event].concat())
     }
@@ -288,13 +283,11 @@ impl Events {
         }
     }
 
-    /// `emitTranslatedLine`: the line through the apply_patch bridge, then to the ingress. A
-    /// bridge failure ends the response with Go's 502; false then.
-    fn emit(&mut self, owner: &mut Writer, line: Vec<u8>) -> codec::Result<bool> {
+    /// Feeds translated lines to the ingress without changing the completion boundary.
+    fn emit(&mut self, owner: &mut Writer, line: Vec<u8>) -> codec::Result<()> {
         let (lines, refused) = self.bridge.stream(&line);
         if refused.is_some() {
-            self.inner.fail(owner, 502, "upstream")?;
-            return Ok(false);
+            return self.decode_failed(owner, 502, codec::Error::Schema);
         }
         let last = lines.len().saturating_sub(1);
         for (i, out) in lines.iter().enumerate() {
@@ -309,7 +302,7 @@ impl Events {
                 self.put(owner, b"")?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// A data line after the bridge: an announced item is kept for a completion without

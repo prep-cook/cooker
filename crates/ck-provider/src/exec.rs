@@ -333,6 +333,8 @@ pub enum FailureScope {
     CredentialQuotaExhausted,
     /// Connection/transport lifecycle fault: may fail over, must not cool credentials.
     Transport,
+    /// A successful response could not be decoded here. Failover is allowed without cooling.
+    ResponseDecode,
 }
 
 /// Why cooker itself ended an exchange's stream. Retry decisions read this, never the message.
@@ -375,7 +377,7 @@ pub struct ExecError {
     pub upstream: bool,
     /// Set by [`Self::stream`] only.
     pub stream_failure: Option<StreamFailure>,
-    /// An upstream failure event’s detail and log identifiers, never used for routing.
+    /// An upstream failure event’s detail and log identifiers. Their values do not affect routing.
     pub reported_error: Option<Box<crate::reported_error::ReportedError>>,
 }
 

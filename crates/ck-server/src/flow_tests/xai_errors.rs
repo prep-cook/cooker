@@ -101,6 +101,29 @@ fn completed() -> Reply {
 }
 
 #[tokio::test]
+async fn a_patch_translation_failure_does_not_cool_its_account() {
+    let invalid = json!({"type":"response.output_item.added","output_index":0,"item":{
+        "type":"function_call","id":"item","call_id":"call","name":"apply_patch","arguments":1}});
+    let up = StreamUpstream::start([Reply::sse(format!("data: {invalid}\n\n")), completed()]).await;
+    let config = format!(
+        "access: {{api-keys: [demo-key]}}\napi-keys:\n  xai:\n    - {{name: one, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: {MODEL}}}]}}\n",
+        up.url()
+    );
+    let (rt, addr, server) = serving(&config).await;
+    let request = json!({"model":MODEL,"input":"hi","tools":[{"type":"custom","name":"apply_patch"}]});
+    let (status, failed) = post(addr, RESPONSES, request).await;
+    assert_eq!(
+        (status, &failed["error"]["message"]),
+        (502, &json!("Invalid boundary input"))
+    );
+    let (status, answer) = post(addr, RESPONSES, json!({"model":MODEL,"input":"hi"})).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(up.requests(), 2);
+    server.abort();
+    rt.finish_shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn xai_spending_limit_cools_the_account_and_fails_over() {
     for (status, hint, wait) in [(402, None, 1800), (403, Some("10"), 1800), (403, Some("2700"), 2700)] {
         let mut reply = Reply::status(status, "application/json", CREDITS);

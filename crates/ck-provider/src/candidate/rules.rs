@@ -81,6 +81,7 @@ impl Rules {
     }
 
     pub fn error_action(&self, c: &Credential, error: &ExecError) -> Action {
+        let can_cool = error.scope != FailureScope::ResponseDecode;
         let file_rules: Vec<_> = metadata(c, "request_scoped_errors")
             .and_then(Value::as_array)
             .into_iter()
@@ -115,6 +116,7 @@ impl Rules {
                     "continue-and-cooldown" => (false, true),
                     _ => continue,
                 };
+                let cooldown = cooldown && can_cool;
                 return Action {
                     matched: true,
                     stop,
@@ -127,7 +129,7 @@ impl Rules {
         Action {
             matched: false,
             stop: request,
-            cooldown: !crate::classify::skips_cooldown(error),
+            cooldown: can_cool && !crate::classify::skips_cooldown(error),
             force_cooldown: false,
         }
     }

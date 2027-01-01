@@ -122,7 +122,10 @@ impl TranscriptionIngress {
     fn report(&mut self, owner: &mut Writer, result: codec::Result<()>) -> codec::Result<()> {
         match result {
             Ok(()) | Err(Error::Storage(_) | Error::Closed) => result,
-            Err(_) => self.fail(owner, 502, "upstream"),
+            Err(error) => {
+                self.fail(owner, 502, "upstream")?;
+                Err(error)
+            }
         }
     }
 
