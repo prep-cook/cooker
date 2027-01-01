@@ -24,7 +24,7 @@ struct Calls<'a> {
     ordinal: u64,
 }
 
-/// No Responses destination counts tokens upstream: a count is refused at its fence.
+/// The Responses API itself has no token-count endpoint.
 pub fn validate(view: RequestView<'_>, destination: &str) -> Result<()> {
     if view.operation == Operation::CountTokens {
         return Err(Error::Unsupported);
