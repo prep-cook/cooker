@@ -49,6 +49,8 @@ A pull request that touches shipped code needs a new fragment. The shipped paths
 
 ## Releases
 
+Before pushing a release tag, [run the live check](docs/LIVE-CHECK.md).
+
 Pushing a tag such as `v<version>` makes [`release.yml`](.github/workflows/release.yml) run all CI lanes and push an amd64 and arm64 image candidate to `ghcr.io/prep-cook/cooker`. The draft records its digest and commit only after an anonymous pull, a matching clean amd64 build and a deployment rehearsal. Publishing needs an owner's approval. Then run `gh workflow run release.yml -f tag=v<version>` to recheck and promote that digest without rebuilding. A pre-release does not move `latest`.
 
 A new GitHub package starts private, so the first release run fails when it pulls the candidate without a login. An owner makes the package public once: open [the package](https://github.com/orgs/prep-cook/packages/container/package/cooker), then Package settings, Change visibility, Public. Then re-run the failed job.

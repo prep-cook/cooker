@@ -60,6 +60,12 @@ class Paths(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(lanes(path), {"check"})
 
+    def test_live_check_runs_the_script_tests(self):
+        for path in ("tools/live_check.py", "tools/live_check/checks.py", "tools/live_check_tool_cases.py",
+                     "tools/test_live_check.py"):
+            with self.subTest(path=path):
+                self.assertEqual(lanes(path), {"check"})
+
     def test_the_dependency_table_runs_the_check_lane(self):
         self.assertEqual(lanes("crates/AGENTS.md"), {"check"})
 
