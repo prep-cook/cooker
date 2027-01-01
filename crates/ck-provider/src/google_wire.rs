@@ -45,6 +45,15 @@ pub(crate) fn api_key(headers: &mut GoHeaders, key: &str) {
     }
 }
 
+/// Google's 404 for a model it withdrew, from everyone or from new users. Its list still names
+/// such a model. The name is the only free part of the opening words, which come in lower case.
+pub(crate) fn withdrawn(message: &str) -> bool {
+    message
+        .strip_prefix("this model models/")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(_, rest)| rest.starts_with("is no longer available"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Method, model_url};
