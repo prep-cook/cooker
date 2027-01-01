@@ -136,8 +136,8 @@ impl Egress {
         self.top = Some(merged(owner, self.top.as_ref(), &value, value.root(), &[])?);
         Ok(())
     }
-    /// Writes Gemini's own grounding, citation, safety and URL-context metadata; another
-    /// protocol's native payload has no Gemini shape and is dropped.
+    /// Writes Gemini's own metadata and the addresses of web citations. Another protocol's
+    /// remaining native payloads have no Gemini shape and are dropped.
     pub(super) fn annotation(
         &mut self,
         owner: &mut Writer,
@@ -148,6 +148,14 @@ impl Egress {
         let root = event.root();
         let x = event.required(root, "x_ck")?;
         if !native(event, x)? {
+            if kind == Kind::Annotation
+                && let Some(source) = event.member(x, "source")?
+                && super::super::is(event, source, "protocol", "responses")?
+                && super::super::is(event, root, "kind", "citation")?
+                && self.url_citation(owner, event, x)?
+            {
+                return Ok(());
+            }
             (self.diagnostic)(Diagnostic::UnsupportedEvent(kind));
             return Ok(());
         }
@@ -168,6 +176,46 @@ impl Egress {
             }
             None => self.top_field(owner, name, |e| event.write(value, e)),
         }
+    }
+    fn url_citation(&mut self, owner: &mut Writer, event: &Document, x: usize) -> Result<bool> {
+        let citation = event.required(event.root(), "value")?;
+        if !super::super::is(event, citation, "type", "url_citation")? {
+            return Ok(false);
+        }
+        let Some(url) = event.member(citation, "url")? else {
+            return Ok(false);
+        };
+        if !matches!(event.node(url)?.value, Value::String(_)) || event.string_is(url, "")? {
+            return Ok(false);
+        }
+        let slot = self.choice(event.unsigned(event.required(x, "choice_index")?)?, false)?;
+        let (body, parent) = if let Some(body) = &mut self.body {
+            (body, self.choices[slot].node.ok_or(Error::Schema)?)
+        } else {
+            let fields = &mut self.choices[slot].fields;
+            if fields.is_none() {
+                *fields = Some(mapped(owner, |e| e.bytes(b"{}"))?);
+            }
+            let fields = fields.as_mut().ok_or(Error::Schema)?;
+            let root = fields.root();
+            (fields, root)
+        };
+        let sources = match body.member(parent, "citationMetadata")? {
+            Some(node) => body.required(node, "citationSources")?,
+            None => {
+                let metadata = body.set(parent, "citationMetadata", Value::Object)?;
+                body.set(metadata, "citationSources", Value::Array)?
+            }
+        };
+        // Source indexes count characters within a part, not bytes in the answer.
+        let citation = mapped(owner, |e| {
+            e.bytes(b"{\"uri\":")?;
+            event.write(url, e)?;
+            e.bytes(b"}")
+        })?;
+        let citation = body.absorb(citation)?;
+        body.append(sources, citation)?;
+        Ok(true)
     }
     pub(super) fn usage(&mut self, owner: &mut Writer, event: &Document) -> Result<()> {
         let usage = event.required(event.root(), "usage")?;
