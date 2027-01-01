@@ -148,6 +148,7 @@ impl Execute for CopilotExecutor {
             non_streaming_limit: limit("max_non_streaming_output_tokens").filter(|n| *n > 0),
             messages: AnthropicCapability {
                 default_max_tokens: limit("outputTokenLimit"),
+                allow_missing_max_tokens: false,
                 budget,
                 count_fragments: false,
                 sampling: None,

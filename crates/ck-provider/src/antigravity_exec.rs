@@ -56,6 +56,7 @@ impl Capability for AntigravityCapability {
 /// thinking budget rules.
 const ANTHROPIC: AnthropicCapability = AnthropicCapability {
     default_max_tokens: None,
+    allow_missing_max_tokens: false,
     budget: Budget::Unknown,
     count_fragments: true,
     sampling: None,

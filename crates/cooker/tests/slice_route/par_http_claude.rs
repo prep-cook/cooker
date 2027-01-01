@@ -80,18 +80,18 @@ fn a_claude_code_request_reaches_the_upstream_byte_for_byte() {
     }
 }
 
-/// Messages and its count admit a body above the other routes' 64 MiB. A custom base URL has no
-/// token-counting endpoint, so an admitted count is answered with that refusal, not 413.
+/// Messages and its count admit a body above the other routes' 64 MiB.
 #[test]
 fn a_claude_body_above_64_mib_reaches_the_upstream() {
     const SIZE: usize = 70_000_000;
     let message = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
-    let mock = Mock::start(vec![Reply::Json(200, message.into())]);
+    let count = r#"{"input_tokens":9}"#;
+    let mock = Mock::start(vec![Reply::Json(200, message.into()), Reply::Json(200, count.into())]);
     let service = start_claude(&mock);
     let start = format!(r#"{{"model":"{MODEL}","messages":[{{"role":"user","content":"hi"}}]"#);
-    for (path, end, status, answer) in [
-        ("/v1/messages", r#","max_tokens":16}"#, "200", r#""id":"msg_1""#),
-        ("/v1/messages/count_tokens", "}", "400", "no token-counting endpoint"),
+    for (path, end, answer) in [
+        ("/v1/messages", r#","max_tokens":16}"#, r#""id":"msg_1""#),
+        ("/v1/messages/count_tokens", "}", r#""input_tokens":9"#),
     ] {
         let body = format!("{start}{}{end}", " ".repeat(SIZE - start.len() - end.len()));
         let head = format!(
@@ -105,10 +105,11 @@ fn a_claude_body_above_64_mib_reaches_the_upstream() {
         let _ = std::io::Write::write_all(&mut stream, head.as_bytes())
             .and_then(|()| std::io::Write::write_all(&mut stream, body.as_bytes()));
         let (head, reply) = http::read_message(&mut stream).expect("a response");
-        assert_eq!(&head[9..12], status, "{path}");
+        assert_eq!(&head[9..12], "200", "{path}");
         assert!(String::from_utf8_lossy(&reply).contains(answer), "{path}");
     }
     let seen = mock.seen();
-    assert_eq!(seen.len(), 1);
+    assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].path, "/v1/messages?beta=true");
+    assert_eq!(seen[1].path, "/v1/messages/count_tokens?beta=true");
 }

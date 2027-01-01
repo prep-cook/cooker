@@ -1,5 +1,4 @@
-//! Whether a Claude base URL is Anthropic's own origin, which alone serves `count_tokens`
-//! (there is no local estimate for other origins: no local tokenizer).
+//! Whether a Claude base URL is Anthropic's own origin.
 
 pub(crate) fn first_party(base: &str) -> bool {
     let authority = base
@@ -23,7 +22,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_exact_first_party_origin_counts_upstream() {
+    fn only_exact_anthropic_origin_is_first_party() {
         for url in [
             "https://api.anthropic.com",
             "HTTPS://API.ANTHROPIC.COM:443/",

@@ -156,12 +156,7 @@ async fn messages_responses_record_the_quota_snapshot() {
     let undecodable = answer(&executor, &credential, &cfg, &request(false), Delegation::default()).await;
     assert!(undecodable.map_or(true, |answer| answer.error.is_some()));
     assert_eq!(signal(&executor), "undecodable");
-    // A custom origin counts only for a delegation, and a count never observes.
-    let count = Delegation {
-        count_upstream: true,
-        ..Default::default()
-    };
-    answer(&executor, &credential, &cfg, &request(true), count)
+    answer(&executor, &credential, &cfg, &request(true), Delegation::default())
         .await
         .unwrap();
     assert_eq!(signal(&executor), "undecodable");

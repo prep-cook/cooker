@@ -137,11 +137,7 @@ impl<'a> Ctx<'a> {
         } else {
             attr("api_key").to_owned()
         };
-        let base_url = if attr("base_url").is_empty() {
-            exec.base_url.clone()
-        } else {
-            attr("base_url").trim_end_matches('/').to_owned()
-        };
+        let base_url = exec.base_url_for(credential).to_owned();
         let oauth_token = api_key.contains("sk-ant-oat");
         // claudeFingerprintProfileFromConfig: the credential's own value, else the key's.
         let own = Some(attr("fingerprint_profile"))

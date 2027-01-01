@@ -49,7 +49,7 @@ fn service(first: &Mock, second: &Mock, later: &Later) -> Service {
     service
 }
 
-fn selected(later: Later, expected: Option<(u64, u64)>) {
+fn selected(later: Later, attempt: u64, target: u64) {
     let first = Mock::start(vec![Reply::Json(404, ERROR.into())]);
     let status = match later {
         Later::GeminiUnavailable => 503,
@@ -99,10 +99,6 @@ fn selected(later: Later, expected: Option<(u64, u64)>) {
         "count selection: sends=1+1 statuses=404/{status} client=404 authorized_read={}",
         read.status
     );
-    let Some((attempt, target)) = expected else {
-        assert_eq!(read.status, 404);
-        return;
-    };
     assert_eq!(read.status, 200);
     let rows: Vec<serde_json::Value> = read.body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(rows.len(), 4);
@@ -118,15 +114,13 @@ fn selected(later: Later, expected: Option<(u64, u64)>) {
 
 #[test]
 fn retained_count_rejection_precedes_later_gemini_unavailability() {
-    selected(Later::GeminiUnavailable, Some((1, 1)));
+    selected(Later::GeminiUnavailable, 1, 1);
 }
 
 #[test]
 fn identical_count_rejections_record_only_the_second_selected_target() {
-    selected(Later::Kimi("stop"), Some((2, 1)));
-}
-
-#[test]
-fn identical_non_neutral_replacement_does_not_inherit_count_proof() {
-    selected(Later::Kimi("stop-and-cooldown"), None);
+    // A count cools no account, also where a rule asks for a cooldown.
+    for action in ["stop", "stop-and-cooldown"] {
+        selected(Later::Kimi(action), 2, 1);
+    }
 }

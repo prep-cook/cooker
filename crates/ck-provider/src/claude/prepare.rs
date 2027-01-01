@@ -406,7 +406,8 @@ impl<'a> Ctx<'a> {
         }
         // The fence admitted a limit a payload default rule might set (`payload_max_tokens`);
         // these rules saw the real body, and nothing guesses one when they did not set it.
-        if !rawjson::get(&body, "max_tokens").exists()
+        if self.first_party
+            && !rawjson::get(&body, "max_tokens").exists()
             && execute::payload_max_tokens(&self.payload_rules, &self.base_model, req.headers).is_some()
         {
             return Err(ExecError::local(400, FailureScope::Request, "max_tokens is required"));

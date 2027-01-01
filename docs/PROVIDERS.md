@@ -34,6 +34,10 @@ api-keys:
 
 For `base-url`, use the address before `/v1/messages` for `claude` and before `/v1beta` for `gemini` and `interactions`; keep the version path for `codex`, `xai`, `meta` and `openai-compatibility`; see [Vertex routing](#vertex-partner-models) for `vertex`.
 
+For a `claude` key, translated requests without an output limit use the configured or catalog limit for that model. With no known limit, an Anthropic-compatible endpoint decides whether to accept the request without `max_tokens`. Anthropic's own endpoint still requires a limit.
+
+Claude keys send token counts from Messages, Responses and Gemini clients to `<base-url>/v1/messages/count_tokens`. On an Anthropic-compatible endpoint, 404, 405 and 501 mean the account has no counting endpoint. Other errors retain their upstream status. Counting neither charges the client key nor cools the upstream key. A count that finds the account suspended still takes it out of use.
+
 `disabled: true` on an entry of any provider switches it off: its keys serve no new request, and a model that only they served leaves the model list. Requests already running finish.
 
 The Interactions client route (`/v1beta/interactions`) returns 501.

@@ -117,12 +117,6 @@ fn special_classifiers_match_go() {
     assert!(!is_refused_grant(502, "status 500: refresh_token_reused"));
     assert!(is_cloudflare(403, "<title>Just a moment...</title> cloudflare"));
     assert!(!is_cloudflare(503, "challenge-platform"));
-    let count_404 = upstream(404, "Not Found");
-    assert!(is_count_endpoint_missing(&count_404, "claude-x(high)"));
-    assert!(!is_count_endpoint_missing(
-        &upstream(404, r#"{"error":{"code":"model_not_found"}}"#),
-        "claude-x"
-    ));
     let mut empty = upstream(500, "");
     empty.body = Bytes::new();
     assert_eq!(error_text(&empty), "status 500");
@@ -211,23 +205,6 @@ fn only_the_plain_cloudflare_1010_refusal_cools_nothing() {
     ] {
         assert!(!skips_cooldown(&upstream(status, body)), "{status} {body}");
     }
-}
-
-#[test]
-fn a_bare_count_404_405_or_501_is_a_missing_endpoint() {
-    for status in [404, 405, 501] {
-        assert!(
-            is_count_endpoint_missing(&upstream(status, "nope"), "some-model"),
-            "{status}"
-        );
-        assert!(!is_count_endpoint_missing(
-            &upstream(status, r#"{"error":{"code":"model_not_found"}}"#),
-            "some-model"
-        ));
-    }
-    assert!(!is_count_endpoint_missing(&upstream(500, "nope"), "some-model"));
-    let challenge = upstream(405, "<script src=\"/cdn-cgi/challenge-platform/x\"></script>");
-    assert!(!is_count_endpoint_missing(&challenge, "some-model"));
 }
 
 /// Upstreams quote what the client sent in the text of a refusal, and validators send its JSON

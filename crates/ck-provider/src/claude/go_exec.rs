@@ -107,6 +107,10 @@ pub(super) async fn replay(test: &str, record: &Value) -> Result<Verdict, String
         count_upstream: kind == "count_tokens_upstream",
         ..Default::default()
     };
+    if kind == "count_tokens" && exchanges.is_empty() && !crate::tokens::first_party(executor.base_url_for(&credential))
+    {
+        return compatible_count_without_recording(&upstream, &executor, &credential, &cfg, &req).await;
+    }
     let api_key_identity = sends_as_cooker(&executor, &credential, &cfg, &req);
     let result = answer(&executor, &credential, &cfg, &req, delegation).await;
     drop(pins);
@@ -132,5 +136,34 @@ pub(super) async fn replay(test: &str, record: &Value) -> Result<Verdict, String
         Ok(Verdict::Matched)
     } else {
         Err(diffs.join("\n"))
+    }
+}
+
+// A recorded local count has no upstream response. Check the refusal when the endpoint lacks the route.
+async fn compatible_count_without_recording(
+    upstream: &Upstream,
+    executor: &ClaudeExecutor,
+    credential: &Credential,
+    cfg: &Config,
+    req: &ClientRequest,
+) -> Result<Verdict, String> {
+    upstream.script.lock().unwrap().replies.push_back(Some(Answer {
+        status: 404,
+        headers: Vec::new(),
+        body: Vec::new(),
+        end: End::Complete,
+    }));
+    let result = answer(executor, credential, cfg, req, super::Delegation::default()).await;
+    let script = upstream.script.lock().unwrap();
+    if matches!(script.seen.as_slice(), [sent] if sent.target == "/v1/messages/count_tokens?beta=true")
+        && result.as_ref().is_err_and(crate::pipeline::refused_local_count)
+    {
+        Ok(Verdict::Matched)
+    } else {
+        Err(format!(
+            "expected one count request and a refusal; sent {:?}, error {:?}",
+            script.seen,
+            result.err()
+        ))
     }
 }

@@ -322,9 +322,9 @@ async fn par_http2_routes_decode_before_selection() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Gemini action parsing and a compaction for a model without a known `max_tokens`.
+/// Gemini action parsing. A compaction for a model without a known `max_tokens` is sent without one.
 #[tokio::test(flavor = "multi_thread")]
-async fn par_http2_gemini_actions_and_compaction_refusals() {
+async fn par_http2_gemini_actions_and_a_compaction_without_a_limit() {
     let up = upstream(|sent, _| answer(&sent.body)).await;
     let service = serve(&claude(&up.url, &["fake-ok"]), 1000);
     let got = post(&service, "/v1beta/models/x", "{}").await;
@@ -336,10 +336,8 @@ async fn par_http2_gemini_actions_and_compaction_refusals() {
     assert_eq!(got.json()["error"]["status"], "NOT_FOUND", "{}", got.text);
     let service = serve(&friendly(&up.url, UNLISTED, true), 1000);
     let body = r#"{"model":"team/friendly","input":"x","stream":false}"#;
-    let got = post(&service, "/v1/responses/compact", body).await;
-    assert_eq!(got.status, 400, "{}", got.text);
-    assert!(got.text.contains("max_tokens is required"), "{}", got.text);
-    assert!(up.sent().is_empty());
+    post(&service, "/v1/responses/compact", body).await;
+    assert!(up.sent()[0].body["max_tokens"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]

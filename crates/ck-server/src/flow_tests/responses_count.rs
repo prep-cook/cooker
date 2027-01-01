@@ -25,7 +25,11 @@ async fn count(rt: Arc<Runtime>, model: &str) -> (StatusCode, Value) {
             {"role":"user","content":HISTORY[2]},
         ],
     });
-    let request = Request::post("/v1/responses/input_tokens")
+    post_count(rt, "/v1/responses/input_tokens", body).await
+}
+
+async fn post_count(rt: Arc<Runtime>, path: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::post(path)
         .header("authorization", "Bearer demo-key")
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
@@ -132,8 +136,94 @@ async fn claude_counts_responses_context() {
     }
 }
 
-// The native counter requires the official HTTPS origin. Keep that origin and pin its
-// connection to a listener that forwards only to the loopback mock.
+#[tokio::test]
+async fn compatible_claude_counts_each_protocol_without_charging_or_cooling() {
+    const MODEL: &str = "compatible-model";
+    const COUNT: &str = r#"{"input_tokens":31}"#;
+    const REFUSAL: &str = "this account has no token-counting endpoint";
+    const UNAUTHORIZED: &str = "fixture key rejected";
+    let upstream = StreamUpstream::start(
+        [401, 404, 405, 501]
+            .map(|status| Reply::status(status, "text/plain", UNAUTHORIZED))
+            .into_iter()
+            .chain((0..3).map(|_| Reply::json(COUNT))),
+    )
+    .await;
+    let entries = format!(
+        "api-keys:\n  claude:\n    - {{base-url: '{}/anthropic/', keys: [{{api-key: fixture}}], models: [{{name: {MODEL}}}]}}\n",
+        upstream.url()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (counts, writer, rt) = super::chat_rejection::configured_quota_runtime(&dir, &entries, "claude").await;
+    for (status, message) in [(401, UNAUTHORIZED), (400, REFUSAL), (400, REFUSAL), (400, REFUSAL)] {
+        let (got, body) = count(rt.clone(), MODEL).await;
+        assert_eq!(got, status, "{body}");
+        assert_eq!(body["error"]["message"], message);
+        assert_no_claude_cooldown(&rt);
+    }
+    assert_eq!(
+        count(rt.clone(), MODEL).await,
+        (
+            StatusCode::OK,
+            json!({"object":"response.input_tokens","input_tokens":31})
+        )
+    );
+    assert_eq!(
+        post_count(
+            rt.clone(),
+            "/v1/messages/count_tokens",
+            json!({"model":MODEL,"messages":[{"role":"user","content":HISTORY[0]}]})
+        )
+        .await,
+        (StatusCode::OK, json!({"input_tokens":31}))
+    );
+    assert_eq!(
+        post_count(
+            rt.clone(),
+            &format!("/v1beta/models/{MODEL}:countTokens"),
+            json!({"contents":[{"role":"user","parts":[{"text":HISTORY[0]}]}]})
+        )
+        .await,
+        (StatusCode::OK, json!({"totalTokens":31}))
+    );
+    let requests = upstream.captured();
+    assert_eq!(requests.len(), 7);
+    for captured in &requests {
+        assert_eq!(captured.method, "POST");
+        assert_eq!(captured.path, "/anthropic/v1/messages/count_tokens?beta=true");
+        let body: Value = serde_json::from_slice(&captured.body).unwrap();
+        assert_eq!(body["model"], MODEL);
+        assert!(
+            body["messages"][0]["content"].to_string().contains(HISTORY[0]),
+            "{body}"
+        );
+        assert!(body.get("max_tokens").is_none(), "{body}");
+    }
+    let body: Value = serde_json::from_slice(&requests[4].body).unwrap();
+    assert!(body["system"].to_string().contains(INSTRUCTIONS), "{body}");
+    assert_eq!(body["tools"][0]["name"], "lookup");
+    rt.finish_shutdown().await.unwrap();
+    writer.shutdown().await.unwrap();
+    assert_eq!(counts.used("key-2"), 0);
+}
+
+fn assert_no_claude_cooldown(rt: &Runtime) {
+    let selector = rt.control.selector().upstream();
+    for credential in rt.store.snapshot() {
+        assert!(
+            selector
+                .records(
+                    &credential.id,
+                    "claude",
+                    std::time::Instant::now(),
+                    std::time::SystemTime::now()
+                )
+                .is_empty()
+        );
+    }
+}
+
+// Keep the official HTTPS origin and pin its connection to the loopback mock.
 async fn claude_loopback(upstream: &StreamUpstream) -> (wreq::Client, tokio::task::JoinHandle<()>) {
     use btls::asn1::Asn1Time;
     use btls::bn::BigNum;

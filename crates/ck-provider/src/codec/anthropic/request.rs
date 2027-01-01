@@ -11,10 +11,10 @@ pub(super) mod thinking;
 
 #[derive(Clone, Default)]
 pub struct AnthropicCapability {
-    /// `max_tokens` for a generation request without one: the per-model setting, else the
-    /// model's output maximum (owner ruling 2026-11-15). `None` refuses such a request with
-    /// [`Error::MaxTokensRequired`].
+    /// The default output limit for a request that does not supply one.
     pub default_max_tokens: Option<u64>,
+    /// Whether the endpoint can decide the limit when the request and model supply none.
+    pub allow_missing_max_tokens: bool,
     /// Thinking support of the upstream model, not the client alias.
     pub budget: Budget,
     /// Whether the destination counts a tool result sent without its call.
@@ -104,8 +104,7 @@ impl AnthropicCapability {
 pub struct Egress {
     pub destination: &'static str,
     pub upstream_stream: bool,
-    /// The limit for a request without one; `None` leaves `max_tokens` out for the executor's
-    /// payload rules to set (the fence admitted the request).
+    /// The limit for a request without one. `None` leaves it to payload rules or the endpoint.
     pub default_max_tokens: Option<u64>,
 }
 impl Egress {

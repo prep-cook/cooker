@@ -317,14 +317,6 @@ pub fn compact_class(e: &ExecError) -> CompactClass {
     }
 }
 
-/// A count_tokens 404, 405 or 501 that names no model and is no Cloudflare challenge: the
-/// endpoint is missing, not the model.
-pub fn is_count_endpoint_missing(e: &ExecError, requested_model: &str) -> bool {
-    let base = ck_quota::upstream::canonical_model(requested_model);
-    let (status, text) = (go_status(e), error_text(e));
-    matches!(status, 404 | 405 | 501) && !is_cloudflare(status, &text) && !explicit_model_not_found(&text, base)
-}
-
 /// Executor-reported credential-wide quota (`IsCredentialScoped`).
 pub fn credential_scoped(e: &ExecError) -> bool {
     e.scope == FailureScope::CredentialQuotaExhausted || (e.scope == FailureScope::Credential && e.status == 429)

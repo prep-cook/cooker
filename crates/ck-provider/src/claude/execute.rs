@@ -56,12 +56,7 @@ impl Execute for ClaudeExecutor {
     type Ingress = ClaudeIngress;
 
     fn capability(&self, attempt: &Attempt<'_>) -> AnthropicCapability {
-        let base = attempt
-            .credential
-            .attributes
-            .get("base_url")
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.base_url);
+        let base = self.base_url_for(attempt.credential);
         endpoint_capability(attempt, base, &super::Settings::from_config(attempt.cfg))
     }
 
@@ -98,8 +93,7 @@ impl Execute for ClaudeExecutor {
 /// The `max_tokens` Messages gets for a request without one: the `model-catalog` override, else
 /// the `max_completion_tokens` of the model a Claude credential registered, else the catalog's
 /// for a Claude model, else the value a `requests.payload.default` rule sets for this model.
-/// `None` makes the fence refuse such a request, so the scheduler skips this candidate instead
-/// of sending a guessed value (owner ruling).
+/// With no default, the destination decides whether a limit is required.
 fn default_max_tokens(cfg: &Config, model: &str, headers: &http::HeaderMap) -> Option<u64> {
     known_max_tokens(cfg, model).or_else(|| payload_max_tokens(&crate::payload::Rules::of(cfg), model, headers))
 }
@@ -132,8 +126,9 @@ fn max_completion_tokens(info: &crate::registry::ModelInfo) -> Option<u64> {
 
 /// The `max_tokens` the payload default rules set on an empty Claude body for `model`: the
 /// fence's precheck, which cannot see the encoded body. A rule gated on body conditions may
-/// pass here and not match the request; `Ctx::prepare_messages` refuses that request before
-/// sending. A rule gated on the source protocol or the requested alias does not pass here.
+/// pass here and not match the request; preparation then refuses it for Anthropic, which
+/// requires a limit. A rule gated on the source protocol or the requested alias does not pass
+/// here.
 pub(super) fn payload_max_tokens(rules: &crate::payload::Rules, model: &str, headers: &http::HeaderMap) -> Option<u64> {
     if !rules.has_defaults() {
         return None;
@@ -155,7 +150,9 @@ pub(super) fn payload_max_tokens(rules: &crate::payload::Rules, model: &str, hea
 /// The catalog describes the model, not the tools hosted by a compatible endpoint.
 fn endpoint_capability(attempt: &Attempt<'_>, base: &str, settings: &super::Settings) -> AnthropicCapability {
     let mut policy = capability(attempt);
-    policy.web_search = crate::tokens::first_party(base)
+    let first_party = crate::tokens::first_party(base);
+    policy.allow_missing_max_tokens = !first_party;
+    policy.web_search = first_party
         || policy.web_search
             && super::compatible_native_tools(settings, attempt.credential, base.trim_end_matches('/'));
     policy
@@ -181,6 +178,7 @@ pub(crate) fn capability(attempt: &Attempt<'_>) -> AnthropicCapability {
     });
     AnthropicCapability {
         default_max_tokens,
+        allow_missing_max_tokens: false,
         budget: match budget {
             Some(Some(support)) => Budget::Supported {
                 support: Arc::new(support),

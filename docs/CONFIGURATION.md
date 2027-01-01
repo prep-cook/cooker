@@ -491,7 +491,7 @@ Every matching entry applies in file order, and a later one replaces an earlier 
 
 1. the `model-catalog` override;
 2. the `max_completion_tokens` of the model a Claude account offers, or of the Claude model in cooker's catalog;
-3. none. The destination refuses a request without a limit, the router skips that candidate, logs `candidate skipped` with `missing_setting=model-catalog default-max-tokens` at info level, and another candidate can still serve. When every candidate refuses, the client gets a 400 saying `max_tokens` is required. cooker never invents a value such as 1024.
+3. none. An [Anthropic-compatible endpoint](PROVIDERS.md#api-keys) receives the request without `max_tokens` and decides whether to accept it. For Anthropic's own endpoint, the router skips the candidate and logs `candidate skipped` with `missing_setting=model-catalog default-max-tokens` at info level. If every candidate refuses, cooker returns 400 with the message `max_tokens is required`. cooker never invents a limit.
 
 A limit the client sends is never changed, and token counts need none. A config change applies from the next request. A zero, negative or non-numeric value, or an empty `match`, refuses the config; a fractional number is truncated, as for every integer setting.
 

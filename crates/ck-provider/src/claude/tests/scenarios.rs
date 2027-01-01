@@ -242,21 +242,21 @@ async fn check_scenario(
     let req = scenario_request(scenario);
     let mut ctx = req.ctx(executor, &credential, &cfg);
     ctx.today = scenario["date"].as_str().unwrap().into();
-    if req.count && scenario["upstream"].is_null() && scenario["output"].is_array() {
-        // Counted locally by Go without an upstream request: no local tokenizer, so the
-        // destination without a token-counting endpoint refuses (Go's count in `output`).
-        assert!(!ctx.first_party, "{name}: Anthropic's origin counts upstream");
-        let counted = answer(executor, &credential, &cfg, &req, Delegation::default()).await;
-        let error = counted.err().expect("a refusal");
-        assert!(crate::pipeline::refused_local_count(&error), "{name}: count");
-        return;
-    }
     let prepared = if req.count {
         ctx.prepare_count(&req.input(), &req.body, &req.body).await
     } else {
         ctx.prepare_messages(&req.input(), &req.body, &req.body, req.stream)
             .await
     };
+    if req.count && scenario["upstream"].is_null() && scenario["output"].is_array() {
+        // The count has no recorded upstream bytes to compare. Check the configured rules instead.
+        let prepared = prepared.unwrap();
+        let body: Value = serde_json::from_str(&prepared.body).unwrap();
+        assert!(body["system"].to_string().contains("Configured count system"), "{body}");
+        assert_eq!(body["diagnostics"], serde_json::json!({"rule":true}));
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1, "{body}");
+        return;
+    }
     if scenario["upstream"].as_array().is_none_or(Vec::is_empty) {
         // Go failed before sending (thinking validation and the like).
         let error = prepared

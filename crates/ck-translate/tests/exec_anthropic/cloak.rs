@@ -240,22 +240,22 @@ async fn claude_code_requests_on_a_key_keep_the_clients_shape() {
     assert_eq!(recorder.0.lock().unwrap()[0].body.as_bytes(), bytes);
 }
 
-/// A shaped count away from Anthropic has no token-counting endpoint, so it is refused.
 #[tokio::test]
-async fn a_shaped_count_away_from_anthropic_is_refused() {
+async fn a_shaped_count_uses_the_compatible_endpoint() {
+    let upstream = StreamUpstream::start([Reply::json(r#"{"input_tokens":31}"#)]).await;
     let thinking = "Weighing every option in turn before answering. ".repeat(40);
     let assistant = json!({"role": "assistant", "content": [
         {"type": "thinking", "thinking": thinking, "signature": "c2lnbmVk"}, {"type": "text", "text": "ok"}]});
     let body = json!({"model": OPUS_4_7, "max_tokens": 4096, "messages": [{"role": "user", "content": "hi"},
         assistant, {"role": "user", "content": "more"}]});
+    let fixture = Fixture::with(oauth(), &upstream.url(), OPUS_4_7);
     let bytes = serde_json::to_vec(&body).unwrap();
-    let (fixture, _) = at("http://127.0.0.1:1", &oauth(), OPUS_4_7, &[]);
     let (started, _, _request) = fixture.anthropic(&bytes, Operation::CountTokens).await;
-    let new = started.err();
-    assert!(
-        new.as_ref().is_some_and(ck_provider::pipeline::refused_local_count),
-        "{new:?}"
-    );
+    started.unwrap().producer.await.unwrap().unwrap();
+    let (body, captured) = sent(&upstream);
+    assert_eq!(captured.path, "/v1/messages/count_tokens?beta=true");
+    assert_eq!(body["model"], OPUS_4_7);
+    assert!(body["messages"].to_string().contains("more"), "{body}");
 }
 
 /// The fence, the re-fence and the start accept a buffered generation the cloak may shape, and

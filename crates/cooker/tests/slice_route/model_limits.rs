@@ -124,12 +124,17 @@ fn a_thinking_budget_above_the_default_limit_is_lowered() {
 fn an_added_or_removed_account_changes_the_limit_without_a_restart() {
     let mock = Mock::start(Vec::new());
     let service = claude(&mock, "{name: house-haiku, alias: public}");
-    let refused = |when: &str| {
-        let reply = send(&service, "/v1/chat/completions", &chat("public"));
-        assert_eq!(reply.status, 400, "{when}: {}", reply.body);
-        assert!(reply.body.contains("max_tokens"), "{when}: {}", reply.body);
+    let unlimited = |when: &str| {
+        let body = sent(
+            &service,
+            &mock,
+            claude_answer(),
+            "/v1/chat/completions",
+            &chat("public"),
+        );
+        assert!(body["max_tokens"].is_null(), "{when}: {body}");
     };
-    refused("before the account");
+    unlimited("before the account");
     let account = json!({"type": "claude", "access_token": "fake-access", "refresh_token": "fake-refresh",
         "expired": "2099-01-01T00:00:00Z", "email": "a@example.invalid",
         "models": [{"name": "claude-haiku-4-5-20251001", "alias": "house-haiku"}]});
@@ -156,7 +161,7 @@ fn an_added_or_removed_account_changes_the_limit_without_a_restart() {
         .to_owned();
     let reply = account("DELETE", Some(&format!("\"{stored}\"")));
     assert_eq!(reply.status, 204, "{}", reply.body);
-    refused("after the account");
+    unlimited("after the account");
 }
 
 /// Listing a catalog model under a key keeps the catalog's effort levels.
