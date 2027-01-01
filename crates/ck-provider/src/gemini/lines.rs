@@ -151,31 +151,63 @@ pub(crate) fn antigravity_payloads(
         .filter_map(std::future::ready)
 }
 
-/// One scanned line with its non-terminal usage filtered, or a JSON payload split over
-/// several lines once they join (each later line trimmed and without `data:`,
-/// newline-separated) and the joined text parses; `pending` holds its start. A joined
-/// payload is one item with newlines in it, which a scanned line never has. Lines that end
-/// no pending payload are not validated again, so joining stays linear in the payload's size.
+/// Joins split payloads and filters non-terminal usage before a payload is used.
+/// An empty response envelope is metadata, not part of the answer.
 pub(crate) fn join_payload(pending: &mut Vec<u8>, line: &[u8]) -> Option<Bytes> {
     let filtered = sse::filter_sse_usage_metadata(line);
-    if pending.is_empty() {
-        return match sse::json_payload(&filtered) {
-            Some(payload) if !gj::valid(payload) => {
-                *pending = payload.to_vec();
-                None
-            }
-            _ => Some(Bytes::from(filtered)),
-        };
+    let frame = if pending.is_empty() {
+        if let Some(payload) = sse::json_payload(&filtered)
+            && !gj::valid(payload)
+        {
+            *pending = payload.to_vec();
+            return None;
+        }
+        filtered
+    } else {
+        let mut piece = crate::gostr::trim_space(&filtered);
+        if let Some(rest) = piece.strip_prefix(b"data:") {
+            piece = crate::gostr::trim_space(rest);
+        }
+        if !piece.is_empty() {
+            pending.push(b'\n');
+            pending.extend_from_slice(piece);
+        }
+        // A pending object can only become valid when a piece ends in `}`.
+        if !piece.ends_with(b"}") || !gj::valid(pending) {
+            return None;
+        }
+        std::mem::take(pending)
+    };
+    if let Some(payload) = sse::json_payload(&frame) {
+        let response = gj::get(payload, "response");
+        if matches!(response.raw(), [b'{', inner @ .., b'}'] if crate::gostr::trim_space(inner).is_empty())
+            && !gj::get(payload, "error").exists()
+        {
+            return None;
+        }
     }
-    let mut piece = crate::gostr::trim_space(&filtered);
-    if let Some(rest) = piece.strip_prefix(b"data:") {
-        piece = crate::gostr::trim_space(rest);
+    Some(Bytes::from(frame))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_payloads_skip_empty_envelopes_after_joining() {
+        let mut pending = Vec::new();
+        assert!(join_payload(&mut pending, br#"data: {"response": {"#).is_none());
+        assert!(join_payload(&mut pending, br#" }, "metadata": {}}"#).is_none());
+        assert!(pending.is_empty());
+        for payload in [
+            br#"data: {"response":{}, "error":{"code":429}}"#.as_slice(),
+            br#"data: {"response":{"promptFeedback":{"blockReason":"SAFETY"}}}"#,
+            br#"data: {"response":{"usageMetadata":{"totalTokenCount":5}}}"#,
+            br#"data: {"response":null}"#,
+            br#"data: {"response":[]}"#,
+            br#"data: {"candidates":[]}"#,
+        ] {
+            assert!(join_payload(&mut pending, payload).is_some(), "{payload:?}");
+        }
     }
-    if !piece.is_empty() {
-        pending.push(b'\n');
-        pending.extend_from_slice(piece);
-    }
-    // The pending text starts with `{` and its pieces are trimmed, so it can
-    // only become valid with a piece that ends in `}`.
-    (piece.ends_with(b"}") && gj::valid(pending)).then(|| Bytes::from(std::mem::take(pending)))
 }

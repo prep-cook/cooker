@@ -1,0 +1,5 @@
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"text": "43"}]}}],"usageMetadata": {"promptTokenCount": 16,"candidatesTokenCount": 2,"totalTokenCount": 110,"thoughtsTokenCount": 92},"modelVersion": "gemini-3.8-flash-tiered","responseId": "fixture-answer"},"traceId": "fixture-trace","metadata": {}}
+
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"thoughtSignature": "…","text": ""}]},"finishReason": "STOP"}],"usageMetadata": {"promptTokenCount": 16,"candidatesTokenCount": 2,"totalTokenCount": 110,"thoughtsTokenCount": 92},"modelVersion": "gemini-3.8-flash-tiered","responseId": "fixture-answer"},"traceId": "fixture-trace","metadata": {}}
+
+data: {"response": {},"traceId": "fixture-trace","metadata": {"safetySignals": {"introspectionVerdicts": {"results": [{"name": "prompt_injection_prefill","label": "prompt_injection","verdict": "NON_VIOLATIVE"},{"name": "prompt_injection_thought_generation","label": "prompt_injection_thought","verdict": "NON_VIOLATIVE"}]}}}}

@@ -11,6 +11,8 @@ use super::{CLIENT_KEY, UPSTREAM_KEY, WAIT, http};
 
 #[path = "par_tokens/antigravity.rs"]
 mod antigravity;
+#[path = "par_tokens/safety_trailer.rs"]
+mod safety_trailer;
 
 const MANAGEMENT_KEY: &str = "dummy-par-management";
 const BALANCE: u64 = 1_000_000;
@@ -98,21 +100,15 @@ fn usage_records(service: &Service) -> Vec<Value> {
     serde_json::from_value(reply.json()["records"].take()).unwrap()
 }
 
-fn request(case: &Case) -> Value {
-    let model = if case.family == "antigravity" {
-        case.model
-    } else {
-        "pub"
-    };
-    if case.path == COMPACT {
+fn request(path: &str, model: &str, stream: bool) -> Value {
+    if path == COMPACT {
         return json!({"model":model,"input":"hi"});
     }
-    if case.path == RESPONSES {
-        return json!({"model":model,"input":"hi","stream":case.stream,"max_output_tokens":100});
+    if path == RESPONSES {
+        return json!({"model":model,"input":"hi","stream":stream,"max_output_tokens":100});
     }
-    let mut body =
-        json!({"model":model,"max_tokens":100,"stream":case.stream,"messages":[{"role":"user","content":"hi"}]});
-    if case.path == CHAT && case.stream {
+    let mut body = json!({"model":model,"max_tokens":100,"stream":stream,"messages":[{"role":"user","content":"hi"}]});
+    if path == CHAT && stream {
         body["stream_options"] = json!({"include_usage":true});
     }
     body
@@ -147,7 +143,12 @@ fn run(case: &Case) -> Result<(), String> {
     script.push(case.reply.clone());
     let mock = Mock::start(script);
     let service = start(case.family, case.model, &mock);
-    let body = request(case).to_string();
+    let model = if case.family == "antigravity" {
+        case.model
+    } else {
+        "pub"
+    };
+    let body = request(case.path, model, case.stream).to_string();
     let reply = http::post_to(service.port, case.path, Some(CLIENT_KEY), &[], &body);
     if reply.status != 200 {
         return Err(format!("status {} {}", reply.status, reply.body));
