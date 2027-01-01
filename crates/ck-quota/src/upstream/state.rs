@@ -220,9 +220,11 @@ impl State {
                     .stated
                     .filter(|r| state.trust.bounded && *r > state.deadline)
                     .map_or(Some(at), |r| wall.checked_add(r - now));
+                let quota_exhausted = state.quota_kind.is_some_and(|kind| kind.exhausted);
                 let reason = match (model.is_empty() || state.credential, state.quota, state.status) {
                     (true, true, _) => "credential_quota".to_owned(),
                     (false, true, 429) => "quota".to_owned(),
+                    (false, true, 402 | 403) if quota_exhausted => "quota".to_owned(),
                     (false, true, _) => "cloudflare challenge".to_owned(),
                     (_, false, _) => state.error.clone(),
                 };
@@ -231,7 +233,7 @@ impl State {
                     auth_id: cid.to_owned(),
                     model: model.clone(),
                     forced: state.forced,
-                    quota_exhausted: state.quota_kind.is_some_and(|kind| kind.exhausted),
+                    quota_exhausted,
                     next_retry_after: Some(at),
                     quota: if state.quota {
                         Quota {

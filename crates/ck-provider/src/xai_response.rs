@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::exec::ExecError;
+use crate::exec::{ExecError, FailureScope};
 use crate::gostr::GoStr;
 use crate::json::{self as gj, Kind, Res};
 use crate::kimi_edit;
+use crate::reported_error::ReportedError;
 
 pub(crate) const FUNCTION: &str = "function";
 pub(crate) const CUSTOM: &str = "custom";
@@ -402,15 +403,21 @@ const FREE_USAGE_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
 /// retry runs) and free-tier exhaustion carries a 24-hour retry hint.
 pub(crate) fn status_error(status: u16, body: &[u8]) -> ExecError {
     let message = String::from_utf8_lossy(body).into_owned();
-    if body.is_empty() {
-        return crate::openai_compat::status_err(status, message).from_upstream();
-    }
-    if status == 403 && is_bad_credentials(body) {
-        return crate::openai_compat::status_err(401, message).from_upstream();
-    }
     let mut error = crate::openai_compat::status_err(status, message).from_upstream();
-    if status != 429 {
-        return error;
+    apply_status_error(&mut error, body);
+    error
+}
+
+/// Apply the provider's status policy without replacing the error's original body.
+pub(crate) fn apply_status_error(error: &mut ExecError, body: &[u8]) {
+    if normalize_refusal(error, body) {
+        return;
+    }
+    if error.status == 403 && is_bad_credentials(body) {
+        error.status = 401;
+    }
+    if error.status != 429 || body.is_empty() {
+        return;
     }
     let code = gj::get(body, "code").str().go_lower();
     let mut msg = gj::get(body, "error").str().go_lower();
@@ -423,7 +430,52 @@ pub(crate) fn status_error(status: u16, body: &[u8]) -> ExecError {
     {
         error.retry_after = Some(FREE_USAGE_COOLDOWN);
     }
-    error
+}
+
+/// Keep the received body for classification and capture. The client detail is separate.
+pub(crate) fn normalize_refusal(error: &mut ExecError, body: &[u8]) -> bool {
+    const CONTEXT_MARKER: &str = "[input_too_large]";
+    const SPENDING_LIMIT: &str = "personal-team-blocked:spending-limit";
+    match error.status {
+        400 => {
+            let message = ["error", "error.message", "message", "body.error", "body.error.message"]
+                .into_iter()
+                .map(|path| gj::get(body, path))
+                .filter(|field| field.kind == Kind::String)
+                .map(|field| field.str())
+                .find(|text| text.contains(CONTEXT_MARKER));
+            let Some(text) = message else { return false };
+            let message = token_counts(&text).map_or_else(
+                || text.into_owned(),
+                |(used, limit)| format!("prompt is too long: {used} tokens > {limit} maximum"),
+            );
+            let detail = serde_json::json!({"error": {
+                "type": "invalid_request_error", "code": "context_length_exceeded", "message": message,
+            }});
+            error.scope = FailureScope::Request;
+            error.reported_error = ReportedError::openai(&detail.to_string(), error.status);
+        }
+        402 | 403
+            if ["code", "error.code", "body.code", "body.error.code"]
+                .iter()
+                .any(|path| gj::get(body, path).str() == SPENDING_LIMIT) =>
+        {
+            error.scope = FailureScope::CredentialQuotaExhausted;
+            error.retry_after = error
+                .retry_after
+                .max(crate::upstream::rate_limit_delay(429, &error.headers))
+                .max(Some(Duration::from_secs(1800)));
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn token_counts(message: &str) -> Option<(u64, u64)> {
+    let counts = message.rsplit_once('(')?.1.split_once(')')?.0;
+    let (used, limit) = counts.split_once('>')?;
+    let tokens = |count: &str| count.trim().strip_suffix(" tokens")?.parse().ok();
+    Some((tokens(used)?, tokens(limit)?))
 }
 
 /// `isXAIBadCredentialsBody`.
