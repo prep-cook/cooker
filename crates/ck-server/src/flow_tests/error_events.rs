@@ -144,3 +144,71 @@ async fn an_event_leaves_out_a_time_it_cannot_represent() {
     assert_eq!((a.requests(), b.requests()), (1, 1));
     w.writer.shutdown().await.unwrap();
 }
+
+const STREAM_CHAT: &str = r#"{"model":"up-model","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+const INVALID_BOUNDARY: &str = "Invalid boundary input";
+
+async fn watched_one(up: &StreamUpstream, rule: &str) -> Watched {
+    let entries = format!(
+        "api-keys:\n  openai-compatibility:\n    - {{name: up-a, base-url: '{}/v1', keys: [{{api-key: key-a}}], models: [{{name: up-model}}]{rule}}}\n",
+        up.url()
+    );
+    watched_with(&entries, "up-a").await
+}
+
+#[tokio::test]
+async fn unreadable_answers_fail_without_cooling_the_account() {
+    let path = "/v1/chat/completions";
+    let rule =
+        ", request-scoped-errors: [{status: 502, match: ['Invalid boundary input'], action: continue-and-cooldown}]";
+    for (reply, request, rule) in [
+        (Reply::json("!"), BODY, ""),
+        (Reply::sse("data: !\n\n"), STREAM_CHAT, ""),
+        (Reply::sse("data: !\n\n"), STREAM_CHAT, rule),
+    ] {
+        let up = StreamUpstream::start([reply, Reply::json(charged_chat_reply())]).await;
+        let mut w = watched_one(&up, rule).await;
+        let (status, failed) = w.post(path, request).await;
+        assert_eq!((status, &failed["error"]["message"]), (502, &json!(INVALID_BOUNDARY)));
+        let event = w.event().expect("the failed attempt's event");
+        assert_eq!(
+            (&event["status_code"], &event["body"]),
+            (&json!(502), &json!(INVALID_BOUNDARY))
+        );
+        let credential = &w.rt.store.snapshot()[0];
+        let activity = w.rt.store.activity(&credential.id);
+        assert_eq!(
+            (activity.success, activity.failed, w.rt.store.stats().failure),
+            (0, 1, 1)
+        );
+        let (status, answer) = w.post(path, BODY).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(up.requests(), 2);
+        assert_eq!(event["auth_status"]["unavailable"], false);
+        w.writer.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn upstream_errors_and_early_eof_keep_their_cooldowns() {
+    let path = "/v1/chat/completions";
+    for (reply, request, expected) in [
+        (Reply::status(500, "application/json", BOOM), BODY, 500),
+        (
+            Reply::sse(
+                "event: error\ndata: {\"error\":{\"type\":\"server_error\",\"message\":\"upstream failure\"}}\n\n",
+            ),
+            STREAM_CHAT,
+            502,
+        ),
+        (Reply::sse(""), STREAM_CHAT, 502),
+    ] {
+        let up = StreamUpstream::start([reply]).await;
+        let w = watched_one(&up, "").await;
+        assert_eq!(w.post(path, request).await.0, expected);
+        let (status, answer) = w.post(path, BODY).await;
+        assert_eq!(status, 503, "{answer}");
+        assert_eq!(up.requests(), 1);
+        w.writer.shutdown().await.unwrap();
+    }
+}

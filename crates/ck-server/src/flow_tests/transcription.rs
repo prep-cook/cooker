@@ -241,16 +241,13 @@ async fn transcription_rejects_uploads_over_the_image_edit_body_limit() {
 #[tokio::test]
 async fn transcription_upstream_error_and_failover() {
     let orders = "routing: {providers: {order: [first, second]}}\n";
-    for refusal in [
-        Reply::status(429, "application/json", "{}"),
-        Reply::json(r#"{"text":"Incomplete"}"#),
+    for (failure, cooled) in [
+        (Reply::status(429, "application/json", "{}"), true),
+        (Reply::json(r#"{"text":"Incomplete"}"#), false),
     ] {
-        let first = StreamUpstream::start([refusal]).await;
-        let second = StreamUpstream::start([
-            Reply::json(REPLY),
-            Reply::status(400, "application/json", r#"{"error":"Bad audio"}"#),
-        ])
-        .await;
+        let bad_audio = || Reply::status(400, "application/json", r#"{"error":"Bad audio"}"#);
+        let first = StreamUpstream::start([failure, bad_audio()]).await;
+        let second = StreamUpstream::start([Reply::json(REPLY), bad_audio()]).await;
         let accounts = config(&[("first", &first), ("second", &second)], ACCESS);
         let (rt, addr, server) = serving(&format!("{accounts}{orders}")).await;
         let binary = FILE.repeat(5000);
@@ -261,7 +258,10 @@ async fn transcription_upstream_error_and_failover() {
         let error = send(addr, KEY, request("grok-stt")).await;
         assert_eq!(error.status(), 400);
         assert!(error.text().await.unwrap().contains("Bad audio"));
-        assert_eq!((first.requests(), second.requests()), (1, 2));
+        assert_eq!(
+            (first.requests(), second.requests()),
+            if cooled { (1, 2) } else { (2, 1) }
+        );
         server.abort();
         rt.finish_shutdown().await.unwrap();
     }

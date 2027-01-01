@@ -8,13 +8,14 @@
 //!
 //! The producer reads back the records the ingress publishes. A `done` record ends the stream
 //! with `Writer::finish(Done)`. An `error` record, from a decode failure or the upstream's own
-//! error event, ends it with `UpstreamError` and fails the attempt with the record's status
-//! and scope. A body error before `done` has the ingress publish the upstream failure
-//! (`ResponseIngress::fail`) and ends the stream with `UpstreamError` and the body error's
-//! scope. `Writer::cancelled` resolving (cancel, shutdown, expiry, eviction) stops reading. A
-//! panic drops the writer, which publishes `stream.producer_lost`, and a gateway defect ends
-//! the stream the same way. Nothing else ends a producer: cancel goes through the allocation
-//! handle in [`Started::stream`], never through task abort.
+//! error event, ends it with `UpstreamError` and fails the attempt with the record's status.
+//! A local decode failure is not evidence that the credential should cool. A body error before
+//! `done` has the ingress publish the upstream failure (`ResponseIngress::fail`) and ends the
+//! stream with `UpstreamError` and the body error's scope. `Writer::cancelled` resolving
+//! (cancel, shutdown, expiry, eviction) stops reading. A panic drops the writer, which publishes
+//! `stream.producer_lost`, and a gateway defect ends the stream the same way. Nothing else ends
+//! a producer: cancel goes through the allocation handle in [`Started::stream`], never through
+//! task abort.
 //!
 //! [`start`] bounds every attempt by `requests.upstream-timeouts`: the executor must return
 //! the upstream's headers within the header deadline, and the producer's body must deliver a
@@ -416,8 +417,8 @@ async fn until(delay: Option<Duration>) {
 /// Decides from one ingress call and the records it published whether the producer ends.
 ///
 /// - `done` published: the response is complete; input refused after it is not part of it.
-/// - `error` published: the upstream failed, with the record's status and scope, whether the
-///   ingress refused the input or accepted a native error event.
+/// - `error` published: the attempt failed. A local decode error, unlike an upstream
+///   failure, says nothing about the credential.
 /// - Storage failures end the stream as `storage` maps them.
 /// - A refusal or an ended input without a terminal record is a gateway defect.
 async fn settle(
@@ -441,13 +442,24 @@ async fn settle(
         Last::Error(decoded) => {
             writer.finish(Terminal::UpstreamError);
             Some(Err(match decoded {
-                Some(error) => ProducerFailure {
-                    error,
-                    protocol_error: step
-                        .ok()
-                        .and(protocol_error)
-                        .filter(|_| writer.cancelled().now_or_never() == Some(Terminal::UpstreamError)),
-                },
+                Some(mut error) => {
+                    // A reported failure can stop parsing too. EOF before the response's
+                    // completion boundary is still a cut stream, not a decode failure.
+                    if error.scope == FailureScope::Credential
+                        && error.reported_error.is_none()
+                        && step.is_err()
+                        && !(ended && matches!(step, Err(codec::Error::Truncated)))
+                    {
+                        error.scope = FailureScope::ResponseDecode;
+                    }
+                    ProducerFailure {
+                        error,
+                        protocol_error: step
+                            .ok()
+                            .and(protocol_error)
+                            .filter(|_| writer.cancelled().now_or_never() == Some(Terminal::UpstreamError)),
+                    }
+                }
                 None => defective().into(),
             }))
         }
