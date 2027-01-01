@@ -128,6 +128,16 @@ impl State {
             return Err(Error::Truncated);
         }
         self.start(owner, Some((doc, root)))?;
+        if self.compaction_trigger == Some(true) {
+            // The native compact is buffered, so it has no upstream lifecycle events.
+            self.emitter.emit(
+                owner,
+                Kind::Opaque,
+                Scope::default(),
+                |e| e.bytes(br#","name":"responses.response","format":"json","value":{"status":"in_progress"}"#),
+                |e| e.bytes(br#","source":{"protocol":"responses","event":"response.in_progress"}"#),
+            )?;
+        }
         let output = doc.required(root, "output")?;
         if !matches!(doc.node(output)?.value, Value::Array) {
             return Err(Error::Schema);

@@ -6,7 +6,8 @@
 //!   is the upload HTTP generation would send (shaped without `previous_response_id`, with
 //!   `store: false`) as one `response.create`. The connection keeps no transcript and no
 //!   response-id map; the reasoning replay cache applies exactly as for HTTP generation. A
-//!   `compaction_trigger` input item reaches xAI as received; xAI compacts.
+//!   `compaction_trigger` input item reaches xAI as received; the socket does not use the
+//!   HTTP compact endpoint.
 //! - Every upstream text frame goes to the attempt's ingress unchanged as one SSE `data:`
 //!   event, through the same xAI line rules (`xai_events`) as HTTP generation. The one
 //!   exception is the WebSocket mode's own terminal, `response.done`, which goes in as the

@@ -5,6 +5,20 @@ use crate::codec::{
     source::Span,
 };
 
+impl Ingress {
+    /// Projects a buffered native compact as a Responses generation, with item events for SSE.
+    pub(crate) fn compaction_trigger(
+        owner: &mut Writer,
+        identity: Identity,
+        limit: u64,
+        streaming: bool,
+    ) -> Result<Self> {
+        let mut ingress = Self::new(owner, identity, Operation::Generate, BodyMode::Buffered, limit)?;
+        ingress.state.compaction_trigger = Some(streaming);
+        Ok(ingress)
+    }
+}
+
 /// A buffered response body parsed as it arrives, so root `audio.data` and the `result` of an
 /// `image_generation_call` reach the stream in bounded chunks before the body ends; the
 /// rest of the body is validated at finish.
@@ -31,6 +45,9 @@ impl Buffered {
         })
     }
     pub(super) fn advance(&mut self, owner: &mut Writer, state: &mut State, bytes: &[u8]) -> Result<()> {
+        if state.compaction_trigger.is_some() {
+            return self.input.advance(owner, bytes);
+        }
         for bytes in bytes.chunks(8192) {
             self.input.advance(owner, bytes)?;
             self.collect(owner, state)?;
@@ -47,8 +64,21 @@ impl Buffered {
         // The payload string can only close in an advance, which collects it.
         self.input.finish()?;
         let doc = &mut self.input.document;
-        timestamp::normalize(doc, doc.root())?;
-        state.complete(owner, doc, doc.root())?;
+        let root = doc.root();
+        timestamp::normalize(doc, root)?;
+        if let Some(streaming) = state.compaction_trigger {
+            if !keep_compaction(doc, root)? {
+                // An unusable compact still owes its reported usage.
+                state.lifecycle(owner, doc, root)?;
+                return Err(Error::Schema);
+            }
+            doc.set(
+                root,
+                "object",
+                Value::Text(if streaming { "response" } else { "response.compaction" }),
+            )?;
+        }
+        state.complete(owner, doc, root)?;
         if let Some(observer) = &mut state.completed {
             observer(doc, doc.root());
         }
@@ -135,6 +165,22 @@ impl Buffered {
         }
         Ok(())
     }
+}
+
+/// The compact result replaces history with one item, not the upstream's other output.
+fn keep_compaction(doc: &mut Document, root: usize) -> Result<bool> {
+    let Some(output) = doc.member(root, "output")? else {
+        return Ok(false);
+    };
+    let mut found = false;
+    if matches!(doc.node(output)?.value, Value::Array) {
+        doc.retain_children(output, |doc, item| {
+            let keep = !found && is(doc, item, "type", "compaction")?;
+            found |= keep;
+            Ok(keep)
+        })?;
+    }
+    Ok(found)
 }
 
 fn start_audio(owner: &mut Writer, state: &mut State, doc: &Document, audio: usize) -> Result<()> {
