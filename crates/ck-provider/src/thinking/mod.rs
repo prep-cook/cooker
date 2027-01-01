@@ -17,7 +17,7 @@ mod summary;
 mod validate;
 mod wire;
 
-pub(crate) use validate::wire_level;
+pub(crate) use validate::{WIRE_LEVELS, wire_level};
 pub(crate) use wire::{normalize_after_payload_rules, normalize_wire_efforts};
 
 pub use apply::*;
@@ -247,15 +247,9 @@ pub fn parse_special_suffix(raw: &str) -> Option<Mode> {
 /// `ParseLevelSuffix`: one of the discrete effort levels.
 pub fn parse_level_suffix(raw: &str) -> Option<&'static str> {
     match raw.go_lower().as_str() {
-        "minimal" => Some(LEVEL_MINIMAL),
-        "low" => Some(LEVEL_LOW),
-        "medium" => Some(LEVEL_MEDIUM),
-        "high" => Some(LEVEL_HIGH),
-        "xhigh" => Some(LEVEL_XHIGH),
-        "max" => Some(LEVEL_MAX),
         "ultra" => Some("ultra"),
         "persistent" => Some("persistent"),
-        _ => None,
+        level => WIRE_LEVELS[1..].iter().copied().find(|&wire| wire == level),
     }
 }
 

@@ -15,14 +15,6 @@ use crate::flow::{self, Protocol};
 use crate::http::body_limit::Limit;
 use axum::response::Response;
 
-use crate::http::respond;
-
-/// gin `GetRawData` failure: 400 `Invalid request: ...`.
-pub fn read_failed(rejection: &BytesRejection) -> Response {
-    let (status, reason) = read_error(rejection);
-    respond::error_detail(status, &format!("Invalid request: {reason}"), "invalid_request_error")
-}
-
 /// The status and text for a failed body read: Go's `HTTPStatusFromErrorOr(err, 400)`
 /// and `err.Error()`, which is 413 for the configured body limit.
 pub(crate) fn read_error(rejection: &BytesRejection) -> (u16, String) {

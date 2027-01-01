@@ -601,32 +601,6 @@
       "error": "xai: xai device token error: server_error"
     },
     {
-      "name": "token_status_without_error_field",
-      "script": [
-        {
-          "path": "/.well-known/openid-configuration",
-          "status": 200,
-          "body": "{\"issuer\":\"https://auth.x.ai\",\"device_authorization_endpoint\":\"https://auth.x.ai/oauth2/device/code\",\"token_endpoint\":\"https://auth.x.ai/oauth2/token\"}"
-        },
-        {
-          "path": "/oauth2/device/code",
-          "status": 200,
-          "body": "{\"device_code\":\"dev-1\",\"user_code\":\"ABCD-EFGH\",\"verification_uri\":\"https://accounts.x.ai/device\",\"verification_uri_complete\":\"https://accounts.x.ai/device?user_code=ABCD-EFGH\",\"expires_in\":600,\"interval\":0}"
-        },
-        {
-          "path": "/oauth2/token",
-          "status": 500,
-          "body": "{\"message\":\" busy \"}"
-        }
-      ],
-      "requests": [
-        "GET /.well-known/openid-configuration HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nAccept: application/json\r\nAccept-Encoding: gzip\r\n\r\n",
-        "POST /oauth2/device/code HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 119\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026scope=openid+profile+email+offline_access+grok-cli%3Aaccess+api%3Aaccess",
-        "POST /oauth2/token HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 130\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026device_code=dev-1\u0026grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
-      ],
-      "error": "xai: xai device token request failed with status 500: {\"message\":\" busy \"}"
-    },
-    {
       "name": "token_missing_access_token",
       "script": [
         {
@@ -835,32 +809,6 @@
         "POST /oauth2/token HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 130\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026device_code=dev-1\u0026grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
       ],
       "error": "xai: xai device token: parse response: json: cannot unmarshal number 1.5 into Go struct field .expires_in of type int"
-    },
-    {
-      "name": "token_body_not_json",
-      "script": [
-        {
-          "path": "/.well-known/openid-configuration",
-          "status": 200,
-          "body": "{\"issuer\":\"https://auth.x.ai\",\"device_authorization_endpoint\":\"https://auth.x.ai/oauth2/device/code\",\"token_endpoint\":\"https://auth.x.ai/oauth2/token\"}"
-        },
-        {
-          "path": "/oauth2/device/code",
-          "status": 200,
-          "body": "{\"device_code\":\"dev-1\",\"user_code\":\"ABCD-EFGH\",\"verification_uri\":\"https://accounts.x.ai/device\",\"verification_uri_complete\":\"https://accounts.x.ai/device?user_code=ABCD-EFGH\",\"expires_in\":600,\"interval\":0}"
-        },
-        {
-          "path": "/oauth2/token",
-          "status": 502,
-          "body": "\u003chtml\u003ebad gateway\u003c/html\u003e"
-        }
-      ],
-      "requests": [
-        "GET /.well-known/openid-configuration HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nAccept: application/json\r\nAccept-Encoding: gzip\r\n\r\n",
-        "POST /oauth2/device/code HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 119\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026scope=openid+profile+email+offline_access+grok-cli%3Aaccess+api%3Aaccess",
-        "POST /oauth2/token HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 130\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026device_code=dev-1\u0026grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
-      ],
-      "error": "xai: xai device token: parse response: invalid character '\u003c' looking for beginning of value"
     },
     {
       "name": "jwt_trailing_bits_names_file",

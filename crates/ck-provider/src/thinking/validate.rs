@@ -149,7 +149,7 @@ fn auto_to_mid_range(mut config: Config, support: &ThinkingSupport) -> Config {
     config
 }
 
-const WIRE_LEVELS: [&str; 7] = [
+pub(crate) const WIRE_LEVELS: [&str; 7] = [
     LEVEL_NONE,
     LEVEL_MINIMAL,
     LEVEL_LOW,
