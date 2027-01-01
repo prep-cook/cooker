@@ -14,3 +14,4 @@ If you are new to cooker, start with [Getting started](GETTING-STARTED.md).
 | [Management API](API.md) | The `/admin/v0` routes and the condition each write names |
 | [Install](INSTALL.md) | Building from source, the Docker image, running as a system service |
 | [Back up and restore](BACKUP-RESTORE.md) | Backups of the configuration, the accounts and the usage counts |
+| [Run the live check](LIVE-CHECK.md) | Check a running server before tagging a release or after an update |

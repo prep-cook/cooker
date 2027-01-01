@@ -77,6 +77,7 @@ RULES = (
     # The gates' own scripts and the size ratchet.
     (r"tools/(check-rust-size\.py|rust-size-ratchet\.txt|check-crate-deps\.py|changelog\.py|test_[^/]+\.py)",
      frozenset({"check"})),
+    (r"tools/live_check(?:_tool_cases)?(?:\.py|/[^/]+\.py)", frozenset({"check"})),
     # The budget gates: the crate-deps stage and the image job run them.
     (r"bench/(gate|idle)\.sh", frozenset({"check", "image"})),
     # Their ceilings, which the heap test also compiles in.
