@@ -64,7 +64,10 @@ fn frames(body: &str, stream: bool) -> Vec<Value> {
         .collect()
 }
 
-fn check_answer(family: &'static str, protocol: &'static str, model: &'static str, stream: bool) -> Result<(), String> {
+type Case = (&'static str, &'static str, bool);
+
+/// The answers of the provider to one case: without the trailer, with it last, with it first too.
+fn answers(family: &str, (protocol, _, stream): Case) -> [Reply; 3] {
     let [mut text, mut finish, trailer] = fixture();
     if family != "antigravity" {
         text = text["response"].take();
@@ -73,13 +76,38 @@ fn check_answer(family: &'static str, protocol: &'static str, model: &'static st
         // A late empty envelope must not replace the template from the last real event.
         finish["response"]["candidates"][0]["finishMessage"] = json!(FINISH_MESSAGE);
     }
-    let mock = Mock::start(vec![
+    [
         sse(&[text.clone(), finish.clone()]),
         sse(&[text.clone(), finish.clone(), trailer.clone()]),
         sse(&[trailer.clone(), text, trailer, finish]),
-    ]);
-    let service = start(family, model, &mock);
-    let replies = [(); 3].map(|()| post(&service, family, protocol, model, stream));
+    ]
+}
+
+/// One server answers all cases of a family, in their order.
+fn check_answers(family: &str, cases: &[Case]) {
+    let mock = Mock::start(cases.iter().flat_map(|&case| answers(family, case)).collect());
+    let service = start(family, FLASH, &mock);
+    let failures: Vec<_> = cases
+        .iter()
+        .filter_map(|&case| {
+            let error = check_answer(&service, family, case).err()?;
+            Some(format!("{family} {} stream={}: {error}", case.0, case.2))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 3 * cases.len());
+    assert!(
+        seen.iter()
+            .all(|request| request.path.contains(":streamGenerateContent")),
+        "{seen:?}"
+    );
+    service.wait_remaining(BALANCE - seen.len() as u64 * TOTAL);
+    assert_eq!(service.revision(), seen.len() as u64);
+}
+
+fn check_answer(service: &Service, family: &str, (protocol, model, stream): Case) -> Result<(), String> {
+    let replies = [(); 3].map(|()| post(service, family, protocol, model, stream));
     let [clean, late, early] = &replies;
     if let Some(reply) = replies.iter().find(|reply| reply.status != 200) {
         return Err(format!("HTTP {}: {}", reply.status, reply.body));
@@ -95,15 +123,6 @@ fn check_answer(family: &'static str, protocol: &'static str, model: &'static st
     }
     check_end(protocol, stream, &expected);
     assert!(clean.body.contains("\"43\""), "{}", clean.body);
-    let seen = mock.seen();
-    assert_eq!(seen.len(), 3);
-    assert!(
-        seen.iter()
-            .all(|request| request.path.contains(":streamGenerateContent")),
-        "{seen:?}"
-    );
-    service.wait_remaining(BALANCE - 3 * TOTAL);
-    assert_eq!(service.revision(), 3);
     Ok(())
 }
 
@@ -137,29 +156,15 @@ fn check_end(protocol: &str, stream: bool, frames: &[Value]) {
 
 #[test]
 fn antigravity_safety_trailer_preserves_the_answer() {
-    let failures: Vec<_> = [CHAT, MESSAGES, RESPONSES, GEMINI]
-        .into_iter()
-        .flat_map(|protocol| [(protocol, FLASH, true), (protocol, MERGED_MODEL, false)])
-        .filter_map(|(protocol, model, stream)| {
-            check_answer("antigravity", protocol, model, stream)
-                .err()
-                .map(|error| format!("{protocol} stream={stream}: {error}"))
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let cases = [CHAT, MESSAGES, RESPONSES, GEMINI].map(|p| [(p, FLASH, true), (p, MERGED_MODEL, false)]);
+    check_answers("antigravity", cases.as_flattened());
 }
 
 #[test]
 fn native_gemini_safety_trailer_preserves_the_answer() {
-    let failures: Vec<_> = ["gemini", "vertex"]
-        .into_iter()
-        .filter_map(|family| {
-            check_answer(family, GEMINI, FLASH, true)
-                .err()
-                .map(|error| format!("{family}: {error}"))
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for family in ["gemini", "vertex"] {
+        check_answers(family, &[(GEMINI, FLASH, true)]);
+    }
 }
 
 #[test]
