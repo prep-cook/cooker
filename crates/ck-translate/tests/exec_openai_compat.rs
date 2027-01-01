@@ -12,6 +12,8 @@ mod tool_finish;
 
 #[path = "exec_openai_compat/clients.rs"]
 mod clients;
+#[path = "exec_openai_compat/deepseek.rs"]
+mod deepseek;
 
 use ck_config::Config;
 use ck_provider::codec::event::Direction;

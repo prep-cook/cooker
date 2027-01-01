@@ -25,6 +25,12 @@ pub fn handles(provider: &str) -> bool {
     provider == "openai-compatibility" || provider.starts_with("openai-compatible-")
 }
 
+/// Whether the upstream host or model identifies DeepSeek.
+pub fn is_deepseek(base_url: &str, model: &str) -> bool {
+    model.trim().starts_with("deepseek")
+        || url::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("api.deepseek.com"))
+}
+
 #[derive(Default)]
 pub struct OpenAICompatExecutor {
     clients: Clients,

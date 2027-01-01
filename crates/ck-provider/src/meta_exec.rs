@@ -209,7 +209,7 @@ fn shape(
         apply_patch::normalize_executor_request(&body, (source == Format::OpenAI).then_some(client.original))
             .map_err(|e| ExecError::local(500, FailureScope::Request, e))?;
     crate::wire_codex_client::normalize_codex_instructions(&mut body);
-    body = crate::openai_compat_payload::sanitize_reasoning_encrypted_content(body);
+    body = crate::openai_compat_payload::sanitize_reasoning_encrypted_content(body, false);
     omit_empty_reasoning(&mut body);
     meta::sanitize_web_search_tools(&mut body);
     // The payload rules are the last change to the body (868e137); for a Codex client they also

@@ -4,7 +4,7 @@
 //!
 //! The executor adjusts its own encoded upload for the relay, never the client body, in Go's
 //! order: the upstream model, the model suffix's thinking, the configured compatibility
-//! rewrites, the prompt cache key, `stream_options`, and the payload rules last.
+//! rewrites, the prompt cache key, `stream_options`, and the payload rules before final wire fixes.
 
 use crate::codec::chat::request::{ChatCapability, Egress as ChatEgress};
 use crate::codec::chat::response::Ingress as ChatIngress;
@@ -35,6 +35,7 @@ use crate::native_responses::{self, Target, Wire};
 
 mod capability;
 pub use capability::{ModelCapability, RelayCapability, RelayIngress};
+mod deepseek;
 mod relay;
 use relay::Relay;
 
@@ -94,7 +95,7 @@ impl Execute for OpenAICompatExecutor {
             upstream_stream: false,
         };
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
-        let relay = Relay::new(attempt, request)?;
+        let relay = Relay::new(attempt, request, &route.base_url)?;
         let body = relay.responses(upload, route.compat.as_deref(), Operation::Compact)?;
         let ingress = ResponsesIngress::new(
             streams.response,
@@ -131,7 +132,7 @@ impl OpenAICompatExecutor {
         streams: Streams<'_>,
         route: Route,
     ) -> Result<Upstream<RelayIngress>, ExecError> {
-        let relay = Relay::new(attempt, request)?;
+        let relay = Relay::new(attempt, request, &route.base_url)?;
         let validated = request.validated();
         let stream = streaming(validated.view().document).map_err(encoding)?;
         let mut headers = request_headers(&route, attempt.credential, &request.client, "application/json");
@@ -391,7 +392,7 @@ pub(crate) async fn chat(
         upstream_stream: stream,
     };
     let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
-    let relay = Relay::new(attempt, request)?;
+    let relay = Relay::new(attempt, request, &route.base_url)?;
     let body = relay.chat(upload, stream, route.compat.as_deref())?;
     let mode = if stream {
         BodyMode::Streaming

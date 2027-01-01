@@ -296,10 +296,10 @@ fn usage_details_at(mut body: Vec<u8>, path: &str) -> Vec<u8> {
     body
 }
 
-/// `sanitizeOpenAIResponsesReasoningEncryptedContent` (isCompat false): reasoning
-/// `content` is promoted into an empty summary and cleared, ids without usable
-/// `encrypted_content` are dropped unless `store` is true, invalid signatures are removed.
-pub(crate) fn sanitize_reasoning_encrypted_content(body: Vec<u8>) -> Vec<u8> {
+/// Removes invalid signatures and drops IDs without usable encrypted content unless
+/// `store` is true. Normally moves reasoning text into an empty summary; a destination
+/// that requires full reasoning can keep the original content.
+pub(crate) fn sanitize_reasoning_encrypted_content(body: Vec<u8>, preserve_content: bool) -> Vec<u8> {
     let input = gj::get(&body, "input");
     if !input.is_array() {
         return body;
@@ -321,7 +321,7 @@ pub(crate) fn sanitize_reasoning_encrypted_content(body: Vec<u8>) -> Vec<u8> {
             keep(&mut rebuilt, item.raw());
             continue;
         }
-        match sanitize_reasoning_item(item, strip_ids) {
+        match sanitize_reasoning_item(item, strip_ids, preserve_content) {
             Some(next) => edit(&mut rebuilt, next),
             None => keep(&mut rebuilt, item.raw()),
         }
@@ -337,9 +337,9 @@ pub(crate) fn sanitize_reasoning_encrypted_content(body: Vec<u8>) -> Vec<u8> {
 }
 
 /// The rewritten reasoning item, or `None` when it stays as sent.
-fn sanitize_reasoning_item(item: &Res<'_>, strip_ids: bool) -> Option<Vec<u8>> {
+fn sanitize_reasoning_item(item: &Res<'_>, strip_ids: bool, preserve_content: bool) -> Option<Vec<u8>> {
     let mut next = item.raw().to_vec();
-    let mut changed = promote_reasoning_content(item, &mut next);
+    let mut changed = !preserve_content && promote_reasoning_content(item, &mut next);
     let encrypted = item.get("encrypted_content");
     if !encrypted.exists() {
         if strip_ids && item.get("id").exists() && gj::delete(&mut next, "id") {
@@ -459,13 +459,13 @@ mod tests {
     #[test]
     fn reasoning_items_lose_content_and_unusable_ids() {
         let body = br#"{"input":[{"type":"message","id":"m"},{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"a"}]},{"type":"reasoning","id":"rs_2","encrypted_content":"bad"},{"type":"reasoning","summary":[]}]}"#;
-        let out = sanitize_reasoning_encrypted_content(body.to_vec());
+        let out = sanitize_reasoning_encrypted_content(body.to_vec(), false);
         assert_eq!(
             String::from_utf8_lossy(&out),
             r#"{"input":[{"type":"message","id":"m"},{"type":"reasoning","summary":[{"type":"summary_text","text":"a"}],"content":[]},{"type":"reasoning"},{"type":"reasoning","summary":[]}]}"#
         );
         let stored = br#"{"store":true,"input":[{"type":"reasoning","id":"rs_1","encrypted_content":7}]}"#;
-        let out = sanitize_reasoning_encrypted_content(stored.to_vec());
+        let out = sanitize_reasoning_encrypted_content(stored.to_vec(), false);
         assert_eq!(
             String::from_utf8_lossy(&out),
             r#"{"store":true,"input":[{"type":"reasoning","id":"rs_1"}]}"#
