@@ -138,3 +138,73 @@ fn mcp_arguments_and_early_search_results_survive_partial_completions() {
             .any(|event| event["value"].is_null() && event["is_error"] == true)
     );
 }
+
+/// As xAI streams an answer that searched twice: both reasoning items share an id, and the final
+/// response lists the sources of both searches under each of them.
+#[test]
+fn a_search_keeps_its_own_sources_when_the_final_response_merges_them() {
+    let source = |url: &str| json!({"type":"url","url":url});
+    let search = |id: &str, query: &str, sources: Value| json!({"id":id,"type":"web_search_call","status":"completed","action":{"type":"search","query":query,"sources":sources}});
+    let started = |id: &str| json!({"id":id,"type":"web_search_call","status":"in_progress","action":{"type":"search","query":"","sources":[]}});
+    let reasoning =
+        |blob: &str| json!({"id":"rs_1","type":"reasoning","status":"completed","summary":[],"encrypted_content":blob});
+    let (one, two) = (source("https://one.test"), source("https://two.test"));
+    let first = search("ws_1", "first", json!([one]));
+    let second = search("ws_2", "second", json!([two]));
+    let message = json!({"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"1.101.0","annotations":[]}]});
+    let records = [
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","status":"in_progress","summary":[]}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":reasoning("first")}),
+        json!({"type":"response.output_item.added","output_index":1,"item":started("ws_1")}),
+        json!({"type":"response.output_item.added","output_index":2,"item":started("ws_2")}),
+        json!({"type":"response.web_search_call.completed","output_index":1,"item_id":"ws_1"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":first}),
+        json!({"type":"response.output_item.done","output_index":2,"item":second}),
+        json!({"type":"response.output_item.added","output_index":3,"item":reasoning("second")}),
+        json!({"type":"response.output_item.done","output_index":3,"item":reasoning("second")}),
+        json!({"type":"response.output_item.added","output_index":4,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}),
+        json!({"type":"response.output_item.done","output_index":4,"item":message}),
+        json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[
+            reasoning("first"), search("ws_1", "first", json!([one, two])), search("ws_2", "second", json!([one, two])), reasoning("second"), message
+        ]}}),
+    ];
+    let (output, _) = response(
+        wire(&records).as_bytes(),
+        BodyMode::Streaming,
+        BodyMode::Buffered,
+        Operation::Generate,
+    );
+    let output: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        output["output"],
+        json!([reasoning("first"), first, second, reasoning("second"), message])
+    );
+}
+
+/// A finished search that comes back with another query is a contradiction, whatever its sources.
+#[test]
+fn a_finished_search_cannot_change_its_query() {
+    let search = |query: &str| json!({"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":query,"sources":[]}});
+    let done = |query: &str| json!({"type":"response.output_item.done","output_index":0,"item":search(query)});
+    let completed =
+        json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[search("dogs")]}});
+    for (records, accepted) in [
+        (vec![done("cats"), done("dogs"), completed.clone()], false),
+        (vec![done("cats"), completed.clone()], false),
+        (vec![done("dogs"), completed], true),
+    ] {
+        let mut m = Mapped::new();
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
+            &mut m.writer,
+            identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Streaming,
+            1024 * 1024,
+        )
+        .unwrap();
+        let outcome = ingress
+            .advance(&mut m.writer, wire(&records).as_bytes())
+            .and_then(|()| ingress.finish(&mut m.writer));
+        assert_eq!(outcome.is_ok(), accepted, "{outcome:?}");
+    }
+}

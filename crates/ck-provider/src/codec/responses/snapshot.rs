@@ -40,6 +40,34 @@ pub(super) fn array_tail(
         e.bytes(b"]")
     })
 }
+/// Whether two actions of a web search differ in nothing but the sources they list.
+pub(super) fn same_search(a: &Document, an: usize, b: &Document, bn: usize) -> Result<bool> {
+    let fields = |doc: &Document, node: usize| -> Result<HashMap<String, usize>> {
+        let mut fields = HashMap::new();
+        for field in doc.children(node)? {
+            let name = name_text(doc, doc.node(field)?.name.ok_or(Error::Schema)?)?;
+            if name != "sources" {
+                fields.insert(name.to_string(), field);
+            }
+        }
+        Ok(fields)
+    };
+    if !matches!((a.node(an)?.value, b.node(bn)?.value), (Value::Object, Value::Object)) {
+        return Ok(false);
+    }
+    let (af, bf) = (fields(a, an)?, fields(b, bn)?);
+    if af.len() != bf.len() {
+        return Ok(false);
+    }
+    for (name, field) in af {
+        let Some(&other) = bf.get(&name) else { return Ok(false) };
+        if !equal(a, field, b, other)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub fn equal(a: &Document, an: usize, b: &Document, bn: usize) -> Result<bool> {
     match (a.node(an)?.value, b.node(bn)?.value) {
         (Value::Object, Value::Object) => {
