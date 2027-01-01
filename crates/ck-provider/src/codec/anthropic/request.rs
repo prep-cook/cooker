@@ -21,6 +21,8 @@ pub struct AnthropicCapability {
     pub count_fragments: bool,
     /// Set only for requests that use the ordinary Claude Messages contract.
     pub sampling: Option<Sampling>,
+    /// Whether a search from another protocol can run on this destination.
+    pub web_search: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +51,9 @@ impl Capability for AnthropicCapability {
     }
     fn anthropic_budget(&self) -> Budget {
         self.budget.clone()
+    }
+    fn anthropic_web_search(&self) -> bool {
+        self.web_search
     }
     fn anthropic_sampling(&self) -> Option<Sampling> {
         self.sampling
@@ -133,15 +138,6 @@ impl codec::RequestEgress for Egress {
             return Err(Error::Unsupported);
         }
         let tools = super::request_tools::client_tools(view.document)?;
-        encode::scratch(owner, |e| {
-            super::request_encode::write(
-                view,
-                self,
-                &request.anthropic_budget,
-                request.anthropic_sampling,
-                &tools,
-                e,
-            )
-        })
+        encode::scratch(owner, |e| super::request_encode::write(view, self, request, &tools, e))
     }
 }

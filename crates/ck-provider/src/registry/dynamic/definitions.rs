@@ -30,13 +30,6 @@ pub(super) fn lookup_by_channel<'a>(models: &'a [Spec], channel: &str, id: &str)
     })
 }
 
-pub(super) fn native_web_search(info: &ModelInfo) -> Option<bool> {
-    info.raw
-        .get("native_capabilities")
-        .and_then(|c| c.get("web_search"))
-        .and_then(Value::as_bool)
-}
-
 /// Go `normalizeCompatConfigModalities`: lowercase, trimmed, unique, in order.
 pub(super) fn normalize_modalities(raw: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();

@@ -57,6 +57,11 @@ impl Client {
     }
 
     async fn post(self, addr: SocketAddr, model: &str, stream: bool, extra: &Value) -> (u16, String) {
+        self.post_body(addr, model, stream, &self.body(model, stream, extra))
+            .await
+    }
+
+    async fn post_body(self, addr: SocketAddr, model: &str, stream: bool, body: &Value) -> (u16, String) {
         let path = match self {
             Self::Chat => "/v1/chat/completions".into(),
             Self::Responses => "/v1/responses".into(),
@@ -67,7 +72,7 @@ impl Client {
         let result = wreq::Client::new()
             .post(format!("http://{addr}{path}"))
             .bearer_auth("demo-key")
-            .json(&self.body(model, stream, extra))
+            .json(body)
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -456,4 +461,38 @@ async fn claude_parameters_keep_the_foreign_destination_format_refusal() {
     );
     assert_eq!(upstream.requests(), 0);
     server.abort();
+}
+
+async fn registered_web_search(client: Client, options: Value) {
+    let upstream = StreamUpstream::start([Reply::sse(SSE)]).await;
+    let (rt, addr, server) = serving(&format!(
+        "access: {{api-keys: [demo-key]}}\napi-keys:\n  claude:\n    - {{base-url: '{}', keys: [{{api-key: sk-fixture, native-tool-search: true}}]}}\n",
+        upstream.url()
+    )).await;
+    crate::install_registry(&rt);
+    let mut body = client.body(NEW, false, &json!({}));
+    body.as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    let (status, answer) = client.post_body(addr, NEW, false, &body).await;
+    server.abort();
+    assert_eq!(status, 200, "{answer}");
+    let sent: Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    assert_eq!(sent["tools"][0]["type"], "web_search_20250305", "{sent}");
+    assert_eq!(sent["tools"][0]["name"], "web_search");
+}
+
+#[tokio::test]
+async fn responses_registered_web_search() {
+    registered_web_search(Client::Responses, json!({"tools":[{"type":"web_search"}]})).await;
+}
+
+#[tokio::test]
+async fn chat_registered_web_search() {
+    registered_web_search(Client::Chat, json!({"web_search_options":{}})).await;
+}
+
+#[tokio::test]
+async fn gemini_registered_web_search() {
+    registered_web_search(Client::Gemini, json!({"tools":[{"googleSearch":{}}]})).await;
 }

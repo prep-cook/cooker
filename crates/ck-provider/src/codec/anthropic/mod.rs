@@ -8,6 +8,7 @@ pub mod request;
 mod request_encode;
 mod request_parameters;
 pub mod request_schema;
+mod request_search;
 pub(crate) mod request_tools;
 
 pub mod response;

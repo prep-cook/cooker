@@ -2,6 +2,22 @@ use super::super::opaque::{SIGNS_NEXT, SIGNS_PREVIOUS};
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
+    pub(super) fn emit_item(
+        &mut self,
+        owner: &mut Writer,
+        (item, index): (usize, u64),
+        name: &str,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let payload = encode::scratch(owner, |e| {
+            e.bytes(b",\"output_index\":")?;
+            e.unsigned(index)?;
+            e.bytes(b",\"item\":")?;
+            write_item(&self.document, item, e)
+        })?;
+        self.emit(owner, name, |e| write_lease(&payload, e), output)
+    }
+
     /// Appends a native output item and publishes `response.output_item.added`.
     pub(super) fn item_start(
         &mut self,
@@ -43,18 +59,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         }
         let index = native_index(doc, item, "output_index", doc.children(output_node)?.count() as u64 - 1)?;
-        let payload = encode::scratch(owner, |e| {
-            e.bytes(b",\"output_index\":")?;
-            e.unsigned(index)?;
-            e.bytes(b",\"item\":")?;
-            write_item(doc, item, e)
-        })?;
-        self.emit(
-            owner,
-            "response.output_item.added",
-            |e| write_lease(&payload, e),
-            output,
-        )
+        self.emit_item(owner, (item, index), "response.output_item.added", output)
     }
 
     /// Turns the item into a function or custom call with the restored call identity. A source
@@ -68,6 +73,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let At { node, x, .. } = at;
         if self.pending == Some(at.item) {
             self.signature_item(owner, at, Some(SIGNS_NEXT), output)?;
+        }
+        if search::start(&self.document, node, x)? {
+            return self.search_start(owner, at, output);
         }
         let doc = &mut self.document;
         if is(doc, node, "kind", "server")? && super::super::response::Server::from_item(doc, at.item)?.is_some() {
@@ -124,18 +132,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         }
         initialize_call(doc, item)?;
-        let payload = encode::scratch(owner, |e| {
-            e.bytes(b",\"output_index\":")?;
-            e.unsigned(index)?;
-            e.bytes(b",\"item\":")?;
-            write_item(doc, item, e)
-        })?;
-        self.emit(
-            owner,
-            "response.output_item.added",
-            |e| write_lease(&payload, e),
-            output,
-        )
+        self.emit_item(owner, (item, index), "response.output_item.added", output)
     }
 
     /// Opens a content or summary part and publishes its added event.
@@ -277,41 +274,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
-    /// Appends an annotation to its part and publishes it.
-    pub(super) fn annotation(
-        &mut self,
-        owner: &mut Writer,
-        at: At,
-        output: &mut impl FnMut(ScratchLease) -> Result<()>,
-    ) -> Result<()> {
-        let At { node, x, item, index } = at;
-        let doc = &mut self.document;
-        let (part, _, block) = find_part(doc, item, block_index(doc, x)?)?.ok_or(Error::Schema)?;
-        let annotations = match doc.member(part, "annotations")? {
-            Some(a) => a,
-            None => doc.set(part, "annotations", Value::Array)?,
-        };
-        let value = doc.required(node, "value")?;
-        let position = doc.children(annotations)?.count();
-        doc.detach(node, value)?;
-        doc.append(annotations, value)?;
-        let payload = encode::scratch(owner, |e| {
-            item_fields(doc, item, index, e)?;
-            e.bytes(b",\"content_index\":")?;
-            e.unsigned(block)?;
-            e.bytes(b",\"annotation_index\":")?;
-            e.unsigned(position as u64)?;
-            e.bytes(b",\"annotation\":")?;
-            doc.write(value, e)
-        })?;
-        self.emit(
-            owner,
-            "response.output_text.annotation.added",
-            |e| write_lease(&payload, e),
-            output,
-        )
-    }
-
     /// Publishes the done event of a content or summary part.
     pub(super) fn block_end(
         &mut self,
@@ -323,8 +285,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         if let Some(message) = self.silent(item)? {
             return self.end_silent_block(owner, at, message, output);
         }
-        let doc = &mut self.document;
+        let doc = &self.document;
         if let Some((part, summary, block)) = find_part(doc, item, block_index(doc, x)?)? {
+            self.finish_citations(owner, at, (part, block), output)?;
+            let doc = &mut self.document;
             restore_originals(doc, x, part)?;
             let opaque = doc
                 .origin(part)?
@@ -385,13 +349,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         }
         doc.set(item, "status", Value::Text("completed"))?;
-        let payload = encode::scratch(owner, |e| {
-            e.bytes(b",\"output_index\":")?;
-            e.unsigned(index)?;
-            e.bytes(b",\"item\":")?;
-            write_item(doc, item, e)
-        })?;
-        self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
+        self.emit_item(owner, (item, index), "response.output_item.done", output)
     }
 
     /// The unannounced message a block of output item `item` belongs to, if there is one.
@@ -511,13 +469,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 order_array(doc, parts, index_field, owner)?;
             }
         }
-        let payload = encode::scratch(owner, |e| {
-            e.bytes(b",\"output_index\":")?;
-            e.unsigned(index)?;
-            e.bytes(b",\"item\":")?;
-            write_item(doc, item, e)
-        })?;
-        self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
+        self.emit_item(owner, (item, index), "response.output_item.done", output)
     }
 }
 
@@ -587,7 +539,7 @@ fn split_call(doc: &Document, item: usize) -> Result<bool> {
 }
 
 /// Appends a function call output item for the call that `x` starts inside a message item.
-fn call_item(doc: &mut Document, x: usize) -> Result<(usize, u64)> {
+pub(super) fn call_item(doc: &mut Document, x: usize) -> Result<(usize, u64)> {
     let output = doc.required(doc.root(), "output")?;
     let item = doc.add(None, Value::Object)?;
     doc.append(output, item)?;

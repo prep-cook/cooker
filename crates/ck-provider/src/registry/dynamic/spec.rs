@@ -69,7 +69,7 @@ impl Spec {
             kind: info.kind.clone(),
             ..Self::default()
         });
-        spec.native_web_search = native_web_search(info);
+        spec.native_web_search = info.native_web_search();
         spec.listing_presence = listing_presence(&info.raw, &[]);
         spec
     }
@@ -123,6 +123,9 @@ impl Spec {
         );
         put("support_configuration_update", self.support_configuration_update.into());
         put("supports_web_search", self.supports_web_search.into());
+        if let Some(search) = self.native_web_search {
+            put("native_capabilities", serde_json::json!({"web_search": search}));
+        }
         put("is_compat", self.is_compat.into());
         // Config `models[]` entries: thinking passes through unvalidated (thinking.IsUserDefinedModel).
         put("user_defined", self.user_defined.into());

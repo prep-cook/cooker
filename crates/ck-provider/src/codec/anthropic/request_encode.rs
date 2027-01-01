@@ -17,15 +17,21 @@ use output_config::output_config;
 pub(super) fn write(
     view: RequestView<'_>,
     egress: &super::request::Egress,
-    policy: &super::request::Budget,
-    sampling: Option<Sampling>,
+    request: &crate::codec::ValidatedRequest<'_>,
     client: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
     let root = doc.root();
     let x = doc.required(root, "x_ck")?;
-    let thinking = Thinking::read(doc, x, egress.default_max_tokens, policy, sampling.is_some())?;
+    let sampling = request.anthropic_sampling;
+    let thinking = Thinking::read(
+        doc,
+        x,
+        egress.default_max_tokens,
+        &request.anthropic_budget,
+        sampling.is_some(),
+    )?;
     let active = sampling.is_some() && thinking.active(doc)?;
     let fields_to_keep = request_parameters::sampling_fields(doc, sampling, active)?;
     e.bytes(b"{")?;
@@ -43,14 +49,15 @@ pub(super) fn write(
     let top_k = sampling.map(|sampling| !active && sampling != Sampling::Unsupported);
     provider_parameters(doc, x, top_k, e)?;
     output_config(doc, x, &thinking, e)?;
-    let declared = if client.is_empty() {
-        tools(doc, root, x, e)?;
-        has_tools(doc, doc.member(root, "tools")?)?
+    let search = super::request_search::options(doc, request.anthropic_web_search)?;
+    let declared = if super::request_tools::use_client(doc, client, search.is_some())? {
+        super::request_tools::write(doc, client, search, e)?
     } else {
-        super::request_tools::write(doc, client, e)?
+        tools(doc, root, x, search, e)?;
+        search.is_some() || has_tools(doc, doc.member(root, "tools")?)?
     };
     if declared || super::is(doc, x, "original_protocol", "anthropic")? {
-        tool_choice(doc, root, client, e)?;
+        super::request_tools::tool_choice(doc, root, client, search.is_some(), e)?;
     }
     originals(doc, root, e)?;
     e.bytes(b"}")
@@ -193,15 +200,17 @@ fn messages(view: RequestView<'_>, client: &ClientTools, e: &mut Encoder<'_, '_>
     e.bytes(b"]")
 }
 
-fn tools(doc: &Document, root: usize, x: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let Some(tools) = doc.member(root, "tools")? else {
-        return Ok(());
-    };
-    if doc.node(tools)?.first.is_none() && !super::is(doc, x, "original_protocol", "anthropic")? {
+fn tools(doc: &Document, root: usize, x: usize, search: Option<usize>, e: &mut Encoder<'_, '_>) -> Result<()> {
+    let tools = doc.member(root, "tools")?;
+    if search.is_none()
+        && !has_tools(doc, tools)?
+        && (tools.is_none() || !super::is(doc, x, "original_protocol", "anthropic")?)
+    {
         return Ok(());
     }
     e.bytes(b",\"tools\":[")?;
-    for (index, tool) in doc.children(tools)?.enumerate() {
+    let entries = tools.map(|n| doc.children(n)).transpose()?.into_iter().flatten();
+    for (index, tool) in entries.enumerate() {
         if index != 0 {
             e.bytes(b",")?;
         }
@@ -249,8 +258,13 @@ fn tools(doc: &Document, root: usize, x: usize, e: &mut Encoder<'_, '_>) -> Resu
             e.bytes(b"}")?;
         }
     }
-    e.bytes(b"]")?;
-    Ok(())
+    if let Some(options) = search {
+        if has_tools(doc, tools)? {
+            e.bytes(b",")?;
+        }
+        super::request_search::write(doc, options, e)?;
+    }
+    e.bytes(b"]")
 }
 /// The x_ck.tools entry bound to a server tool, found through the tool's own bindings.
 pub(super) fn declaration(doc: &Document, declarations: usize, tool: usize) -> Result<Option<usize>> {
@@ -266,54 +280,6 @@ pub(super) fn has_tools(doc: &Document, tools: Option<usize>) -> Result<bool> {
         .map(|n| doc.node(n))
         .transpose()?
         .is_some_and(|array| array.first.is_some()))
-}
-fn tool_choice(doc: &Document, root: usize, client: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let choice = doc.member(root, "tool_choice")?;
-    let parallel = doc.member(root, "parallel_tool_calls")?;
-    if choice.is_none() && parallel.is_none() {
-        return Ok(());
-    }
-    e.bytes(b",\"tool_choice\":{\"type\":")?;
-    let mut none = false;
-    if let Some(choice) = choice {
-        if !client.is_empty() && matches!(doc.node(choice)?.value, Value::Object) {
-            let (mode, names) = super::request_tools::choice(doc, choice, client)?;
-            e.string(mode)?;
-            if mode == "tool" {
-                e.bytes(b",\"name\":")?;
-                e.string(names[0])?;
-            }
-        } else if matches!(doc.node(choice)?.value, Value::Object) {
-            e.string("tool")?;
-            let function = super::request_schema::forced_function(doc, choice)?;
-            super::member(doc, function, "name", e)?;
-            originals(doc, choice, e)?;
-        } else {
-            none = doc.string_is(choice, "none")?;
-            e.string(if doc.string_is(choice, "required")? {
-                "any"
-            } else if none {
-                "none"
-            } else {
-                "auto"
-            })?;
-            originals(doc, choice, e)?;
-        }
-    } else {
-        e.string("auto")?;
-    }
-    if let Some(parallel) = parallel {
-        let Value::Bool(value) = doc.node(parallel)?.value else {
-            return Err(Error::Schema);
-        };
-        // A choice of no tool takes no other member upstream.
-        if !none {
-            e.bytes(b",\"disable_parallel_tool_use\":")?;
-            e.bytes(if value { b"false" } else { b"true" })?;
-        }
-    }
-    e.bytes(b"}")?;
-    Ok(())
 }
 /// A message's position, and whether any replay entry is matched by position rather than binding.
 #[derive(Clone, Copy)]
@@ -543,7 +509,7 @@ fn shape(doc: &Document, parent: usize, expected: &str) -> Result<bool> {
 /// Writes the members bound to `parent` that only Anthropic reads: Anthropic-source original
 /// fields and the Anthropic isolated map. Another protocol's original fields never reach an
 /// Anthropic upstream (owner ruling Q3, 2026-11-16).
-fn originals(doc: &Document, parent: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn originals(doc: &Document, parent: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
     // Provenance bound to this node, not the whole list.
     let bound = |list: Option<usize>, entry: usize| -> Result<bool> {

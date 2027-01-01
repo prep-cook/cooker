@@ -47,7 +47,7 @@ pub(super) fn signature(doc: &Document, part: usize, at: At, block_index: u64) -
 /// Only Anthropic can authenticate its own thinking. Never turn a foreign
 /// signature or encrypted reasoning into a Messages history block.
 pub(super) fn omit(doc: &Document, part: usize, at: At, block_index: u64) -> Result<bool> {
-    // The only accepted opaque Responses item is `additional_tools`, written with the declarations.
+    // Declarations are written separately. Search findings are already in the answer text.
     if is(doc, part, "type", "opaque")? && is(doc, part, "protocol", "responses")? {
         return Ok(true);
     }

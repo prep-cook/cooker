@@ -113,11 +113,12 @@ impl Egress {
             | Kind::Data
             | Kind::MediaTranscript
             | Kind::MediaEnd
+            | Kind::BlockEnd
             | Kind::Annotation => self.deliver_projection(owner, kind, doc, x, &mut output)?,
             Kind::Opaque => self.deliver_opaque(owner, doc, x, &mut output)?,
             Kind::Done => self.deliver_done(owner, &doc, x, &mut output)?,
             Kind::Error | Kind::Cancelled => self.deliver_error(owner, kind, &doc, &mut output)?,
-            Kind::ItemStart | Kind::ItemEnd | Kind::BlockStart | Kind::BlockEnd | Kind::ToolEnd | Kind::Heartbeat => (),
+            Kind::ItemStart | Kind::ItemEnd | Kind::BlockStart | Kind::ToolEnd | Kind::Heartbeat => (),
             Kind::RequestStart | Kind::RequestField | Kind::RequestEnd | Kind::CountTokens | Kind::Compact => {
                 return Err(Error::Unsupported);
             }

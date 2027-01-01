@@ -87,6 +87,7 @@ impl State {
                 .transpose()?,
             input,
             fragments: false,
+            web_search: is(doc, node, "type", "server_tool_use")? && is(doc, node, "name", "web_search")?,
             signature_final: None,
             source_id: if tool {
                 Some(mapped(owner, |e| doc.write(doc.required(node, "id")?, e))?)
@@ -499,7 +500,19 @@ impl State {
                         b",\"status\":\"completed\""
                     })
                 },
-                |_| Ok(()),
+                |e| {
+                    // Reuse the parsed arguments so clients need not join and parse the deltas again.
+                    if block.web_search
+                        && block.fragments
+                        && let Some(query) = parser.member(source, 0, "query")?
+                        && let node = parser.pending_node(source, query)?
+                        && node.kind == json::Kind::String
+                    {
+                        e.bytes(br#","web_search_query":"#)?;
+                        e.span(source, node.span)?;
+                    }
+                    Ok(())
+                },
             )?;
         }
         if block.signature_final == Some(false) {

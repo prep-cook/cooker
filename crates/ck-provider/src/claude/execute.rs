@@ -56,7 +56,13 @@ impl Execute for ClaudeExecutor {
     type Ingress = ClaudeIngress;
 
     fn capability(&self, attempt: &Attempt<'_>) -> AnthropicCapability {
-        capability(attempt)
+        let base = attempt
+            .credential
+            .attributes
+            .get("base_url")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.base_url);
+        endpoint_capability(attempt, base, &super::Settings::from_config(attempt.cfg))
     }
 
     async fn execute(
@@ -146,16 +152,33 @@ pub(super) fn payload_max_tokens(rules: &crate::payload::Rules, model: &str, hea
         .filter(|n| *n > 0)
 }
 
+/// The catalog describes the model, not the tools hosted by a compatible endpoint.
+fn endpoint_capability(attempt: &Attempt<'_>, base: &str, settings: &super::Settings) -> AnthropicCapability {
+    let mut policy = capability(attempt);
+    policy.web_search = crate::tokens::first_party(base)
+        || policy.web_search
+            && super::compatible_native_tools(settings, attempt.credential, base.trim_end_matches('/'));
+    policy
+}
+
 /// The destination policy for the attempt's model. The thinking budget follows the model's
 /// registry `thinking` data.
 pub(crate) fn capability(attempt: &Attempt<'_>) -> AnthropicCapability {
     let default_max_tokens = default_max_tokens(attempt.cfg, attempt.model, attempt.headers);
-    let budget = match attempt.resolved_model {
-        Some(resolved) => Some(resolved.info.thinking.clone()),
+    let fallback;
+    let model = match attempt.resolved_model {
+        Some(resolved) => Some(&resolved.info),
         None => {
-            crate::registry::lookup_model(base_model(attempt.model).trim(), Some("claude")).map(|info| info.thinking)
+            fallback = crate::registry::lookup_model(base_model(attempt.model).trim(), Some("claude"));
+            fallback.as_ref()
         }
     };
+    let budget = model.map(|info| info.thinking.clone());
+    let web_search = model.is_some_and(|info| {
+        info.native_web_search()
+            .or_else(|| info.raw.get("supports_web_search").and_then(serde_json::Value::as_bool))
+            == Some(true)
+    });
     AnthropicCapability {
         default_max_tokens,
         budget: match budget {
@@ -168,6 +191,7 @@ pub(crate) fn capability(attempt: &Attempt<'_>) -> AnthropicCapability {
         },
         count_fragments: false,
         sampling: None,
+        web_search,
     }
 }
 

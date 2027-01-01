@@ -47,7 +47,12 @@ fn validate(view: RequestView<'_>, policy: &AnthropicCapability, client: bool) -
     extensions(doc, x, enabled)?;
     tools(doc, root, x)?;
     let client = super::request_tools::client_tools(doc)?;
-    let forced = tool_choice(doc, root, x, &client)?;
+    let search = super::request_search::options(doc, policy.web_search)?;
+    if let Some(options) = search {
+        super::request_search::validate(doc, options)?;
+        super::request_tools::check_search_name(doc, &client)?;
+    }
+    let forced = tool_choice(doc, root, x, &client, search.is_some())?;
     let thinking = Thinking::read(doc, x, policy.default_max_tokens, &policy.budget, enabled)?;
     if forced && thinking.manual_enabled(doc)? {
         return Err(Error::Unsupported);
@@ -364,13 +369,16 @@ pub(super) fn forced_function(doc: &Document, choice: usize) -> Result<usize> {
         _ => Err(Error::Unsupported),
     }
 }
-fn tool_choice(doc: &Document, root: usize, x: usize, client: &ClientTools) -> Result<bool> {
+fn tool_choice(doc: &Document, root: usize, x: usize, client: &ClientTools, search: bool) -> Result<bool> {
     let Some(choice) = doc.member(root, "tool_choice")? else {
         return Ok(false);
     };
     if matches!(doc.node(choice)?.value, Value::Object) {
-        if !client.is_empty() {
-            let (mode, _) = super::request_tools::choice(doc, choice, client)?;
+        if search && super::request_search::kind(doc, choice)? {
+            return Ok(true);
+        }
+        if super::request_tools::use_client(doc, client, search)? {
+            let (mode, _) = super::request_tools::choice(doc, choice, client, search)?;
             return Ok(matches!(mode, "tool" | "any"));
         }
         let function = forced_function(doc, choice)?;
@@ -411,7 +419,8 @@ fn tool_choice(doc: &Document, root: usize, x: usize, client: &ClientTools) -> R
         return Err(Error::Unsupported);
     }
     // A translated choice must still have a candidate after hosted tools are removed.
-    if client.is_empty()
+    if !search
+        && client.is_empty()
         && !super::is(doc, x, "original_protocol", "anthropic")?
         && doc.node(doc.required(root, "tools")?)?.first.is_none()
     {
@@ -465,7 +474,8 @@ fn validate_part(view: RequestView<'_>, calls: Calls<'_>, part: usize) -> Result
         }
     } else if doc.string_is(kind, "opaque")? {
         if super::is(doc, part, "protocol", "responses")?
-            && kind_is(doc, doc.required(part, "value")?, "additional_tools")?
+            && (kind_is(doc, doc.required(part, "value")?, "additional_tools")?
+                || kind_is(doc, doc.required(part, "value")?, "web_search_call")?)
         {
             return Ok(());
         }

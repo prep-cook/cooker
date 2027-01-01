@@ -1,64 +1,95 @@
 //! Web citations of another protocol as Chat `url_citation` annotations.
 use super::*;
+use std::ops::Range;
 
-/// Where each text part of a Responses answer starts in the Chat message, which joins them. A
-/// Responses citation counts characters (Unicode scalar values) from the start of its own part.
+type Part = (LocalId, u64);
+
+struct Citations {
+    doc: Document,
+    pages: Table<(usize, usize)>,
+}
+
+/// Chat joins text blocks, but citations refer to the characters of one block.
 pub(super) struct TextParts {
-    /// Item, block and start of every part that has published text.
-    starts: Table<(LocalId, u64, u64)>,
-    length: u64,
+    ranges: Table<(Part, Range<u64>)>,
+    lengths: Table<(u64, u64)>,
+    messages: bool,
+    pending: Table<(Part, Table<Citations>)>,
 }
 
 impl TextParts {
     pub(super) fn new(owner: &mut Writer) -> Result<Self> {
         Ok(Self {
-            starts: Table::new(owner)?,
-            length: 0,
+            ranges: Table::new(owner)?,
+            lengths: Table::new(owner)?,
+            messages: false,
+            pending: Table::new(owner)?,
         })
     }
 
-    /// Counts the message text of one chunk. Only Responses citations carry indexes that count
-    /// characters, so chunks of other protocols are not read.
-    pub(super) fn count(&mut self, doc: &Document, x: usize) -> Result<()> {
-        let Some(source) = doc.member(x, "source")? else {
-            return Ok(());
-        };
-        if !doc.string_is(doc.required(source, "protocol")?, "responses")? {
-            return Ok(());
+    pub(super) fn begin(&mut self, doc: &Document, x: usize) -> Result<()> {
+        // Buffered text chunks need not repeat the source protocol.
+        if let Some(source) = doc.member(x, "source")? {
+            self.messages = doc.string_is(doc.required(source, "protocol")?, "anthropic")?;
         }
+        Ok(())
+    }
+
+    pub(super) fn count(&mut self, doc: &Document, x: usize) -> Result<()> {
+        let scoped = if self.messages {
+            true
+        } else {
+            let Some(source) = doc.member(x, "source")? else {
+                return Ok(());
+            };
+            let protocol = doc.required(source, "protocol")?;
+            let scoped = doc.string_is(protocol, "responses")?;
+            if !scoped && !doc.string_is(protocol, "gemini")? {
+                return Ok(());
+            }
+            scoped
+        };
         let Some(choice) = doc.node(doc.required(doc.root(), "choices")?)?.first else {
             return Ok(());
         };
         let Some(content) = doc.member(doc.required(choice, "delta")?, "content")? else {
             return Ok(());
         };
-        if let Some((item, block)) = part(doc, x)?
-            && !self.starts.iter().any(|entry| (entry.0, entry.1) == (item, block))
-        {
-            self.starts.push((item, block, self.length))?;
-        }
+        let index = doc.unsigned(doc.required(choice, "index")?)?;
+        let slot = match self.lengths.iter().position(|&(i, _)| i == index) {
+            Some(slot) => slot,
+            None => self.lengths.push((index, 0))?,
+        };
+        let length = &mut self.lengths[slot].1;
+        let start = *length;
         let mut chars = doc.chars(content)?;
         while chars.next_scalar()?.is_some() {
-            self.length += 1;
+            *length += 1;
+        }
+        if scoped && let Some(key) = part(doc, x)? {
+            if let Some((_, range)) = self.ranges.iter_mut().rev().find(|(id, _)| *id == key) {
+                range.end = *length;
+            } else {
+                self.ranges.push((key, start..*length))?;
+            }
         }
         Ok(())
     }
 
-    /// The start of the part an annotation belongs to; a part without text starts at the end.
-    fn start(&self, doc: &Document, x: usize) -> Result<u64> {
-        let part = part(doc, x)?;
-        Ok(self
-            .starts
+    fn span(&self, choice: u64, key: Option<Part>) -> Range<u64> {
+        if let Some((_, range)) = self.ranges.iter().find(|(id, _)| Some(*id) == key) {
+            return range.clone();
+        }
+        // Without a block reference the citation applies to this choice's text so far.
+        0..self
+            .lengths
             .iter()
-            .find(|entry| part == Some((entry.0, entry.1)))
-            .map_or(self.length, |entry| entry.2))
+            .find(|(i, _)| *i == choice)
+            .map_or(0, |entry| entry.1)
     }
 }
 
 impl Reduction {
-    /// Publishes a native Chat annotation as it is and the web citations of another protocol as
-    /// `url_citation` annotations. Any other annotation has no Chat form and is left out: it must
-    /// not cost the client the answer.
     pub(super) fn project_annotation(
         &mut self,
         owner: &mut Writer,
@@ -71,27 +102,72 @@ impl Reduction {
             let choice = doc.unsigned(doc.required(x, "choice_index")?)?;
             return self.native_field(owner, doc, value, "annotations", choice).map(Some);
         }
-        let citations = web_citations(owner, &doc, kind, value)?;
-        if citations.is_empty() {
+        let pages = web_citations(owner, &doc, kind, value)?;
+        if pages.is_empty() {
             return Ok(None);
         }
         let choice = doc.unsigned(doc.required(x, "choice_index")?)?;
-        let start = self.parts.start(&doc, x)?;
+        let key = part(&doc, x)?;
+        let citations = Citations { doc, pages };
+        // A citation can arrive before the text it covers. Only hold the citations, not the text.
+        if self.parts.messages
+            && let Some(key) = key
+        {
+            let pending = &mut self.parts.pending;
+            let slot = match pending.iter().position(|(id, _)| *id == key) {
+                Some(slot) => slot,
+                None => pending.push((key, Table::new(owner)?))?,
+            };
+            pending[slot].1.push(citations)?;
+            return Ok(None);
+        }
+        self.annotation_chunk(owner, choice, key, &[citations]).map(Some)
+    }
+
+    pub(super) fn finish_citations(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        x: usize,
+    ) -> Result<Option<Document>> {
+        if self.parts.pending.is_empty() {
+            return Ok(None);
+        }
+        let key = part(doc, x)?;
+        let Some(slot) = self.parts.pending.iter().position(|(id, _)| Some(*id) == key) else {
+            return Ok(None);
+        };
+        let (_, pending) = self.parts.pending.swap_remove(slot);
+        let choice = doc.unsigned(doc.required(x, "choice_index")?)?;
+        self.annotation_chunk(owner, choice, key, &pending).map(Some)
+    }
+
+    fn annotation_chunk(
+        &self,
+        owner: &mut Writer,
+        choice: u64,
+        key: Option<Part>,
+        citations: &[Citations],
+    ) -> Result<Document> {
+        let span = self.parts.span(choice, key);
         mapped_document(owner, |e| {
             e.bytes(b"{")?;
             chunk_base(self.document.as_ref().ok_or(Error::Schema)?, e)?;
-            e.bytes(b",\"choices\":[{\"index\":")?;
+            e.bytes(br#","choices":[{"index":"#)?;
             e.unsigned(choice)?;
-            e.bytes(b",\"delta\":{\"annotations\":[")?;
-            for (position, &(citation, url)) in citations.iter().enumerate() {
-                if position != 0 {
-                    e.bytes(b",")?;
+            e.bytes(br#","delta":{"annotations":["#)?;
+            let mut first = true;
+            for Citations { doc, pages } in citations {
+                for &(citation, url) in pages.iter() {
+                    if !first {
+                        e.bytes(b",")?;
+                    }
+                    first = false;
+                    write_citation(doc, citation, url, &span, e)?;
                 }
-                write_citation(&doc, citation, url, start, e)?;
             }
-            e.bytes(b"]},\"finish_reason\":null}]}")
+            e.bytes(br#"]},"finish_reason":null}]}"#)
         })
-        .map(Some)
     }
 }
 
@@ -106,8 +182,7 @@ fn web_citations(owner: &mut Writer, doc: &Document, kind: usize, value: usize) 
             push_typed(&mut found, doc, citation)?;
         }
     } else if doc.string_is(kind, "citationMetadata")? && matches!(doc.node(value)?.value, Value::Object) {
-        // The Gemini API and Vertex AI name the list differently. Their `startIndex` and `endIndex`
-        // count bytes, which Chat's indexes do not, so only the page is kept.
+        // Byte offsets cannot serve as character indexes.
         for name in ["citationSources", "citations"] {
             if let Some(sources) = doc.member(value, name)? {
                 for source in doc.children(sources)? {
@@ -141,17 +216,20 @@ fn push_web(found: &mut Table<(usize, usize)>, doc: &Document, citation: usize, 
     Ok(())
 }
 
-/// Writes one citation in Chat's nested form, without the members its source lacks.
-fn write_citation(doc: &Document, citation: usize, url: usize, start: u64, e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{\"type\":\"url_citation\",\"url_citation\":{")?;
-    for name in ["start_index", "end_index"] {
+fn write_citation(
+    doc: &Document,
+    citation: usize,
+    url: usize,
+    span: &Range<u64>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
+    e.bytes(br#"{"type":"url_citation","url_citation":{"#)?;
+    for (name, fallback) in [("start_index", span.start), ("end_index", span.end)] {
         let index = doc.member(citation, name)?.and_then(|node| doc.unsigned(node).ok());
-        if let Some(index) = index.and_then(|index| index.checked_add(start)) {
-            e.string(name)?;
-            e.bytes(b":")?;
-            e.unsigned(index)?;
-            e.bytes(b",")?;
-        }
+        e.string(name)?;
+        e.bytes(b":")?;
+        e.unsigned(index.and_then(|i| i.checked_add(span.start)).unwrap_or(fallback))?;
+        e.bytes(b",")?;
     }
     e.bytes(b"\"url\":")?;
     doc.write(url, e)?;
@@ -171,7 +249,7 @@ fn text(doc: &Document, object: usize, name: &str) -> Result<Option<usize>> {
 }
 
 /// The item and block a record belongs to.
-fn part(doc: &Document, x: usize) -> Result<Option<(LocalId, u64)>> {
+fn part(doc: &Document, x: usize) -> Result<Option<Part>> {
     let (Some(item), Some(block)) = (doc.member(x, "item_id")?, doc.member(x, "block_index")?) else {
         return Ok(None);
     };

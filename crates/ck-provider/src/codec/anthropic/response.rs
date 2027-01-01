@@ -37,6 +37,7 @@ struct Block {
     initial: Option<Document>,
     input: Option<CustomInput>,
     fragments: bool,
+    web_search: bool,
     source_id: Option<Document>,
     signature_final: Option<bool>,
 }

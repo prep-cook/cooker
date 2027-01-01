@@ -223,6 +223,9 @@ pub trait Capability {
     }
     fn validate(&self, request: RequestView<'_>) -> Result<()>;
     /// Keep the attempt's Messages policy with the fence, including across ownership transfer.
+    fn anthropic_web_search(&self) -> bool {
+        false
+    }
     fn anthropic_sampling(&self) -> Option<anthropic::request::Sampling> {
         None
     }
@@ -237,6 +240,7 @@ pub trait Capability {
 pub struct ValidatedRequest<'a> {
     view: RequestView<'a>,
     destination: &'static str,
+    pub(crate) anthropic_web_search: bool,
     pub(crate) anthropic_sampling: Option<anthropic::request::Sampling>,
     pub(crate) anthropic_budget: anthropic::request::Budget,
 }
@@ -279,12 +283,20 @@ impl OwnedRequest {
         self,
         fence: impl for<'v> FnOnce(RequestView<'v>) -> Result<ValidatedRequest<'v>>,
     ) -> std::result::Result<Fenced, Box<(Error, Self)>> {
-        match fence(self.view()).map(|v| (v.destination, v.anthropic_budget, v.anthropic_sampling)) {
-            Ok((destination, anthropic_budget, anthropic_sampling)) => Ok(Fenced {
+        match fence(self.view()).map(|v| {
+            (
+                v.destination,
+                v.anthropic_budget,
+                v.anthropic_sampling,
+                v.anthropic_web_search,
+            )
+        }) {
+            Ok((destination, anthropic_budget, anthropic_sampling, anthropic_web_search)) => Ok(Fenced {
                 request: self,
                 destination,
                 anthropic_budget,
                 anthropic_sampling,
+                anthropic_web_search,
             }),
             Err(error) => Err(Box::new((error, self))),
         }
@@ -297,6 +309,7 @@ pub struct Fenced {
     destination: &'static str,
     anthropic_budget: anthropic::request::Budget,
     anthropic_sampling: Option<anthropic::request::Sampling>,
+    anthropic_web_search: bool,
 }
 impl Fenced {
     pub fn validated(&self) -> ValidatedRequest<'_> {
@@ -304,6 +317,7 @@ impl Fenced {
             view: self.request.view(),
             destination: self.destination,
             anthropic_budget: self.anthropic_budget.clone(),
+            anthropic_web_search: self.anthropic_web_search,
             anthropic_sampling: self.anthropic_sampling,
         }
     }
@@ -407,6 +421,7 @@ impl RequestFence {
         Ok(ValidatedRequest {
             view: request,
             destination: destination.destination(),
+            anthropic_web_search: destination.anthropic_web_search(),
             anthropic_sampling: destination.anthropic_sampling(),
             anthropic_budget: destination.anthropic_budget(),
         })

@@ -550,3 +550,29 @@ fn assert_cloaked_compaction_wire(wire: Wire, block: &Value, operation: Operatio
         assert!(betas.1.split(',').any(|b| b == beta), "{beta} missing from {}", betas.1);
     }
 }
+
+#[tokio::test]
+async fn web_search_keeps_its_server_name_on_keys_and_sign_in() {
+    for key in [credential("claude", ORIGIN, "local-fixture"), oauth()] {
+        let (fixture, recorder) = at(ORIGIN, &key, HAIKU, &[]);
+        let mut request = fixture.streams.request();
+        let mut ingress = responses::request::Ingress::new(
+            &mut request,
+            &fixture.streams.store,
+            identity(Direction::Request),
+            Operation::Generate,
+            LIMIT,
+        )
+        .unwrap();
+        let body =
+            json!({"model":HAIKU,"input":"hi","max_output_tokens":1024,"tools":[{"type":"web_search"}],"stream":true});
+        let (started, _) = fixture
+            .start(&mut ingress, &mut request, &serde_json::to_vec(&body).unwrap())
+            .await;
+        assert!(started.is_err(), "the proxy refuses every connection");
+        let wire = recorder.0.lock().unwrap().pop().unwrap();
+        let sent: Value = serde_json::from_str(&wire.body).unwrap();
+        assert_eq!(sent["tools"][0]["name"], "web_search");
+        assert_eq!(sent["tools"][0]["type"], "web_search_20250305");
+    }
+}
