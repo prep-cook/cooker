@@ -330,11 +330,16 @@ impl DeviceFlow {
             ("device_code", device_code),
             ("grant_type", DEVICE_GRANT),
         ]);
-        let (_, body) = self.post(&self.token_url(), body).await?;
-        let wire: PollWire =
-            serde_json::from_slice(&body).map_err(|_| auth_error(502, "kimi: failed to parse token response"))?;
+        let (status, body) = self.post(&self.token_url(), body).await?;
+        if (500..600).contains(&status) {
+            tracing::warn!(status, "kimi: poll endpoint unavailable (retrying)");
+            return Ok(None);
+        }
+        let wire: PollWire = match serde_json::from_slice(&body) {
+            Err(_) if status == 429 => PollWire::default(),
+            result => result.map_err(|_| auth_error(502, "kimi: failed to parse token response"))?,
+        };
         match wire.error.as_deref().unwrap_or_default() {
-            "" => {}
             "authorization_pending" => return Ok(None),
             "slow_down" => {
                 *interval += Duration::from_secs(5);
@@ -342,6 +347,11 @@ impl DeviceFlow {
             }
             "expired_token" => return Err(auth_error(400, "kimi: device code expired")),
             "access_denied" => return Err(auth_error(403, "kimi: access denied by user")),
+            _ if status == 429 => {
+                tracing::warn!(status, "kimi: poll rate limited (retrying)");
+                return Ok(None);
+            }
+            "" => {}
             _ => return Err(auth_error(400, "kimi: OAuth error")),
         }
         tokens(wire.token)
@@ -370,7 +380,9 @@ impl DeviceFlow {
                 match self.exchange(&code.device_code, &mut interval).await {
                     Ok(Some(tokens)) => return Ok(tokens),
                     Ok(None) => {}
-                    Err(e) if e.scope == FailureScope::Transport => interval = (interval * 2).min(lifetime),
+                    Err(e) if e.scope == FailureScope::Transport => {
+                        tracing::warn!("kimi: poll request failed (retrying)");
+                    }
                     Err(e) => return Err(e),
                 }
             }

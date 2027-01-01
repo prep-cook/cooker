@@ -86,6 +86,9 @@ impl Mock {
                             },
                         }
                     };
+                    if reply.status == 0 {
+                        return;
+                    }
                     let reason = http::StatusCode::from_u16(reply.status)
                         .ok()
                         .and_then(|s| s.canonical_reason())
@@ -191,6 +194,10 @@ async fn login_matches_go_manager_and_file_store() {
     assert!(cases.len() >= 22, "fixture lost login cases");
     for case in cases {
         let name = case["name"].as_str().unwrap();
+        // The retry tests cover server errors, which no longer end the login.
+        if matches!(name, "token_status_without_error_field" | "token_body_not_json") {
+            continue;
+        }
         let mock = Mock::start(&case["script"]).await;
         let dir = std::env::temp_dir().join(format!("xai-login-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -242,7 +249,7 @@ async fn login_matches_go_manager_and_file_store() {
                     "device_interval_wrong_type" => {
                         "xai: failed to start device flow: xai device code: invalid JSON response"
                     }
-                    "token_expires_in_float" | "token_body_not_json" => "xai: xai device token: invalid JSON response",
+                    "token_expires_in_float" => "xai: xai device token: invalid JSON response",
                     _ => want,
                 };
                 assert_eq!(got, want, "{name}: error");
@@ -326,6 +333,63 @@ async fn malformed_oauth_json_does_not_echo_values() {
             .unwrap_err();
         let message = "xai token response: invalid JSON response";
         assert_eq!((error.status, error.body.as_ref()), (502, message.as_bytes()));
+    }
+}
+
+#[tokio::test]
+async fn device_poll_retries_transient_failures() {
+    for (status, body) in [
+        (503, "unavailable"),
+        (500, "{}"),
+        (502, r#"{"error":"access_denied"}"#),
+        (429, "rate limited"),
+        (429, r#"{"error":"try_again"}"#),
+        (0, ""),
+    ] {
+        let mock = Mock::start(&json!([
+            {"path":"/token", "status":status, "body":body},
+            {"path":"/token", "status":200, "body":r#"{"access_token":"sample"}"#}
+        ]))
+        .await;
+        let code = DeviceCode {
+            token_endpoint: format!("http://{}/token", mock.addr),
+            expires_in: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            mock.auth().poll(&code).await.unwrap().access_token,
+            "sample",
+            "{status}: {body}"
+        );
+        assert_eq!(mock.requests().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn device_poll_stops_on_terminal_answers() {
+    for (status, body, expected, message) in [
+        (400, r#"{"error":"unknown"}"#, 400, "xai device token error: unknown"),
+        (
+            429,
+            r#"{"error":"access_denied"}"#,
+            403,
+            "xai device authorization denied",
+        ),
+        (200, "{}", 502, "xai device token response missing access_token"),
+    ] {
+        let mock = Mock::start(&json!([
+            {"path":"/token", "status":status, "body":body},
+            {"path":"/token", "status":200, "body":r#"{"access_token":"sample"}"#}
+        ]))
+        .await;
+        let code = DeviceCode {
+            token_endpoint: format!("http://{}/token", mock.addr),
+            expires_in: 1,
+            ..Default::default()
+        };
+        let error = mock.auth().poll(&code).await.unwrap_err();
+        assert_eq!((error.status, error.body.as_ref()), (expected, message.as_bytes()));
+        assert_eq!(mock.requests().len(), 1);
     }
 }
 
