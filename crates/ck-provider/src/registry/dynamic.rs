@@ -43,8 +43,9 @@ pub use models::{
 mod clients;
 pub use clients::{Registry, Suspension};
 mod resolve;
-use resolve::*;
+pub(crate) use resolve::preserve_suffix;
 pub use resolve::{AliasResult, execution_model_rows, execution_models, selection_model, state_model, strip_prefix};
+use resolve::{candidates, suffix_of};
 
 /// Go `responsesWebSearchProviderPathSupport`.
 fn provider_web_search_path(provider: &str) -> Option<bool> {

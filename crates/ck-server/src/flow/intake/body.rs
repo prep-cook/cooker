@@ -147,10 +147,10 @@ impl Entity {
                 ..self
             },
             Protocol::Video(VideoRoute::OpenAiCreate) => {
-                let upload = videos::openai_create(body)?;
+                let upload = videos::openai_create(body, registry)?;
                 Self {
                     body: Bytes::from(upload.body),
-                    model: upload.model.to_owned(),
+                    model: upload.model,
                     asked: asked(videos::XAI_MODEL),
                     media: client::MediaInput {
                         echo: Some(upload.echo),
@@ -168,20 +168,20 @@ impl Entity {
             },
             Protocol::Video(VideoRoute::NativePoll | VideoRoute::Content) => self,
             Protocol::Video(_) => {
-                let (upload, model) = videos::native_create(body).map_err(|reason| invalid(&reason))?;
+                let (upload, model) = videos::native_create(body, registry).map_err(|reason| invalid(&reason))?;
                 Self {
                     body: Bytes::from(upload),
-                    model: model.to_owned(),
+                    model,
                     asked: asked(videos::XAI_MODEL),
                     ..self
                 }
             }
             Protocol::Speech { .. } => {
                 let (model, normalized) =
-                    crate::inference::speech::request(body).map_err(|message| invalid(&message))?;
+                    crate::inference::speech::request(body, registry).map_err(|message| invalid(&message))?;
                 Self {
                     body: Bytes::from(normalized),
-                    model: model.to_owned(),
+                    model,
                     asked: asked(crate::inference::speech::DEFAULT_MODEL),
                     ..self
                 }

@@ -20,10 +20,20 @@ pub(super) fn full(protocol: Protocol, full: Full) -> Response {
 
 /// The refusal of the first model that `call` names and its key may not use. `asked` is the name
 /// the client wrote where the route reads it as another one.
-pub(super) fn refused_model(call: &Call, asked: Option<&str>, models: Option<&[String]>) -> Option<Response> {
+pub(super) fn refused_model(
+    call: &Call,
+    asked: Option<&str>,
+    models: Option<&[String]>,
+    registry: &Registry,
+) -> Option<Response> {
     models?;
     let asked = asked.unwrap_or(&call.model);
-    let refused = if !allowed(models, asked) && (!asked.is_empty() || upstream_chooses(call)) {
+    let model = if matches!(call.protocol, Protocol::Search { .. }) {
+        asked
+    } else {
+        registry.discovered_alias(&call.model).unwrap_or(asked)
+    };
+    let refused = if !allowed(models, model) && (!asked.is_empty() || upstream_chooses(call)) {
         if asked.is_empty() {
             "chosen by the upstream".to_owned()
         } else {

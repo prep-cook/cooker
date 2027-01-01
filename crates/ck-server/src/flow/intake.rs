@@ -138,7 +138,7 @@ async fn read_allowed(
     let models = snapshot.view.models(call.access.principal.as_bytes());
     // A poll follows a job whose model was checked when it began.
     if job.is_none()
-        && let Some(refusal) = policy::refused_model(call, read.asked.as_deref(), models)
+        && let Some(refusal) = policy::refused_model(call, read.asked.as_deref(), models, registry)
     {
         request.withdraw();
         return Err(Box::new(refusal));

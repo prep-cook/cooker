@@ -15,7 +15,7 @@ pub(super) fn suffix_of(model: &str) -> Option<&str> {
     model.ends_with(')').then(|| &model[open + 1..model.len() - 1])
 }
 
-pub(super) fn preserve_suffix(resolved: &str, requested: &str) -> String {
+pub(crate) fn preserve_suffix(resolved: &str, requested: &str) -> String {
     let resolved = resolved.trim();
     if resolved.is_empty() || suffix_of(resolved).is_some() {
         return resolved.to_owned();
