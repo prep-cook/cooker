@@ -194,10 +194,6 @@ async fn login_matches_go_manager_and_file_store() {
     assert!(cases.len() >= 22, "fixture lost login cases");
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        // The retry tests cover server errors, which no longer end the login.
-        if matches!(name, "token_status_without_error_field" | "token_body_not_json") {
-            continue;
-        }
         let mock = Mock::start(&case["script"]).await;
         let dir = std::env::temp_dir().join(format!("xai-login-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

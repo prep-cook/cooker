@@ -225,43 +225,16 @@ impl Protocol {
     }
 
     pub(super) fn read_failed(self, rejection: &axum::extract::rejection::BytesRejection) -> Response {
-        match self {
-            Self::Chat
-            | Self::DeferredCreate
-            | Self::DeferredPoll
-            | Self::Video(_)
-            | Self::Responses { .. }
-            | Self::ResponsesCompact { .. }
-            | Self::ResponsesCount
-            | Self::Speech { .. }
-            | Self::Transcription
-            | Self::ImagePoll
-            | Self::Search { .. }
-            | Self::Image { .. } => claude::read_failed(rejection),
-            _ => {
-                let (status, reason) = claude::read_error(rejection);
-                self.invalid_body(status, &reason)
-            }
-        }
+        let (status, reason) = claude::read_error(rejection);
+        self.invalid_body(status, &reason)
     }
 
     pub(super) fn invalid_body(self, status: u16, reason: &str) -> Response {
         let message = format!("Invalid request: {reason}");
-        match self {
-            Self::Chat
-            | Self::DeferredCreate
-            | Self::DeferredPoll
-            | Self::Video(_)
-            | Self::Responses { .. }
-            | Self::ResponsesCompact { .. }
-            | Self::ResponsesCount
-            | Self::Speech { .. }
-            | Self::Transcription
-            | Self::ImagePoll
-            | Self::Search { .. }
-            | Self::Image { .. } => respond::error_detail(status, &message, "invalid_request_error"),
-            Self::Anthropic | Self::AnthropicCount => crate::http::errors::anthropic(status, &message),
-            Self::Gemini { .. } => crate::http::errors::gemini(status, reason),
+        match self.format() {
+            Format::Claude => crate::http::errors::anthropic(status, &message),
+            Format::Gemini => crate::http::errors::gemini(status, reason),
+            _ => respond::error_detail(status, &message, "invalid_request_error"),
         }
     }
 
@@ -321,21 +294,10 @@ impl Protocol {
     }
 
     pub(super) fn failure(self, failure: &Failure) -> Response {
-        match self {
-            Self::Chat
-            | Self::DeferredCreate
-            | Self::DeferredPoll
-            | Self::Video(_)
-            | Self::Responses { .. }
-            | Self::ResponsesCompact { .. }
-            | Self::ResponsesCount
-            | Self::Speech { .. }
-            | Self::Transcription
-            | Self::ImagePoll
-            | Self::Search { .. }
-            | Self::Image { .. } => errors::openai(failure),
-            Self::Anthropic | Self::AnthropicCount => errors::claude(failure),
-            Self::Gemini { .. } => errors::gemini(failure),
+        match self.format() {
+            Format::Claude => errors::claude(failure),
+            Format::Gemini => errors::gemini(failure),
+            _ => errors::openai(failure),
         }
     }
 
@@ -561,6 +523,44 @@ mod image_poll_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejected_body_reads_use_client_error_families() {
+        use axum::{
+            body::Body,
+            extract::{FromRequest, Request},
+        };
+
+        let body = Body::from_stream(futures_util::stream::iter([Err::<Bytes, _>(
+            crate::http::body_limit::TooLarge,
+        )]));
+        let rejection = Bytes::from_request(Request::new(body), &()).await.unwrap_err();
+        let gemini = Protocol::Gemini {
+            operation: Operation::Generate,
+            stream: false,
+        };
+        for protocol in [
+            Protocol::Chat,
+            Protocol::Responses { codex: false },
+            Protocol::Anthropic,
+            gemini,
+        ] {
+            let response = protocol.read_failed(&rejection);
+            assert_eq!(response.status(), 413);
+            let expected = match protocol {
+                Protocol::Anthropic => {
+                    let id = response.headers()["request-id"].to_str().unwrap();
+                    format!(r#"{{"type":"error","error":{{"type":"request_too_large","message":"Invalid request: http: request body too large"}},"request_id":"{id}"}}"#)
+                }
+                Protocol::Gemini { .. } => r#"{"error":{"code":413,"message":"http: request body too large","status":"RESOURCE_EXHAUSTED"}}"#.to_owned(),
+                _ => r#"{"error":{"message":"Invalid request: http: request body too large","type":"invalid_request_error","param":null,"code":null}}"#.to_owned(),
+            };
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024).await.unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn only_gemini_uses_the_alt_query() {

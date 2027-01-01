@@ -120,40 +120,26 @@ impl<'a> Directory<'a> {
             provider: self.provider(),
             ..Default::default()
         };
+        match self.kind {
+            Kind::Gemini => crate::google_wire::api_key(&mut headers, key),
+            Kind::Claude
+                if !key.is_empty()
+                    && (!self.relay || (crate::tokens::first_party(self.base) && !key.contains("sk-ant-oat"))) =>
+            {
+                headers.set("x-api-key", key);
+            }
+            kind if !key.is_empty() || matches!(kind, Kind::Meta) => {
+                headers.set("authorization", format!("Bearer {key}"));
+            }
+            _ => {}
+        }
         let readable = match self.kind {
             Kind::Claude => {
-                if !key.is_empty() {
-                    if !self.relay || (crate::tokens::first_party(self.base) && !key.contains("sk-ant-oat")) {
-                        headers.set("x-api-key", key);
-                    } else {
-                        headers.set("authorization", format!("Bearer {key}"));
-                    }
-                }
                 headers.set("anthropic-version", "2023-06-01");
                 claude(client, base, headers, &mut answer, self.relay).await?
             }
-            Kind::OpenAi { responses } => {
-                if !key.is_empty() {
-                    headers.set("authorization", format!("Bearer {key}"));
-                }
-                if self.relay {
-                    relay_data(client, base, headers, &mut answer).await?
-                } else {
-                    openai(client, base, headers, &mut answer, responses).await?
-                }
-            }
-            Kind::Gemini => {
-                crate::google_wire::api_key(&mut headers, key);
-                gemini(client, base, headers, &mut answer, self.relay).await?
-            }
-            Kind::Meta => {
-                headers.set("authorization", format!("Bearer {key}"));
-                if self.relay {
-                    relay_data(client, base, headers, &mut answer).await?
-                } else {
-                    meta(client, base, headers, &mut answer).await?
-                }
-            }
+            Kind::Gemini => gemini(client, base, headers, &mut answer, self.relay).await?,
+            Kind::OpenAi { .. } | Kind::Meta => data_list(client, base, headers, &mut answer, self).await?,
         };
         readable.then_some(answer).ok_or(ProbeError::NoReadableEntries)
     }
@@ -398,47 +384,6 @@ fn openai_snapshot(id: &str) -> bool {
         })
 }
 
-async fn relay_data(
-    client: &wreq::Client,
-    base: &str,
-    headers: GoHeaders,
-    answer: &mut ProbedModels,
-) -> Result<bool, ProbeError> {
-    let page: ModelList = get(client, &format!("{base}/models"), headers).await?;
-    let mut readable = page.data.is_empty();
-    for row in rows::<ModelRow>(page.data).filter(|row| relay_id(&row.id)) {
-        readable = true;
-        if relay_chat(&row.id) || answer.provider == "openai" && crate::codex_images::is_model(&row.id) {
-            answer.listed.push(row.into_spec(answer.provider));
-        }
-    }
-    Ok(readable)
-}
-
-async fn openai(
-    client: &wreq::Client,
-    origin: &str,
-    headers: GoHeaders,
-    answer: &mut ProbedModels,
-    responses: bool,
-) -> Result<bool, ProbeError> {
-    let mut readable = false;
-    let page: ModelList = get(client, &format!("{origin}/models"), headers).await?;
-    for row in rows::<ModelRow>(page.data).filter(|row| valid_id(&row.id)) {
-        readable = true;
-        if responses && crate::codex_images::MODELS.iter().any(|(id, _)| *id == row.id) {
-            answer.available.insert(row.id);
-        } else if public_name(&row.id)
-            && openai_chat(&row.id)
-            && !openai_snapshot(&row.id)
-            && (responses || !row.id.split('-').any(|part| matches!(part, "codex" | "pro")))
-        {
-            answer.listed.push(row.into_spec("openai"));
-        }
-    }
-    Ok(readable)
-}
-
 fn meta_chat(id: &str) -> bool {
     id.strip_prefix("muse-").is_some_and(|name| {
         !name.is_empty()
@@ -448,21 +393,38 @@ fn meta_chat(id: &str) -> bool {
     })
 }
 
-async fn meta(
+async fn data_list(
     client: &wreq::Client,
     base: &str,
     headers: GoHeaders,
     answer: &mut ProbedModels,
+    directory: Directory<'_>,
 ) -> Result<bool, ProbeError> {
     let page: ModelList = get(client, &format!("{base}/models"), headers).await?;
-    for row in rows::<ModelRow>(page.data).filter(|row| valid_id(&row.id)) {
-        if meta_chat(&row.id) {
-            answer.listed.push(row.into_spec(crate::meta::PROVIDER));
-        } else {
-            answer.available.insert(row.id);
+    let mut readable = directory.relay && page.data.is_empty();
+    let valid = if directory.relay { relay_id } else { valid_id };
+    for row in rows::<ModelRow>(page.data).filter(|row| valid(&row.id)) {
+        readable = true;
+        let id = &row.id;
+        let listed = match directory.kind {
+            _ if directory.relay => relay_chat(id) || answer.provider == "openai" && crate::codex_images::is_model(id),
+            Kind::OpenAi { responses } if !(responses && crate::codex_images::is_model(id)) => {
+                public_name(id)
+                    && openai_chat(id)
+                    && !openai_snapshot(id)
+                    && (responses || !id.split('-').any(|part| matches!(part, "codex" | "pro")))
+            }
+            Kind::Meta if meta_chat(id) => true,
+            _ => {
+                answer.available.insert(row.id);
+                continue;
+            }
+        };
+        if listed {
+            answer.listed.push(row.into_spec(answer.provider));
         }
     }
-    Ok(!answer.listed.is_empty() || !answer.available.is_empty())
+    Ok(readable)
 }
 
 #[derive(Deserialize)]

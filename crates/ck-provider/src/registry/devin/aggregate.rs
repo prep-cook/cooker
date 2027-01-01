@@ -1,6 +1,7 @@
 //! Grouping model variants into one listed model.
 
 use super::{store::go_quote, *};
+use crate::thinking::WIRE_LEVELS;
 
 const COMPOUND_SUFFIXES: [(&str, &str, &str); 16] = [
     ("-low-fast", "low", ""),
@@ -119,18 +120,11 @@ pub(super) fn clean_display_name(name: &str) -> String {
     }
 }
 
-fn level_rank(level: &str) -> u8 {
+fn level_rank(level: &str) -> usize {
     match level {
-        "none" => 0,
-        "minimal" => 1,
-        "low" => 2,
-        "medium" => 3,
-        "high" => 4,
-        "xhigh" => 5,
-        "max" => 6,
-        "fast" => 7,
-        "priority" => 8,
-        _ => 99,
+        "fast" => WIRE_LEVELS.len(),
+        "priority" => WIRE_LEVELS.len() + 1,
+        _ => WIRE_LEVELS.iter().position(|&wire| wire == level).unwrap_or(99),
     }
 }
 

@@ -189,24 +189,6 @@ async fn slow_down_does_not_extend_device_code_lifetime() {
 }
 
 #[tokio::test]
-async fn device_poll_recovers_from_read_failure_but_stops_on_denial() {
-    let mock = Mock::start(&serde_json::json!([
-        {"status":200,"missing":1},
-        {"status":400,"body":"{\"error\":\"access_denied\"}"}
-    ]))
-    .await;
-    let flow = DeviceFlow::new(wreq::Client::new(), "kimi.com", "d")
-        .with_oauth_host(&mock.url)
-        .with_min_interval(std::time::Duration::from_millis(2));
-    let code = kimi_auth::DeviceCode {
-        expires_in: 2,
-        ..Default::default()
-    };
-    assert_eq!(flow.poll(&code).await.unwrap_err().status, 403);
-    assert_eq!(mock.captured().len(), 2);
-}
-
-#[tokio::test]
 async fn device_poll_retries_transient_failures() {
     for answer in [
         serde_json::json!({"status":503,"body":"unavailable"}),
@@ -235,6 +217,7 @@ async fn device_poll_retries_transient_failures() {
 async fn device_poll_stops_on_terminal_answers() {
     for (status, body, expected, message) in [
         (400, r#"{"error":"unknown"}"#, 400, "kimi: OAuth error"),
+        (400, r#"{"error":"access_denied"}"#, 403, "kimi: access denied by user"),
         (429, r#"{"error":"access_denied"}"#, 403, "kimi: access denied by user"),
         (200, "{}", 502, "kimi: empty access token in response"),
     ] {
