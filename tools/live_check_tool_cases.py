@@ -29,7 +29,7 @@ class ToolFixture:
         messages, fault = body["messages"], self.server.fault
         if messages[-1]["role"] == "tool":
             call = messages[-2]["tool_calls"][0]
-            self.check(body["tool_choice"] == "none" and messages[-1]["tool_call_id"] == call["id"])
+            self.check(body["tool_choice"] == "auto" and messages[-1]["tool_call_id"] == call["id"])
             self.check(call == CALL and not body.get("stream"))
             return self.chat_reply(model, {"content": "wrong" if fault == "wrong-result" else messages[-1]["content"]})
         self.check(body["tool_choice"] == ("auto" if model.startswith("claude-") else "required"))
