@@ -1,13 +1,13 @@
 //! An open part and the strings it collects.
 
-use super::part::move_absorbed;
+use super::{Egress, part::move_absorbed};
 use ck_provider::codec::{
-    Result,
+    Error, Result,
     document::{Document, Value},
     event::LocalId,
     pieces::Pieces,
 };
-use ck_stream::Writer;
+use ck_stream::{ScratchLease, Writer};
 
 pub(super) struct Block {
     pub(super) item: LocalId,
@@ -24,6 +24,8 @@ pub(super) struct Block {
     pub(super) support: Option<usize>,
     pub(super) streamed_bytes: u64,
     pub(super) thought: bool,
+    /// Chat thought and text blocks can stay open together until the choice finishes.
+    pub(super) chat_thought: bool,
     /// A streamed part holds its latest text until more text, its signature or its end arrives.
     pub(super) held: bool,
     /// A buffered part whose content so far was written ahead of a tool call outside any block,
@@ -59,5 +61,56 @@ impl Block {
     /// Completes the collected strings, before the part's document leaves the block.
     pub(super) fn complete(&mut self, owner: &mut Writer) -> Result<()> {
         self.strings.complete(owner, &mut self.document)
+    }
+}
+
+impl Egress {
+    /// The parts array of the buffered candidate of `choice`.
+    pub(super) fn parts(&mut self, choice: u64) -> Result<usize> {
+        let slot = self.choice(choice, false)?;
+        let candidate = self.choices[slot].node.ok_or(Error::Schema)?;
+        let body = self.body.as_ref().ok_or(Error::Schema)?;
+        body.required(body.required(candidate, "content")?, "parts")
+    }
+
+    pub(super) fn append_part(&mut self, choice: u64, document: Document, thought_first: bool) -> Result<()> {
+        let parts = self.parts(choice)?;
+        let body = self.body.as_mut().ok_or(Error::Schema)?;
+        let part = body.absorb(document)?;
+        body.append(parts, part)?;
+        if thought_first {
+            // Chat can close the answer block before the thought block, or read it first in JSON.
+            let mut next = body.node(parts)?.first;
+            while let Some(prior) = next.filter(|&node| node != part) {
+                next = body.node(prior)?.next;
+                if let Some(thought) = body.member(prior, "thought")?
+                    && matches!(body.node(thought)?.value, Value::Bool(true))
+                {
+                    continue;
+                }
+                body.detach(parts, prior)?;
+                body.append(parts, prior)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A held delta must reach the stream before a delta in the other Chat block overtakes it.
+    pub(super) fn write_chat_thought_transition(
+        &mut self,
+        owner: &mut Writer,
+        block: usize,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        for other in 0..self.blocks.len() {
+            if other != block
+                && self.blocks[other].held
+                && self.blocks[other].item == self.blocks[block].item
+                && (self.blocks[other].chat_thought || self.blocks[block].chat_thought)
+            {
+                self.write_part(owner, other, output)?;
+            }
+        }
+        Ok(())
     }
 }

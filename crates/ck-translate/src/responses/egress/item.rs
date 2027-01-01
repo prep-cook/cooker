@@ -1,6 +1,9 @@
 use super::super::opaque::{SIGNS_NEXT, SIGNS_PREVIOUS};
 use super::*;
-use ck_provider::codec::identity::source_call;
+use ck_provider::codec::{
+    identity::{answer_id, source_call},
+    media::local_id,
+};
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
     pub(super) fn emit_item(
@@ -26,19 +29,33 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         node: usize,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        let doc = &mut self.document;
+        let doc = &self.document;
         let x = doc.required(node, "x_ck")?;
+        self.open_item(owner, x, (doc.member(node, "attributes")?, None), output)
+            .map(|_| ())
+    }
+
+    fn open_item(
+        &mut self,
+        owner: &mut Writer,
+        x: usize,
+        (attributes, id): (Option<usize>, Option<LocalId>),
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<usize> {
+        let doc = &mut self.document;
         let output_node = doc.required(doc.root(), "output")?;
         let item = doc.add(None, Value::Object)?;
         doc.append(output_node, item)?;
-        if let Some(attributes) = doc.member(node, "attributes")? {
+        if let Some(attributes) = attributes {
             doc.merge(item, attributes)?;
         }
         let native = doc.member(item, "type")?.is_some();
         if !native {
             doc.set(item, "type", Value::Text("message"))?;
         }
-        if doc.member(item, "id")?.is_none() {
+        if let Some(id) = id {
+            doc.set_id(item, "id", id)?;
+        } else if doc.member(item, "id")?.is_none() {
             let prefix = ids::item_prefix(doc, item)?;
             let id = ids::scoped_id(doc, x, "item_id", self.id, prefix)?;
             doc.set_id(item, "id", id)?;
@@ -58,10 +75,27 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         doc.bind_origin(item, x, None)?;
         if !native {
             self.pending = Some(item);
-            return Ok(());
+            return Ok(item);
         }
         let index = native_index(doc, item, "output_index", doc.children(output_node)?.count() as u64 - 1)?;
-        self.emit_item(owner, (item, index), "response.output_item.added", output)
+        self.emit_item(owner, (item, index), "response.output_item.added", output)?;
+        Ok(item)
+    }
+
+    /// Closes an announced message at a block boundary and gives its later blocks a fresh item.
+    fn cut_message(
+        &mut self,
+        owner: &mut Writer,
+        at: At,
+        id: LocalId,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<At> {
+        self.document.set(at.item, "status", Value::Text("completed"))?;
+        self.emit_item(owner, (at.item, at.index), "response.output_item.done", output)?;
+        self.document.unbind_origin(at.item)?;
+        let item = self.open_item(owner, at.x, (None, Some(id)), output)?;
+        let index = position(&self.document, item)?;
+        Ok(At { item, index, ..at })
     }
 
     /// Turns the item into a function or custom call with the restored call identity. A source
@@ -76,30 +110,32 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         if self.pending == Some(at.item) {
             self.signature_item(owner, at, Some(SIGNS_NEXT), output)?;
         }
-        if search::start(&self.document, node, x)? {
+        let doc = &self.document;
+        let search = search::start(doc, node, x)?;
+        let separate = is(doc, at.item, "type", "message")?;
+        // Block-scoped calls follow closed text. Calls outside blocks can overlap text that
+        // is still arriving, so they cannot close the message here.
+        let at = if self.foreign && separate && self.pending != Some(at.item) && block_index(doc, x)?.is_some() {
+            let id = ids::scoped_id(doc, x, "tool_call_id", self.id, "msg_")?;
+            self.cut_message(owner, at, id, output)?
+        } else {
+            at
+        };
+        if search {
             return self.search_start(owner, at, output);
         }
         let doc = &mut self.document;
         if is(doc, node, "kind", "server")? && super::super::response::Server::from_item(doc, at.item)?.is_some() {
             return Ok(());
         }
-        let separate = is(doc, at.item, "type", "message")?;
         let custom = is(doc, node, "kind", "custom")?;
-        let (item, mut index) = if separate {
+        let (item, index) = if separate {
             let prefix = if custom { "ctc_" } else { "fc_" };
             let id = ids::scoped_id(doc, x, "tool_call_id", self.id, prefix)?;
-            call_item(doc, x, id)?
+            call_item(doc, at, id, self.pending)?
         } else {
             (at.item, at.index)
         };
-        // A call's message that is still pending moves behind the call, which takes its output
-        // index: the message may never be shown, and no later item may repeat an index.
-        if separate && self.pending == Some(at.item) {
-            let output_node = doc.required(doc.root(), "output")?;
-            doc.detach(output_node, at.item)?;
-            doc.append(output_node, at.item)?;
-            index = position(doc, item)?;
-        }
         if custom {
             doc.set(item, "type", Value::Text("custom_tool_call"))?;
         } else {
@@ -139,7 +175,18 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             // `redacted` drops its data and `tool_start` makes the call's item: no part here.
             return Ok(());
         }
-        let (item, index) = if (summary || thinking) && is(&self.document, at.item, "type", "message")? {
+        let doc = &self.document;
+        let (item, index) = if (summary || thinking) && is(doc, at.item, "type", "message")? {
+            let at = if self.pending != Some(at.item)
+                && let Some(source) = doc.member(x, "source")?
+                && is(doc, source, "protocol", "anthropic")?
+            {
+                let block = doc.unsigned(doc.required(x, "block_index")?)?;
+                let id = answer_id("msg_", self.id, local_id(b'b', block)?)?;
+                self.cut_message(owner, at, id, output)?
+            } else {
+                at
+            };
             self.reasoning_item(owner, at, output)?
         } else {
             (at.item, at.index)
@@ -524,13 +571,17 @@ fn split_call(doc: &Document, item: usize) -> Result<bool> {
     Ok(doc.origin(item)?.is_some_and(|(_, carrier)| carrier == Some(CALL_ITEM)))
 }
 
-/// Appends a function call output item for the call that `x` starts inside a message item.
-pub(super) fn call_item(doc: &mut Document, x: usize, id: LocalId) -> Result<(usize, u64)> {
+/// Appends a call split out of a message item, ahead of that message if still unannounced.
+pub(super) fn call_item(doc: &mut Document, at: At, id: LocalId, pending: Option<usize>) -> Result<(usize, u64)> {
     let output = doc.required(doc.root(), "output")?;
     let item = doc.add(None, Value::Object)?;
     doc.append(output, item)?;
     doc.set_id(item, "id", id)?;
     doc.set(item, "status", Value::Text("in_progress"))?;
-    doc.bind_origin(item, x, Some(CALL_ITEM))?;
-    Ok((item, doc.children(output)?.count() as u64 - 1))
+    doc.bind_origin(item, at.x, Some(CALL_ITEM))?;
+    if pending == Some(at.item) {
+        doc.detach(output, at.item)?;
+        doc.append(output, at.item)?;
+    }
+    Ok((item, position(doc, item)?))
 }

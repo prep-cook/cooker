@@ -45,27 +45,12 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         at: At,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        // Text before and after a search belongs to different output items.
-        if self.pending != Some(at.item) {
-            self.item_end(owner, at, output)?;
-            self.document.unbind_origin(at.item)?;
-            self.item_start(owner, at.node, output)?;
-            let next = self.pending.ok_or(Error::Schema)?;
-            let doc = &mut self.document;
-            let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "msg_")?;
-            doc.set_id(next, "id", id)?;
-        }
         let doc = &mut self.document;
         let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "ws_")?;
-        let (item, _) = item::call_item(doc, at.x, id)?;
-        let list = doc.required(doc.root(), "output")?;
-        let pending = self.pending.ok_or(Error::Schema)?;
-        doc.detach(list, pending)?;
-        doc.append(list, pending)?;
+        let (item, index) = item::call_item(doc, at, id, self.pending)?;
         doc.set(item, "type", Value::Text("web_search_call"))?;
         let action = doc.set(item, "action", Value::Object)?;
         doc.set(action, "type", Value::Text("search"))?;
-        let index = position(doc, item)?;
         self.emit_item(owner, (item, index), "response.output_item.added", output)?;
         self.progress(owner, (item, index), "response.web_search_call.in_progress", output)?;
         self.progress(owner, (item, index), "response.web_search_call.searching", output)
