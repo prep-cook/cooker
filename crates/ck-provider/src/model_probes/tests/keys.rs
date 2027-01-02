@@ -249,7 +249,7 @@ async fn openai_list_keeps_supported_main_ids() {
     let up = routed(|key, path| {
         assert_eq!(key, "Bearer mock-openai");
         assert_eq!(path, "/v1/models");
-        Reply::Answer(200, r#"{"object":"list","data":[null,{"id":"gpt-invalid/segment"},{"id":"gpt-malformed","created":"today"},{"id":"gpt-6-sol","object":"model","owned_by":"openai"},{"id":"gpt-9-mini","created":123,"owned_by":"openai"},{"id":"gpt-9-mini-2026-01-01"},{"id":"gpt-9-preview-2026-01-01"},{"id":"gpt-9-test"},{"id":"gpt-4o-realtime-preview"},{"id":"text-embedding-3-small"}]}"#)
+        Reply::Answer(200, r#"{"object":"list","data":[null,{"id":"gpt-invalid/segment"},{"id":"gpt-malformed","created":"today"},{"id":"gpt-6-sol","object":"model","owned_by":"openai"},{"id":"gpt-9-mini","created":123,"owned_by":"openai"},{"id":"gpt-9-mini-2026-01-01"},{"id":"gpt-9-preview-2026-01-01"},{"id":"gpt-9-test"},{"id":"gpt-4o-realtime-preview"},{"id":"gpt-live-1.2"},{"id":"text-embedding-3-small"}]}"#)
     }).await;
     let (cfg, creds) = config(
         "api-keys:\n  codex:\n  - base-url: https://api.openai.com/v1\n    keys: [{api-key: mock-openai}]\n  openai-compatibility:\n  - name: official\n    base-url: https://api.openai.com/v1\n    keys: [{api-key: mock-openai}]\n",
