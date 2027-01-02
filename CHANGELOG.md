@@ -6,6 +6,27 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.14] - 2027-01-02
+
+### Changed
+
+- Requests to Grok with `stop`, `seed`, a presence or frequency penalty or `logit_bias` are answered instead of refused. xAI ignores these settings, so they are left out, as for GPT models. (#245)
+
+### Fixed
+
+- Gemini models on Antigravity now receive your output token limit, capped at the model's maximum. (#240)
+- Antigravity now receives text from Messages documents and HTTP or HTTPS links to images and PDFs from Messages and Chat Completions. Messages also forwards these links in tool results. (#241)
+- Long Codex conversations on Claude models can be compacted: a `compaction_trigger` no longer gets a 400 with an Anthropic key or sign-in. Claude 4.5 and older, which Anthropic cannot compact, get a summary instead, also at `/v1/responses/compact`. (#244)
+- A `codex` key at a relay sends `instructions` only when the client does. Kimi models behind a relay refused the empty field. (#232)
+- `/v1/responses/compact` with a Codex API key also works at relays without that endpoint, and with models for which OpenAI's own endpoint fails. (#243)
+- Chat requests sent directly to DeepSeek now honor `max_completion_tokens`, even when the request also includes `max_tokens`. (#237)
+- PDF and other file data sent in Messages or Gemini format, also inside a tool result, now works with GPT and Grok models. They refused it because it had no file name. (#234)
+- Messages and token counting now accept documents containing text and image blocks. Chat providers receive plain-text documents as text instead of files, including in tool results. (#242)
+- Extending a video works with a signed-in Grok account. The request went to an address that has no video extension and answered 405. (#233)
+- Grok now accepts JSON mode from Chat, Responses and Gemini clients. (#239)
+- An OpenAI API key no longer lists `gpt-live` models. They take neither text requests nor the Realtime WebSocket, so a request to one always failed. (#235)
+- Codex search uses the server's Codex identity for non-Codex clients. If upstream web protection refuses a Codex request with an HTML 403 block page, cooker returns a short message without putting the account on cooldown. (#238)
+
 ## [0.1.0-alpha.13] - 2027-01-02
 
 ### Fixed
@@ -222,7 +243,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.13...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.14...HEAD
+[0.1.0-alpha.14]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
 [0.1.0-alpha.12]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...v0.1.0-alpha.12
 [0.1.0-alpha.11]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.10...v0.1.0-alpha.11
