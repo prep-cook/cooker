@@ -333,6 +333,8 @@ pub enum FailureScope {
     CredentialQuotaExhausted,
     /// Connection/transport lifecycle fault: may fail over, must not cool credentials.
     Transport,
+    /// Upstream web protection refused the caller, not the credential.
+    UpstreamClientBlock,
     /// A successful response could not be decoded here. Failover is allowed without cooling.
     ResponseDecode,
 }

@@ -218,11 +218,33 @@ pub(crate) fn request_fault(status: u16, body: &str) -> bool {
     matches!(status, 400 | 409 | 413 | 422)
 }
 
+fn is_html_page(body: &str) -> bool {
+    let Some((tag, _)) = body.trim_start().split_once('>') else {
+        return false;
+    };
+    let mut words = tag.split_ascii_whitespace();
+    let first = words.next().unwrap_or_default();
+    first.eq_ignore_ascii_case("<html")
+        || (first.eq_ignore_ascii_case("<!doctype")
+            && words.next().is_some_and(|kind| kind.eq_ignore_ascii_case("html")))
+}
+
 /// `newCodexStatusErrWithCooling` as an [`ExecError`]: usage-limit exhaustion is
 /// credential-wide unless model-level cooling is on, an exhausted account always is;
 /// capacity, turn-rate, usage and account limits are 429.
 pub(crate) fn status_error(status: u16, body: &[u8], headers: HeaderMap, model_level_cooling: bool) -> ExecError {
     let raw = String::from_utf8_lossy(body);
+    if status == 403 && is_html_page(&raw) && !crate::classify::is_cloudflare(status, &raw) {
+        return ExecError {
+            headers: Box::new(headers),
+            ..ExecError::local(
+                status,
+                FailureScope::UpstreamClientBlock,
+                "The upstream's web protection refused the request.",
+            )
+            .from_upstream()
+        };
+    }
     let code = if is_usage_limit(&raw) || is_capacity(&raw) {
         429
     } else {

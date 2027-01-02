@@ -340,10 +340,10 @@ fn statusless(e: &ExecError) -> Option<(String, String)> {
     })
 }
 
-/// Cloudflare's plain-text refusal of the caller's address or client signature. It says
-/// nothing about the credential: no cooldown and no retry round, but failover goes on.
-fn is_cloudflare_client_block(e: &ExecError) -> bool {
-    go_status(e) == 403 && error_text(e).trim().eq_ignore_ascii_case("error code: 1010")
+/// Web protection blocked the caller, so fail over without a cooldown or retry round.
+fn is_upstream_client_block(e: &ExecError) -> bool {
+    e.scope == FailureScope::UpstreamClientBlock
+        || (go_status(e) == 403 && error_text(e).trim().eq_ignore_ascii_case("error code: 1010"))
 }
 
 /// Go `shouldSkipCredentialCooldown`: request faults and transport or connection
@@ -353,7 +353,7 @@ fn is_cloudflare_client_block(e: &ExecError) -> bool {
 /// both fallbacks to the message, where the transient one ignores a message naming a
 /// TLS handshake timeout.
 pub fn skips_cooldown(e: &ExecError) -> bool {
-    if is_request_invalid(e) || is_transport(e) || is_cloudflare_client_block(e) {
+    if is_request_invalid(e) || is_transport(e) || is_upstream_client_block(e) {
         return true;
     }
     let Some((text, lower)) = statusless(e) else {
@@ -427,7 +427,7 @@ pub fn is_transport(e: &ExecError) -> bool {
 /// (`isTransientTransportError`), which leaves out the lifecycle-only texts.
 pub fn is_retry_round(e: &ExecError) -> bool {
     is_transport(e)
-        || (matches!(go_status(e), 403 | 408 | 429 | 500 | 502 | 503 | 504) && !is_cloudflare_client_block(e))
+        || (matches!(go_status(e), 403 | 408 | 429 | 500 | 502 | 503 | 504) && !is_upstream_client_block(e))
         || statusless(e).is_some_and(|(_, lower)| transient_message(&lower))
 }
 

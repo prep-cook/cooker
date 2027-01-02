@@ -81,6 +81,9 @@ impl Rules {
     }
 
     pub fn error_action(&self, c: &Credential, error: &ExecError) -> Action {
+        if error.scope == FailureScope::UpstreamClientBlock {
+            return Action::default();
+        }
         let can_cool = error.scope != FailureScope::ResponseDecode;
         let file_rules: Vec<_> = metadata(c, "request_scoped_errors")
             .and_then(Value::as_array)
