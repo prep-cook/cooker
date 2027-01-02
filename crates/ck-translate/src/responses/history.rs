@@ -28,6 +28,7 @@ enum Part {
     Summary,
     Encrypted,
     Redacted,
+    Compaction,
 }
 
 impl Part {
@@ -38,6 +39,7 @@ impl Part {
             Self::Summary => "reasoning_summary",
             Self::Encrypted => "encrypted",
             Self::Redacted => "redacted",
+            Self::Compaction => "opaque",
         }
     }
 }
@@ -59,8 +61,8 @@ struct Block {
     item: usize,
     block: u64,
     part: Option<Part>,
-    /// Staging fragments of the text, reasoning or redacted data.
-    text: usize,
+    /// Staged text fragments or the complete compaction payload.
+    data: usize,
     /// The replay kind and staging fragments of the block's signature.
     signature: Option<(&'static str, usize)>,
 }
@@ -204,7 +206,7 @@ impl Reduction {
             Kind::ReasoningRedacted => {
                 let block = self.find_block(event, x)?;
                 let data = event.required(event.root(), "data")?;
-                self.copy_into(event, &[(self.blocks[block].text, data)])
+                self.copy_into(event, &[(self.blocks[block].data, data)])
             }
             Kind::ToolStart => self.tool(event, x),
             Kind::ItemEnd => self.finished_item(event, x),
@@ -226,9 +228,11 @@ impl Reduction {
     fn item(&mut self, event: &Document, x: usize) -> Result<()> {
         let local = identity::local(event, event.required(x, "item_id")?)?;
         let kind = event.required(event.root(), "kind")?;
-        if !["message", "reasoning", "function_call", "custom_tool_call"]
-            .into_iter()
-            .try_fold(false, |any, name| Ok::<_, Error>(any || event.string_is(kind, name)?))?
+        let compaction = event.string_is(kind, "compaction")?;
+        if !compaction
+            && !["message", "reasoning", "function_call", "custom_tool_call"]
+                .into_iter()
+                .try_fold(false, |any, name| Ok::<_, Error>(any || event.string_is(kind, name)?))?
         {
             return Err(Error::Unsupported);
         }
@@ -237,7 +241,7 @@ impl Reduction {
             None => "assistant",
         };
         let message = event.string_is(kind, "message")?;
-        self.push_item(Some(local), role, false, message)?;
+        self.push_item(Some(local), role, compaction, message)?;
         Ok(())
     }
 
@@ -292,7 +296,7 @@ impl Reduction {
             item,
             block,
             part,
-            text,
+            data: text,
             signature: None,
         })?;
         Ok(())
@@ -309,7 +313,7 @@ impl Reduction {
             if let Some(text) = event.member(delta, key)?
                 && !matches!(event.node(text)?.value, Value::Null)
             {
-                copies[count] = (self.blocks[self.find_block(event, x)?].text, text);
+                copies[count] = (self.blocks[self.find_block(event, x)?].data, text);
                 count += 1;
             }
         }
@@ -395,8 +399,13 @@ impl Reduction {
         Ok(())
     }
 
-    /// A native call may first state its call id in the final item snapshot.
+    /// The final snapshot supplies the completed summary or the first native call id.
     fn finished_item(&mut self, event: &mut Document, x: usize) -> Result<()> {
+        let item = self.find_item(event, x)?;
+        if self.items[item].compaction {
+            let attrs = event.required(event.root(), "attributes")?;
+            return self.encrypted_compaction(event, item, attrs);
+        }
         if let Some(attrs) = event.member(event.root(), "attributes")?
             && let Some(id) = event.member(attrs, "call_id")?
             && event.member(x, "tool_call_id")?.is_some()
@@ -414,46 +423,59 @@ impl Reduction {
     fn compact(&mut self, event: &mut Document) -> Result<()> {
         let item = event.required(event.root(), "item")?;
         let kind = event.required(item, "type")?;
-        let mut copies = [(0, 0); 8];
-        let mut count = 0;
         if event.string_is(kind, "compaction")? {
-            // Anthropic's block (`content` and `signature`) is not projected here; its
-            // replay entry carries the same `compaction` marker.
-            let data = event.member(item, "encrypted_content")?.ok_or(Error::Unsupported)?;
             let index = self.compact_item("assistant", true)?;
-            let fragments = self.staging.add(None, Value::Fragments)?;
-            self.push_block(index, Part::Encrypted, Some(("responses_encrypted", fragments)))?;
-            copies[0] = (fragments, data);
-            count = 1;
-        } else if event.string_is(kind, "message")? {
-            let role = role_name(event, event.required(item, "role")?)?;
-            let index = self.compact_item(role, false)?;
-            for part in event.children(event.required(item, "content")?)? {
-                let text = event.required(part, "text")?;
-                let block = self.push_block(index, Part::Text, None)?;
-                *copies.get_mut(count).ok_or(Error::Unsupported)? = (self.blocks[block].text, text);
-                count += 1;
+            return self.encrypted_compaction(event, index, item);
+        }
+        if event.string_is(kind, "opaque")? && super::is(event, item, "protocol", "anthropic")? {
+            let value = event.required(item, "value")?;
+            if !super::is(event, value, "type", "compaction")? {
+                return Err(Error::Unsupported);
             }
-        } else {
+            let index = self.compact_item("assistant", true)?;
+            let adopted = self.staging.adopt_record(event)?;
+            let data = self.staging.copy_adopted(event, value, adopted, None)?;
+            return self.compact_block(index, Part::Compaction, data);
+        }
+        if !event.string_is(kind, "message")? {
             return Err(Error::Unsupported);
         }
+        let role = role_name(event, event.required(item, "role")?)?;
+        let index = self.compact_item(role, false)?;
+        let mut copies = [(0, 0); 8];
+        let mut count = 0;
+        for part in event.children(event.required(item, "content")?)? {
+            let text = event.required(part, "text")?;
+            let fragments = self.staging.add(None, Value::Fragments)?;
+            self.compact_block(index, Part::Text, fragments)?;
+            *copies.get_mut(count).ok_or(Error::Unsupported)? = (fragments, text);
+            count += 1;
+        }
         self.copy_into(event, &copies[..count])
+    }
+
+    fn encrypted_compaction(&mut self, event: &mut Document, index: usize, item: usize) -> Result<()> {
+        let data = event.member(item, "encrypted_content")?.ok_or(Error::Unsupported)?;
+        let adopted = self.staging.adopt_record(event)?;
+        let signature = self.staging.copy_adopted(event, data, adopted, None)?;
+        self.compact_block(index, Part::Encrypted, signature)
     }
 
     fn compact_item(&mut self, role: &'static str, compaction: bool) -> Result<usize> {
         self.push_item(None, role, compaction, !compaction)
     }
 
-    fn push_block(&mut self, item: usize, part: Part, signature: Option<(&'static str, usize)>) -> Result<usize> {
-        let text = self.staging.add(None, Value::Fragments)?;
+    fn compact_block(&mut self, item: usize, part: Part, data: usize) -> Result<()> {
+        let signature = (part == Part::Encrypted).then_some(("responses_encrypted", data));
         let block = self.blocks.iter().filter(|b| b.item == item).count() as u64;
         self.blocks.push(Block {
             item,
             block,
             part: Some(part),
-            text,
+            data,
             signature,
-        })
+        })?;
+        Ok(())
     }
 
     /// Adopts the record once and appends a copy of each `(fragments, text)` text.

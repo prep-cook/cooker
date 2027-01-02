@@ -186,7 +186,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         }
         match kind {
             Kind::Data | Kind::MediaEnd => return self.image_media(owner, kind, node, output),
-            Kind::Compact => return self.compact(owner, node),
+            Kind::Compact => return self.compact(owner, node, output),
             Kind::ItemStart => return self.item_start(owner, node, output),
             _ => {}
         }

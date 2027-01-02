@@ -112,13 +112,11 @@ async fn antigravity_counts_responses_context() {
 async fn claude_counts_responses_context() {
     const MODEL: &str = "claude-sonnet-4-5-20250929";
     let upstream = StreamUpstream::start([Reply::json(r#"{"input_tokens":23}"#)]).await;
-    let (client, tls) = claude_loopback(&upstream).await;
     let mut rt = crate::testing::runtime(&format!(
         "access: {{api-keys: [demo-key]}}\napi-keys:\n  claude:\n    - {{keys: [{{api-key: fixture}}], models: [{{name: {MODEL}}}]}}\n"
     ))
     .await;
-    Arc::get_mut(&mut rt).unwrap().executors.claude =
-        ck_provider::claude::ClaudeExecutor::with_client(client, "https://api.anthropic.com");
+    let tls = claude_loopback(&mut rt, &upstream).await;
     let body = counted(rt, MODEL, &upstream, "/v1/messages/count_tokens?beta=true").await;
     tls.abort();
     let _ = tls.await;
@@ -224,7 +222,7 @@ fn assert_no_claude_cooldown(rt: &Runtime) {
 }
 
 // Keep the official HTTPS origin and pin its connection to the loopback mock.
-async fn claude_loopback(upstream: &StreamUpstream) -> (wreq::Client, tokio::task::JoinHandle<()>) {
+pub(super) async fn claude_loopback(rt: &mut Arc<Runtime>, upstream: &StreamUpstream) -> tokio::task::JoinHandle<()> {
     use btls::asn1::Asn1Time;
     use btls::bn::BigNum;
     use btls::ec::{EcGroup, EcKey};
@@ -272,12 +270,14 @@ async fn claude_loopback(upstream: &StreamUpstream) -> (wreq::Client, tokio::tas
         .build()
         .unwrap();
     let target = upstream.url().trim_start_matches("http://").to_owned();
-    let task = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut tls = tokio_btls::SslStream::new(Ssl::new(acceptor.context()).unwrap(), tcp).unwrap();
-        std::pin::Pin::new(&mut tls).accept().await.unwrap();
-        let mut mock = TcpStream::connect(target).await.unwrap();
-        let _ = tokio::io::copy_bidirectional(&mut tls, &mut mock).await;
-    });
-    (client, task)
+    Arc::get_mut(rt).unwrap().executors.claude =
+        ck_provider::claude::ClaudeExecutor::with_client(client, "https://api.anthropic.com");
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let mut tls = tokio_btls::SslStream::new(Ssl::new(acceptor.context()).unwrap(), tcp).unwrap();
+            std::pin::Pin::new(&mut tls).accept().await.unwrap();
+            let mut mock = TcpStream::connect(&target).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut tls, &mut mock).await;
+        }
+    })
 }

@@ -10,8 +10,9 @@ use crate::codec::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
     Native,
+    Claude,
     Gemini,
-    /// `native_items`: the address may be a relay to Claude, which reads Claude's own items.
+    /// `native_items`: the destination accepts signed Claude blocks as well as local summaries.
     Summary {
         native_items: bool,
     },
@@ -43,9 +44,7 @@ pub(crate) fn prepare(owner: &mut Writer, request: &mut OwnedRequest, route: Rou
         Ok(true)
     })?;
     if trigger {
-        prepare_summary(doc, messages, route, compact)?;
-        // Only the upload is a generation; the client still receives a compact response.
-        request.operation = Operation::Generate;
+        request.operation = prepare_trigger(doc, messages, route, compact)?;
     }
     if trigger || expanded {
         provenance::prune(owner, doc, |_| false)?;
@@ -83,11 +82,10 @@ fn expand(owner: &mut Writer, doc: &mut Document, message: usize, required: bool
     Ok(true)
 }
 
-fn prepare_summary(doc: &mut Document, messages: usize, route: Route, compact: bool) -> Result<()> {
+fn prepare_trigger(doc: &mut Document, messages: usize, route: Route, compact: bool) -> Result<Operation> {
     let root = doc.root();
     let x = doc.required(root, "x_ck")?;
-    doc.set(x, "compaction_summary", Value::Bool(compact))?;
-    for key in ["tool_choice", "parallel_tool_calls", "response_format", "metadata"] {
+    for key in ["tool_choice", "parallel_tool_calls", "response_format"] {
         doc.remove(root, key)?;
     }
     if route == Route::Gemini {
@@ -95,11 +93,18 @@ fn prepare_summary(doc: &mut Document, messages: usize, route: Route, compact: b
     } else {
         drop_tools(doc, root, x, messages)?;
     }
+    if route == Route::Claude {
+        // Only the upstream call is buffered. The client keeps its original stream mode.
+        doc.remove(root, "stream")?;
+        return Ok(Operation::Compact);
+    }
+    doc.remove(root, "metadata")?;
+    doc.set(x, "compaction_summary", Value::Bool(compact))?;
     let prompt = doc.add(None, Value::Object)?;
     doc.append(messages, prompt)?;
     doc.set(prompt, "role", Value::Text("user"))?;
     doc.set(prompt, "content", Value::Text(super::SUMMARY_PROMPT))?;
-    Ok(())
+    Ok(Operation::Generate)
 }
 
 fn gemini_tools(doc: &mut Document, root: usize, x: usize, messages: usize) -> Result<()> {

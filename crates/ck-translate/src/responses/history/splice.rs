@@ -88,7 +88,7 @@ impl Reduction {
                         signature: Some(signature),
                     },
                     (Part::Encrypted, _) => return Err(Error::Schema),
-                    (Part::Redacted, None) => Entry {
+                    (Part::Redacted | Part::Compaction, None) => Entry {
                         message,
                         slot,
                         whole: false,
@@ -184,13 +184,17 @@ impl Reduction {
                 e.string(part.name())?;
                 match part {
                     Part::Encrypted => {}
+                    Part::Compaction => {
+                        e.bytes(b",\"protocol\":\"anthropic\",\"value\":")?;
+                        self.staging.write(block.data, e)?;
+                    }
                     Part::Redacted => {
                         e.bytes(b",\"data\":")?;
-                        self.staging.write(block.text, e)?;
+                        self.staging.write(block.data, e)?;
                     }
                     _ => {
                         e.bytes(b",\"text\":")?;
-                        self.staging.write(block.text, e)?;
+                        self.staging.write(block.data, e)?;
                     }
                 }
                 if matches!(part, Part::Encrypted | Part::Redacted) {
