@@ -209,22 +209,36 @@ pub(crate) fn gemini_to_antigravity(model: &str, body: Vec<u8>, project: &str, d
     out
 }
 
+/// The most tokens `model` answers with at Antigravity: as registered, else from its own
+/// catalog channel, because the same ID elsewhere can have another limit or none.
+fn completion_limit(model: &str) -> Option<i64> {
+    use crate::registry::{lookup_model, pinned, registered_model};
+    let own = || {
+        pinned()
+            .channel("antigravity")
+            .iter()
+            .find(|info| info.id == model)
+            .cloned()
+    };
+    registered_model(model, Some("antigravity"))
+        .or_else(own)
+        .or_else(|| lookup_model(model, None))?
+        .raw
+        .get("max_completion_tokens")?
+        .as_i64()
+}
+
 /// The `buildRequest` body edits after the envelope: the registry's completion limit
 /// caps `maxOutputTokens`, schemas are cleaned, then Claude models validate function
-/// calls and every other model loses `maxOutputTokens`.
+/// calls. Go also deleted `maxOutputTokens` for every other model; Antigravity obeys it.
 pub(crate) fn finish_request(model: &str, mut body: Vec<u8>) -> Vec<u8> {
     let max = gj::get(&body, "request.generationConfig.maxOutputTokens");
     if max.kind == Kind::Number
-        && let Some(info) = crate::registry::lookup_model(model, Some("antigravity"))
+        && let Some(limit) = completion_limit(model)
+        && limit > 0
+        && max.int() > limit
     {
-        let limit = info
-            .raw
-            .get("max_completion_tokens")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-        if limit > 0 && max.int() > limit {
-            gj::set_int(&mut body, "request.generationConfig.maxOutputTokens", limit);
-        }
+        gj::set_int(&mut body, "request.generationConfig.maxOutputTokens", limit);
     }
     let claude = model.contains("claude");
     if needs_schema_sanitization(&body) {
@@ -233,8 +247,6 @@ pub(crate) fn finish_request(model: &str, mut body: Vec<u8>) -> Vec<u8> {
     }
     if claude {
         gj::set_str(&mut body, "request.toolConfig.functionCallingConfig.mode", "VALIDATED");
-    } else {
-        gj::delete(&mut body, "request.generationConfig.maxOutputTokens");
     }
     body
 }

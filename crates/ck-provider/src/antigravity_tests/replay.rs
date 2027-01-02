@@ -232,12 +232,34 @@ fn check_response(
     }
 }
 
+#[path = "../../tests/fixtures/antigravity_limits.rs"]
+mod limits;
+
+fn request_without_recorded_limit(name: &str, wire: &str) -> String {
+    let Some(limit) = limits::recorded_limit(name) else {
+        return wire.to_owned();
+    };
+    let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+    let mut stripped = body.as_bytes().to_vec();
+    let path = "request.generationConfig.maxOutputTokens";
+    assert_eq!(gj::get(&stripped, path).int(), limit, "{name}");
+    assert!(gj::delete(&mut stripped, path));
+    let head = head.replace(
+        &format!("Content-Length: {}\r\n", body.len()),
+        &format!("Content-Length: {}\r\n", stripped.len()),
+    );
+    format!("{head}\r\n\r\n{}", String::from_utf8(stripped).unwrap())
+}
+
 fn check_request(name: &str, s: &Value, mock: &Mock, reports: &UsageReports, cred: &Credential) -> Option<String> {
     let wire = mock.request();
     assert_same(
         name,
         "upstream request",
-        &normalize(wire.as_deref().unwrap_or("<none>")),
+        &normalize(&request_without_recorded_limit(
+            name,
+            wire.as_deref().unwrap_or("<none>"),
+        )),
         &normalize(s["request"].as_str().unwrap_or("<none>")),
     );
     reports.check(s);

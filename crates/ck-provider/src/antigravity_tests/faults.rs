@@ -132,7 +132,7 @@ async fn an_empty_object_in_capitals_takes_the_placeholder() {
 }
 
 /// `default` payload rules read the translated original request: a field the client sent
-/// counts as present though the envelope or the count drops it, and a missing one is set.
+/// counts as present even when the count drops it, and a missing one is set.
 #[tokio::test]
 async fn default_payload_rules_read_the_translated_original() {
     let answer = serde_json::json!({
@@ -151,7 +151,7 @@ requests:
     )
     .unwrap();
     let payload = r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":9},"labels":{"source":"client"}}"#;
-    // A generation drops the client's `maxOutputTokens`, a count its `labels`.
+    // The count drops the client's labels without letting the default put them back.
     for op in ["execute", "count"] {
         let mock = Mock::start(&answer).await;
         let cred = credential(scenario("gemini_execute_basic"), mock.addr());
@@ -164,9 +164,9 @@ requests:
             .unwrap();
         let wire = mock.request().unwrap();
         let body = wire.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec();
-        assert_ne!(
+        assert_eq!(
             gj::get(&body, "request.generationConfig.maxOutputTokens").int(),
-            5,
+            9,
             "{wire}"
         );
         assert_ne!(gj::get(&body, "request.labels.source").str(), "rule", "{wire}");

@@ -18,7 +18,12 @@ impl AntigravityExecutor {
             &req.body
         };
         let mut summary = req.clone();
-        summary.body = Bytes::from(compaction::summary_payload(source));
+        let mut body = compaction::summary_payload(source);
+        if !model.contains("claude") {
+            // The client's limit is for an answer and must not cut off the summary.
+            gj::delete(&mut body, "max_output_tokens");
+        }
+        summary.body = Bytes::from(body);
         summary.original_body = Bytes::new();
         summary.alt = None;
         summary.stream = false;

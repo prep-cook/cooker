@@ -85,6 +85,123 @@ async fn trigger_returns_a_compaction_and_charges_once() {
     assert_seven_tokens_are_saved(&counts, writer).await;
 }
 
+fn sign_in_antigravity(rt: &Runtime, upstream: &StreamUpstream) {
+    let config = rt.config();
+    let path = config.auth_dir.join("compaction.json");
+    let login = json!({"type":"antigravity","access_token":"fake-access","project_id":"p",
+        "expired":"2099-01-01T00:00:00Z","base_url":upstream.url(),"prefix":"summary"});
+    let credential = ck_provider::credentials::from_file(&config.auth_dir, &path, login.to_string().as_bytes())
+        .unwrap()
+        .unwrap();
+    assert!(rt.store().add_runtime(credential));
+}
+
+fn output_limit_cases(model: &str) -> [(&'static str, Value, Option<u64>, &'static str, &'static str); 6] {
+    let messages = json!([{"role":"user","content":"hello"}]);
+    let gemini = json!([{"role":"user","parts":[{"text":"hello"}]}]);
+    [
+        (
+            "/v1/chat/completions",
+            json!({"model":model,"messages":messages,"max_tokens":60}),
+            Some(60),
+            "/choices/0/finish_reason",
+            "length",
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"model":model,"messages":messages,"max_completion_tokens":100000}),
+            Some(65536),
+            "/choices/0/finish_reason",
+            "length",
+        ),
+        (
+            "/v1/messages",
+            json!({"model":model,"messages":messages,"max_tokens":60}),
+            Some(60),
+            "/stop_reason",
+            "max_tokens",
+        ),
+        (
+            RESPONSES,
+            json!({"model":model,"input":"hello","max_output_tokens":60}),
+            Some(60),
+            "/incomplete_details/reason",
+            "max_output_tokens",
+        ),
+        (
+            "/v1beta/models/summary/gemini-3-flash:generateContent",
+            json!({"contents":gemini,"generationConfig":{"maxOutputTokens":60}}),
+            Some(60),
+            "/candidates/0/finishReason",
+            "MAX_TOKENS",
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"model":model,"messages":messages}),
+            None,
+            "/choices/0/finish_reason",
+            "stop",
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn antigravity_output_limits_reach_gemini_and_report_truncation() {
+    let cases = output_limit_cases("summary/gemini-3-flash");
+    let upstream = StreamUpstream::start(
+        cases
+            .iter()
+            .map(|(_, _, limit, _, _)| {
+                let mut answer = answer();
+                if limit.is_some() {
+                    answer["candidates"][0]["finishReason"] = json!("MAX_TOKENS");
+                }
+                Reply::json(json!({"response":answer}).to_string())
+            })
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    let rt = crate::testing::runtime("access: {api-keys: [demo-key]}").await;
+    sign_in_antigravity(&rt, &upstream);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = crate::router(rt);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = wreq::Client::new();
+    for (i, (path, request, limit, reason_path, reason)) in cases.into_iter().enumerate() {
+        let response = client
+            .post(format!("{base}{path}"))
+            .header("authorization", "Bearer demo-key")
+            .header("content-type", "application/json")
+            .body(request.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let sent = upstream.captured();
+        assert_eq!(sent.len(), i + 1, "{path}");
+        let sent: Value = serde_json::from_slice(&sent[i].body).unwrap();
+        assert_eq!(
+            sent.pointer("/request/generationConfig/maxOutputTokens")
+                .map(|v| v.as_u64().unwrap()),
+            limit,
+            "{path}: {sent}"
+        );
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            body.pointer(reason_path).and_then(Value::as_str),
+            Some(reason),
+            "{path}: {body}"
+        );
+        if path == RESPONSES {
+            assert_eq!(body["status"], "incomplete");
+        }
+    }
+    server.abort();
+}
+
 #[tokio::test]
 async fn antigravity_capsule_replays_on_gemini_and_counts_on_antigravity() {
     let upstream = StreamUpstream::start([
@@ -94,17 +211,11 @@ async fn antigravity_capsule_replays_on_gemini_and_counts_on_antigravity() {
     ])
     .await;
     let rt = crate::testing::runtime(&format!("access: {{api-keys: [demo-key]}}\n{}", gemini(&upstream))).await;
-    let config = rt.config();
-    let path = config.auth_dir.join("compaction.json");
-    let login = json!({"type":"antigravity","access_token":"fake-access","project_id":"p",
-        "expired":"2099-01-01T00:00:00Z","base_url":upstream.url(),"prefix":"summary"});
-    let credential = ck_provider::credentials::from_file(&config.auth_dir, &path, login.to_string().as_bytes())
-        .unwrap()
-        .unwrap();
-    assert!(rt.store().add_runtime(credential));
+    sign_in_antigravity(&rt, &upstream);
     let mut request = trigger(false);
     // Use a model whose summary is a buffered generation on this route.
     request["model"] = json!("summary/gemini-3-flash");
+    request["max_output_tokens"] = json!(60);
     let (status, body) = post(&rt, RESPONSES, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let result: Value = serde_json::from_str(&body).unwrap();
@@ -132,6 +243,8 @@ async fn antigravity_capsule_replays_on_gemini_and_counts_on_antigravity() {
     let sent = upstream.captured();
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].path, "/v1internal:generateContent");
+    let summary: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert!(summary.pointer("/request/generationConfig/maxOutputTokens").is_none());
     let generation: Value = serde_json::from_slice(&sent[1].body).unwrap();
     assert_eq!(
         generation["systemInstruction"]["parts"][0]["text"],
