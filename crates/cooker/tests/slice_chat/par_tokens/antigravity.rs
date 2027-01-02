@@ -220,3 +220,59 @@ fn antigravity_blocked_prompt_gemini_streamed() {
         reply.body
     );
 }
+
+fn ag_media_upstream_parts(path: &str, content: Value) -> Value {
+    let model = ANTIGRAVITY[0];
+    let usage = json!({"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5});
+    let mock = Mock::start(vec![antigravity_reply(&usage, false)]);
+    let service = start("antigravity", model, &mock);
+    let body = json!({"model":model,"max_tokens":100,"messages":[{"role":"user","content":content}]});
+    let reply = http::post_to(service.port, path, Some(CLIENT_KEY), &[], &body.to_string());
+    assert_eq!(reply.status, 200, "{}\n{}", reply.body, service.log());
+    super::super::service::upstream_body(&mock.seen()[0])["request"]["contents"][0]["parts"].clone()
+}
+
+#[test]
+fn ag_media_chat_router_forwards_remote_media() {
+    let image = "https://images.example.invalid/photo.webp";
+    let pdf = "https://docs.example.invalid/scan.pdf";
+    let parts = ag_media_upstream_parts(
+        CHAT,
+        json!([
+            {"type":"image_url","image_url":{"url":image}},
+            {"type":"image_url","image_url":{"url":pdf}}
+        ]),
+    );
+    assert_eq!(
+        parts,
+        json!([
+            {"file_data":{"mime_type":"image/webp","file_uri":image}},
+            {"file_data":{"mime_type":"application/pdf","file_uri":pdf}}
+        ])
+    );
+}
+
+#[test]
+fn ag_media_messages_router_forwards_text_document_and_remote_media() {
+    let image = "https://images.example.invalid/render";
+    let pdf = "https://docs.example.invalid/scan.pdf";
+    let parts = ag_media_upstream_parts(
+        MESSAGES,
+        json!([
+            {"type":"document","title":"Notes","context":"From Tuesday",
+             "source":{"type":"text","media_type":"text/plain","data":"The meeting moved."}},
+            {"type":"image","source":{"type":"url","url":image}},
+            {"type":"document","source":{"type":"url","url":pdf}},
+            {"type":"text","text":"What changed?"}
+        ]),
+    );
+    assert_eq!(
+        parts,
+        json!([
+            {"text":"Notes"},{"text":"From Tuesday"},{"text":"The meeting moved."},
+            {"file_data":{"mime_type":"image/png","file_uri":image}},
+            {"file_data":{"mime_type":"application/pdf","file_uri":pdf}},
+            {"text":"What changed?"}
+        ])
+    );
+}

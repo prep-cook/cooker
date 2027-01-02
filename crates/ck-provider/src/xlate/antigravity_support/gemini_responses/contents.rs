@@ -67,23 +67,7 @@ pub(super) fn part_from_block(block: &Res<'_>) -> Option<Vec<u8>> {
             b"input_video" | b"video_url" | b"video" => from_ext(video_mime, b"video/mp4"),
             b"input_audio" | b"audio" => from_ext(audio_mime, b"audio/wav"),
             b"input_image" | b"image_url" | b"image" => image_mime(&format, &filename),
-            _ => {
-                let mut mime = if format.is_empty() {
-                    vec![]
-                } else {
-                    format_to_mime(&format)
-                };
-                if is_generic_mime(&mime) && !filename.is_empty() {
-                    let ext = ext_lower(&filename);
-                    if !ext.is_empty() {
-                        mime = format_to_mime(&ext);
-                    }
-                }
-                if is_generic_mime(&mime) {
-                    mime = b"application/octet-stream".to_vec();
-                }
-                mime
-            }
+            _ => file_mime(&format, &filename),
         };
         return Some(file_data_part(&mime, &url));
     }

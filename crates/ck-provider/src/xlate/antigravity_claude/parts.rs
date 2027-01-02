@@ -1,6 +1,7 @@
 //! Claude content blocks and model turns as Gemini parts.
 
 use super::*;
+use crate::xlate::antigravity_support::gemini_responses::http_file_part;
 
 // ---------------------------------------------------------------------------------------
 // Request
@@ -130,12 +131,11 @@ pub(super) fn inline_data(source: &Res<'_>) -> Vec<u8> {
     part
 }
 
-/// claudeBase64InlineData: a document's base64 source as an `inlineData` part; a file
-/// id or URL carries no bytes, so it has none.
+/// A document needs both the MIME type and payload to be sent inline.
 pub(super) fn base64_inline_data(source: &Res<'_>) -> Option<Vec<u8>> {
     let mime = source.get("media_type").bytes();
     let data = source.get("data").bytes();
-    if source.get("type").bytes().as_ref() != b"base64" || mime.is_empty() || data.is_empty() {
+    if mime.is_empty() || data.is_empty() {
         return None;
     }
     let mut inline = b"{}".to_vec();
@@ -146,11 +146,33 @@ pub(super) fn base64_inline_data(source: &Res<'_>) -> Option<Vec<u8>> {
     Some(part)
 }
 
-fn is_base64_image(block: &Res<'_>) -> bool {
-    block.get("type").bytes().as_ref() == b"image" && block.get("source.type").bytes().as_ref() == b"base64"
+pub(super) fn image_part(source: &Res<'_>) -> Option<Vec<u8>> {
+    match source.get("type").bytes().as_ref() {
+        b"base64" => Some(inline_data(source)),
+        b"url" => url_part(source, true),
+        _ => None,
+    }
 }
 
-/// A tool_result block as a `functionResponse` part; images go to its `parts`.
+pub(super) fn url_part(source: &Res<'_>, image: bool) -> Option<Vec<u8>> {
+    http_file_part(
+        &source.get("url").bytes(),
+        &source.get("media_type").bytes(),
+        b"",
+        image,
+    )
+}
+
+fn tool_result_media(block: &Res<'_>) -> Option<Vec<u8>> {
+    let source = block.get("source");
+    match block.get("type").bytes().as_ref() {
+        b"image" => image_part(&source),
+        b"document" if source.get("type").bytes().as_ref() == b"url" => url_part(&source, false),
+        _ => None,
+    }
+}
+
+/// Keep tool result attachments separate from the result value.
 pub(super) fn tool_result_part(
     block: &Res<'_>,
     names: &HashMap<Vec<u8>, Vec<u8>>,
@@ -177,8 +199,14 @@ pub(super) fn tool_result_part(
     if result.kind == Kind::String {
         gj::set_str(&mut response, "response.result", &result.s);
     } else if result.is_array() {
-        let (images, others): (Vec<Res<'_>>, Vec<Res<'_>>) = result.array().into_iter().partition(is_base64_image);
-        let others: Vec<Vec<u8>> = others.iter().map(|r| r.raw.to_vec()).collect();
+        let (mut media, mut others) = (vec![], vec![]);
+        for item in result.array() {
+            if let Some(part) = tool_result_media(&item) {
+                media.push(part);
+            } else {
+                others.push(item.raw.to_vec());
+            }
+        }
         match others.len() {
             0 => {
                 gj::set_str(&mut response, "response.result", "");
@@ -186,13 +214,12 @@ pub(super) fn tool_result_part(
             1 => set_function_response_raw(&mut response, "response.result", &others[0]),
             _ => set_function_response_raw(&mut response, "response.result", &gj::join(&others)),
         }
-        if !images.is_empty() {
-            let images: Vec<Vec<u8>> = images.iter().map(|i| inline_data(&i.get("source"))).collect();
-            gj::set_raw(&mut response, "parts", gj::join(&images));
+        if !media.is_empty() {
+            gj::set_raw(&mut response, "parts", gj::join(&media));
         }
     } else if result.is_object() {
-        if is_base64_image(&result) {
-            gj::set_raw(&mut response, "parts", gj::join(&[inline_data(&result.get("source"))]));
+        if let Some(media) = tool_result_media(&result) {
+            gj::set_raw(&mut response, "parts", gj::join(&[media]));
             gj::set_str(&mut response, "response.result", "");
         } else {
             set_function_response_result(&mut response, "response.result", &result);

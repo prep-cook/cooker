@@ -24,6 +24,8 @@ use crate::xlate::common::{
 use crate::xlate::replay_cache;
 use crate::xlate::responses_tools::{map_sanitized_function_name, sanitized_function_name_map};
 
+#[cfg(test)]
+mod media_tests;
 mod messages;
 mod parts;
 mod signature;

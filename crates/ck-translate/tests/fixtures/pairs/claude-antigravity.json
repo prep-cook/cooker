@@ -644,7 +644,7 @@
    "input": "{\n\t\t\"model\": \"claude-3-5-sonnet-20240620\",\n\t\t\"messages\": [\n\t\t\t{\n\t\t\t\t\"role\": \"user\",\n\t\t\t\t\"content\": [\n\t\t\t\t\t{\n\t\t\t\t\t\t\"type\": \"tool_result\",\n\t\t\t\t\t\t\"tool_use_id\": \"NotB64-001\",\n\t\t\t\t\t\t\"content\": [\n\t\t\t\t\t\t\t{\"type\": \"text\", \"text\": \"some output\"},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\t\"type\": \"image\",\n\t\t\t\t\t\t\t\t\"source\": {\"type\": \"url\", \"url\": \"https://example.com/img.png\"}\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t]\n\t\t\t\t\t}\n\t\t\t\t]\n\t\t\t}\n\t\t]\n\t}",
    "outputs": [
     [
-     "{\"model\":\"claude-sonnet-4-5\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"NotB64-001\",\"name\":\"NotB64-001\",\"response\":{\"result\":[{\"type\": \"text\", \"text\": \"some output\"},{\n\t\t\t\t\t\t\t\t\"type\": \"image\",\n\t\t\t\t\t\t\t\t\"source\": {\"type\": \"url\", \"url\": \"https://example.com/img.png\"}\n\t\t\t\t\t\t\t}]}}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"claude-sonnet-4-5\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"NotB64-001\",\"name\":\"NotB64-001\",\"response\":{\"result\":{\"type\": \"text\", \"text\": \"some output\"}},\"parts\":[{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://example.com/img.png\"}}]}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
    ]
   },
@@ -3949,7 +3949,7 @@
    "input": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"A\"},{\"type\":\"tool_use\",\"name\":\"noid\",\"input\":[1]},{\"type\":\"tool_use\",\"id\":\"t3\",\"input\":\"str\"}]},{\"role\":\"system\",\"content\":\"r1\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"no results\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://img\"}}}]}]}",
    "outputs": [
     [
-     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[{\"role\":\"model\",\"parts\":[{\"thoughtSignature\":\"skip_thought_signature_validator\",\"functionCall\":{\"name\":\"noid\",\"args\":[1]}},{\"functionCall\":{\"id\":\"t3\",\"name\":\"\",\"args\":\"str\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"\\u003csystem-reminder\\u003e\\nr1\\n\\u003c/system-reminder\\u003e\"},{\"text\":\"no results\"},{\"functionResponse\":{\"id\":\"t1\",\"name\":\"A\",\"response\":{\"result\":{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://img\"}}}}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[{\"role\":\"model\",\"parts\":[{\"thoughtSignature\":\"skip_thought_signature_validator\",\"functionCall\":{\"name\":\"noid\",\"args\":[1]}},{\"functionCall\":{\"id\":\"t3\",\"name\":\"\",\"args\":\"str\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"\\u003csystem-reminder\\u003e\\nr1\\n\\u003c/system-reminder\\u003e\"},{\"text\":\"no results\"},{\"functionResponse\":{\"id\":\"t1\",\"name\":\"A\",\"parts\":[{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://img\"}}],\"response\":{\"result\":\"\"}}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
    ]
   },
@@ -9189,16 +9189,15 @@
    "request_error": "unsupported content part: container_upload"
   },
   {
-   "name": "TestClaudeToAntigravityUnrepresentableImageOnlyTurnIsRefused:106:envelope",
+   "name": "messages/remote-image-only:envelope",
    "path": "request",
    "model": "m",
    "input": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.test/a.png\"}}]}]}",
    "outputs": [
     [
-     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://example.test/a.png\"}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
-   ],
-   "request_error": "unsupported content part: image"
+   ]
   },
   {
    "name": "TestClaudeToAntigravityUnrepresentableImageOnlyTurnIsRefused:106:envelope#2",
@@ -9213,13 +9212,13 @@
    "request_error": "unsupported content part: image"
   },
   {
-   "name": "TestClaudeToAntigravityUnrepresentableImageBesideTextStillSucceeds:106:envelope",
+   "name": "messages/remote-image-after-text:envelope",
    "path": "request",
    "model": "m",
    "input": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"keep me\"},{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.test/a.png\"}}]}]}",
    "outputs": [
     [
-     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"keep me\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"keep me\"},{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://example.test/a.png\"}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
    ]
   },
@@ -9235,16 +9234,15 @@
    ]
   },
   {
-   "name": "TestClaudeToAntigravityEmptyTextDoesNotHideAnUnrepresentableImage:106:envelope",
+   "name": "messages/remote-image-after-empty-text:envelope",
    "path": "request",
    "model": "m",
    "input": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.test/a.png\"}}]}]}",
    "outputs": [
     [
-     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://example.test/a.png\"}}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
-   ],
-   "request_error": "unsupported content part: image"
+   ]
   },
   {
    "name": "TestClaudeToAntigravityBase64ImageOnlyTurnStaysInlineData:106:envelope",
@@ -9294,16 +9292,15 @@
    "request_error": "unsupported content part: image"
   },
   {
-   "name": "TestClaudeToAntigravityWhitespaceTextDoesNotHideAnUnrepresentableImage:106:envelope#4",
+   "name": "messages/remote-image-before-blank-text:envelope",
    "path": "request",
    "model": "m",
    "input": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.test/a.png\"}},{\"type\":\"text\",\"text\":\"  \"}]}]}",
    "outputs": [
     [
-     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"  \"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"m\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},{\"role\":\"user\",\"parts\":[{\"file_data\":{\"mime_type\":\"image/png\",\"file_uri\":\"https://example.test/a.png\"}},{\"text\":\"  \"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
-   ],
-   "request_error": "unsupported content part: image"
+   ]
   },
   {
    "name": "TestClaudeToAntigravityRealTextBesideWhitespaceAndAnImageStillSucceeds:106:envelope",

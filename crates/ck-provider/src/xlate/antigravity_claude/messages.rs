@@ -1,6 +1,7 @@
 //! The system prompt and the messages of a Claude request as Gemini parts and turns.
 
 use super::*;
+use crate::xlate::antigravity_support::gemini_chat_request::text_part;
 
 /// The `system` prompt's parts, without Claude Code's attribution text.
 pub(super) fn system_instruction_parts(raw: &[u8]) -> Vec<Vec<u8>> {
@@ -187,21 +188,69 @@ fn tool_use_block(
 
 fn image_block(block: &Res<'_>, original: &[u8], parts: &mut Parts, drops: &mut UserTurnDrops) {
     let source = block.get("source");
-    if source.get("type").bytes().as_ref() == b"base64" {
-        parts.items.push(inline_data(&source));
+    if let Some(part) = image_part(&source) {
+        parts.items.push(part);
     } else if original == b"user" {
-        // A url or file source cannot be inlined: dropped, and the turn
-        // is refused only if nothing else is left.
         drops.drop_part("image");
     }
 }
 
 fn document_block(kind: &[u8], block: &Res<'_>, original: &[u8], parts: &mut Parts, drops: &mut UserTurnDrops) {
-    match base64_inline_data(&block.get("source")) {
-        Some(part) => parts.items.push(part),
-        None if original == b"user" => drops.drop_part(&String::from_utf8_lossy(kind)),
-        None => {}
+    let source = block.get("source");
+    let sendable = match source.get("type").bytes().as_ref() {
+        b"text" if kind == b"document" => {
+            let data = source.get("data");
+            let mut sendable = false;
+            if data.kind == Kind::String {
+                for field in [block.get("title"), block.get("context"), data] {
+                    sendable |= append_document_text(&field, &mut parts.items);
+                }
+            }
+            sendable
+        }
+        b"content" if kind == b"document" => document_content(&source.get("content"), &mut parts.items),
+        ty => {
+            let part = match ty {
+                b"url" if kind == b"document" => url_part(&source, false),
+                b"base64" => base64_inline_data(&source),
+                _ => None,
+            };
+            let sendable = part.is_some();
+            parts.items.extend(part);
+            sendable
+        }
+    };
+    if original == b"user" && !sendable {
+        drops.drop_part(&String::from_utf8_lossy(kind));
     }
+}
+
+fn append_document_text(text: &Res<'_>, parts: &mut Vec<Vec<u8>>) -> bool {
+    if text.kind != Kind::String || text.s.is_empty() {
+        return false;
+    }
+    parts.push(text_part(&text.s));
+    !trim_space(&text.s).is_empty()
+}
+
+fn document_content(body: &Res<'_>, parts: &mut Vec<Vec<u8>>) -> bool {
+    if !body.is_array() {
+        return append_document_text(body, parts);
+    }
+    let mut sendable = false;
+    for item in body.array() {
+        match item.get("type").bytes().as_ref() {
+            b"text" => sendable |= append_document_text(&item.get("text"), parts),
+            b"image" => {
+                if let Some(part) = image_part(&item.get("source")) {
+                    parts.push(part);
+                    sendable = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    sendable
 }
 
 /// Ends a message's turn: places a signature still waiting, counts what a user turn

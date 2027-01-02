@@ -67,3 +67,18 @@ fn a_suffix_already_taken_is_skipped() {
         .collect();
     assert_eq!(ids, ["a_1", "a", "a_2", "a_3", "a_4", "a_5"]);
 }
+
+#[test]
+fn ag_media_chat_addresses_are_file_parts() {
+    let body = br#"{"messages":[{"role":"user","content":[
+        {"type":"image_url","image_url":{"url":"https://images.example.invalid/photo.JPG?size=2"}},
+        {"type":"image_url","image_url":{"url":"http://images.example.invalid/view"}},
+        {"type":"file","file":{"file_data":"https://docs.example.invalid/report.pdf"}},
+        {"type":"file","file":{"file_id":"file-1"}}
+    ]}]}"#;
+    let out = convert("gemini-3-flash", body).unwrap();
+    assert_eq!(
+        gj::get(&out, "request.contents.0.parts").raw.as_ref(),
+        br#"[{"file_data":{"mime_type":"image/jpeg","file_uri":"https://images.example.invalid/photo.JPG?size=2"}},{"file_data":{"mime_type":"image/png","file_uri":"http://images.example.invalid/view"}},{"file_data":{"mime_type":"application/pdf","file_uri":"https://docs.example.invalid/report.pdf"}}]"#
+    );
+}

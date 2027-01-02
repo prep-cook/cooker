@@ -12,6 +12,7 @@ use crate::xlate::antigravity_support::gemini_chat_request::{
     audio_mime, content_node, function_declaration, text_part,
 };
 use crate::xlate::antigravity_support::gemini_gemini::attach_default_safety_settings;
+use crate::xlate::antigravity_support::gemini_responses::http_file_part;
 use crate::xlate::common::{
     UserTurnDrops, gemini_part_is_sendable, go_lower, normalize_openai_file_data, sanitize_claude_tool_id,
     system_reminder_text, trim_space,
@@ -54,6 +55,10 @@ fn inline_part(mime: &[u8], data: &[u8], snake: bool) -> Vec<u8> {
     gj::set_str(&mut part, path, mime);
     gj::set_str(&mut part, "inlineData.data", data);
     part
+}
+
+fn inline_file_part(filename: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    normalize_openai_file_data(filename, b"", data).map(|(mime, data)| inline_part(&mime, &data, false))
 }
 
 /// A `data:<mime>;base64,<data>` URL sliced the way Go does: after five bytes, the text
@@ -249,23 +254,30 @@ fn user_parts(content: &Res<'_>, demoted: bool, drops: &mut UserTurnDrops) -> Ve
                         parts.push(text_part(&demoted_text(text, demoted)));
                     }
                 }
-                // Only a base64 data URL can be inlined; a remote URL has no equivalent.
                 kind @ (b"image_url" | b"video_url") => {
                     let field = if kind == b"image_url" {
                         "image_url.url"
                     } else {
                         "video_url.url"
                     };
-                    match normalize_openai_file_data(b"", b"", &item.get(field).bytes()) {
-                        Some((mime, data)) => parts.push(inline_part(&mime, &data, false)),
+                    let url = item.get(field).bytes();
+                    let part = if kind == b"image_url" {
+                        http_file_part(&url, &item.get("image_url.mime_type").bytes(), b"", true)
+                    } else {
+                        None
+                    };
+                    match part.or_else(|| inline_file_part(b"", &url)) {
+                        Some(part) => parts.push(part),
                         None => drops.drop_part(&String::from_utf8_lossy(kind)),
                     }
                 }
                 b"file" => {
                     let filename = item.get("file.filename").bytes();
                     let data = item.get("file.file_data").bytes();
-                    match normalize_openai_file_data(&filename, b"", &data) {
-                        Some((mime, data)) => parts.push(inline_part(&mime, &data, false)),
+                    let part = http_file_part(&data, &item.get("file.mime_type").bytes(), &filename, false)
+                        .or_else(|| inline_file_part(&filename, &data));
+                    match part {
+                        Some(part) => parts.push(part),
                         None => drops.drop_part("file"),
                     }
                 }
