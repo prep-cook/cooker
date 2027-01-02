@@ -4,6 +4,7 @@ pub use super::reasoning::write_reasoning_options;
 use super::{ANTIGRAVITY, PROVEN, foreign};
 use crate::codec::{
     Error, Operation, RequestView, Result,
+    anthropic::content::write_document_text,
     document::{Document, Value},
     encode::Encoder,
 };
@@ -514,7 +515,7 @@ fn write_part(view: RequestView<'_>, part: usize, assistant: bool, e: &mut Encod
         e.quoted_json(|e| doc.write(value, e))?;
         return e.bytes(b"}");
     }
-    if is(doc, part, "type", "document")? && foreign::write_document_text(doc, part, e)? {
+    if is(doc, part, "type", "document")? && write_document_text(doc, part, "input_text", e)? {
         return Ok(());
     }
     if is(doc, part, "type", "audio")? {

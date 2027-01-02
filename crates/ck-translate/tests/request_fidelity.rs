@@ -428,3 +428,134 @@ fn parallel_calls_keep_their_shape_within_one_protocol() {
     let out = translate(P::Gemini, P::Gemini, &json!({"contents":contents})).unwrap();
     assert_eq!(out["contents"], contents);
 }
+
+fn document_turns(parts: Value) -> Value {
+    json!({"model":"gemini-3-pro","max_tokens":100,"messages":[
+        {"role":"user","content":parts},
+        {"role":"assistant","content":[{"type":"tool_use","id":"c","name":"read","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":parts}]}
+    ]})
+}
+
+#[test]
+fn messages_text_documents_are_not_chat_files() {
+    let input = document_turns(
+        json!([{"type":"document","title":"T","context":"C","citations":{"enabled":true},
+        "source":{"type":"text","media_type":"text/plain","data":"hello"}}]),
+    );
+    let chat = translate(P::Anthropic, P::Chat, &input).unwrap();
+    let texts = json!([{"type":"text","text":"T"},{"type":"text","text":"C"},{"type":"text","text":"hello"}]);
+    assert_eq!(chat["messages"][0]["content"], texts);
+    assert_eq!(
+        chat["messages"][2],
+        json!({"role":"tool","tool_call_id":"c","content":texts})
+    );
+    let native = translate(P::Anthropic, P::Anthropic, &input).unwrap();
+    assert_eq!(native["messages"], input["messages"]);
+    let gemini = translate(P::Anthropic, P::Gemini, &input).unwrap();
+    let data = json!([{"inlineData":{"data":"aGVsbG8=","mimeType":"text/plain"}}]);
+    assert_eq!(gemini["contents"][0]["parts"], data);
+    assert_eq!(gemini["contents"][2]["parts"][0]["functionResponse"]["parts"], data);
+}
+
+#[test]
+fn chat_files_and_pdf_documents_stay_files() {
+    let file = json!({"type":"file","file":{"file_data":"data:text/plain;base64,aGVsbG8=","filename":"a.txt"}});
+    let input = json!({"model":"m","messages":[{"role":"user","content":[file]}]});
+    let chat = translate(P::Chat, P::Chat, &input).unwrap();
+    assert_eq!(chat["messages"], input["messages"]);
+    let pdf =
+        json!({"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0xLjQK"}});
+    let mut input = document_turns(json!([pdf]));
+    unsupported(translate(P::Anthropic, P::Chat, &input));
+    input["messages"].as_array_mut().unwrap().truncate(1);
+    let chat = translate(P::Anthropic, P::Chat, &input).unwrap();
+    assert_eq!(
+        chat["messages"][0]["content"][0],
+        json!({"type":"file","file":{"file_data":"data:application/pdf;base64,JVBERi0xLjQK"}})
+    );
+}
+
+#[test]
+fn content_documents_expand_in_place_in_messages_and_tool_results() {
+    let input = document_turns(json!([
+        {"type":"text","text":"before"},
+        {"type":"document","title":"T","context":"C","citations":{"enabled":true},"cache_control":{"type":"ephemeral"},
+            "source":{"type":"content","content":[
+                {"type":"text","text":"A","cache_control":{"type":"ephemeral"}},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAEC"}},
+                {"type":"text","text":"B"}]}},
+        {"type":"document","source":{"type":"content","content":"string"}},
+        {"type":"text","text":"after"}
+    ]));
+    let native = translate(P::Anthropic, P::Anthropic, &input).unwrap();
+    assert_eq!(native["messages"], input["messages"]);
+    let expected = |kind: &str, image: Value| {
+        json!([{"type":kind,"text":"before"},{"type":kind,"text":"T"},{"type":kind,"text":"C"},
+            {"type":kind,"text":"A"},image,{"type":kind,"text":"B"},{"type":kind,"text":"string"},{"type":kind,"text":"after"}])
+    };
+    let url = "data:image/png;base64,AAEC";
+    let chat = translate(P::Anthropic, P::Chat, &input).unwrap();
+    let parts = expected("text", json!({"type":"image_url","image_url":{"url":url}}));
+    assert_eq!(chat["messages"][0]["content"], parts);
+    assert_eq!(chat["messages"][2]["content"], parts);
+    let responses = translate(P::Anthropic, P::Responses, &input).unwrap();
+    let parts = expected("input_text", json!({"type":"input_image","image_url":url}));
+    assert_eq!(responses["input"][0]["content"], parts);
+    assert_eq!(items(&responses, "function_call_output")[0]["output"], parts);
+    let gemini = translate(P::Anthropic, P::Gemini, &input).unwrap();
+    let image = json!({"inlineData":{"data":"AAEC","mimeType":"image/png"}});
+    assert_eq!(
+        gemini["contents"][0]["parts"],
+        json!([{"text":"before"},{"text":"T"},{"text":"C"},{"text":"A"},image,{"text":"B"},{"text":"string"},{"text":"after"}])
+    );
+    let result = &gemini["contents"][2]["parts"][0]["functionResponse"];
+    assert_eq!(result["response"]["result"], "beforeTCABstringafter");
+    assert_eq!(result["parts"], json!([image]));
+}
+
+#[test]
+fn string_documents_are_one_text_part_even_in_tool_results() {
+    let input = document_turns(json!([{"type":"document","source":{"type":"content","content":"one"}}]));
+    let chat = translate(P::Anthropic, P::Chat, &input).unwrap();
+    assert_eq!(chat["messages"][2]["content"], json!([{"type":"text","text":"one"}]));
+    let responses = translate(P::Anthropic, P::Responses, &input).unwrap();
+    assert_eq!(
+        items(&responses, "function_call_output")[0]["output"],
+        json!([{"type":"input_text","text":"one"}])
+    );
+}
+
+#[test]
+fn documents_refuse_unsupported_nested_blocks() {
+    let doc = json!({"type":"document","source":{"type":"content","content":[{"type":"text","text":"ok"},{"type":"thinking","thinking":"no"}]}});
+    let mut input = document_turns(json!([doc]));
+    for to in [P::Anthropic, P::Chat, P::Responses, P::Gemini] {
+        unsupported(translate(P::Anthropic, to, &input));
+    }
+    input["messages"][0]["content"] = json!("question");
+    unsupported(translate(P::Anthropic, P::Anthropic, &input));
+}
+
+#[test]
+fn native_documents_keep_call_and_signed_block_positions() {
+    let input = json!({"model":"m","max_tokens":100,"messages":[{"role":"assistant","content":[
+        {"type":"document","title":"two parts","source":{"type":"content","content":"body"}},
+        {"type":"tool_use","id":"a","name":"f","input":{}},
+        {"type":"thinking","thinking":"reason","signature":"sig"},
+        {"type":"text","text":"after"}
+    ]}]});
+    let out = translate(P::Anthropic, P::Anthropic, &input).unwrap();
+    assert_eq!(out["messages"], input["messages"]);
+}
+
+#[test]
+fn nested_document_images_without_a_destination_form_are_refused() {
+    let image = json!({"type":"image","source":{"type":"file","file_id":"f"}});
+    let mut input = document_turns(json!([{"type":"document","source":{"type":"content","content":[image]}}]));
+    input["messages"][0]["content"] = json!("question");
+    let native = translate(P::Anthropic, P::Anthropic, &input).unwrap();
+    assert_eq!(native["messages"], input["messages"]);
+    unsupported(translate(P::Anthropic, P::Chat, &input));
+    unsupported(translate(P::Anthropic, P::Gemini, &input));
+}

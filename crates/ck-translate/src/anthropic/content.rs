@@ -21,6 +21,7 @@ pub(super) fn normalize(owner: &mut Writer, doc: &mut Document, message: usize, 
     match doc.node(content)?.value {
         Value::String(_) | Value::Utf8Media => (),
         Value::Array => {
+            expand_documents(doc, content)?;
             let mut next = doc.node(content)?.first;
             let mut block_index = 0;
             let mut call_index = 0;
@@ -191,6 +192,93 @@ fn known_fields(doc: &Document, part: usize, kind: usize) -> Result<Option<&'sta
     })
 }
 
+/// Move document children into the ordinary part list before assigning block positions.
+/// Keep the wrapper bound to the first part so native requests need no second copy of the media.
+fn expand_documents(doc: &mut Document, content: usize) -> Result<()> {
+    let is_document = |doc: &Document, part| {
+        Ok::<_, Error>(
+            super::is(doc, part, "type", "document")?
+                && super::is(doc, doc.required(part, "source")?, "type", "content")?,
+        )
+    };
+    let mut next = doc.node(content)?.first;
+    while let Some(part) = next {
+        if is_document(doc, part)? {
+            break;
+        }
+        next = doc.node(part)?.next;
+    }
+    if next.is_none() {
+        return Ok(());
+    }
+    let output = doc.add(None, Value::Array)?;
+    while let Some(part) = doc.node(content)?.first {
+        doc.detach(content, part)?;
+        if is_document(doc, part)? {
+            expand_document(doc, part, output)?;
+        } else {
+            doc.append(output, part)?;
+        }
+    }
+    doc.transplant(content, output)
+}
+
+fn expand_document(doc: &mut Document, part: usize, target: usize) -> Result<()> {
+    let order = doc.required(doc.required(doc.root(), "x_ck")?, "anthropic_order")?;
+    let entry = doc.add(None, Value::Object)?;
+    doc.append(order, entry)?;
+    doc.rename(part, "document")?;
+    doc.append(entry, part)?;
+    let source = doc.remove(part, "source")?.ok_or(Error::Schema)?;
+    doc.append(entry, source)?;
+    let content = doc.remove(source, "content")?.ok_or(Error::Schema)?;
+    let mut count = 0;
+    let mut append = |doc: &mut Document, child| {
+        if count == 0 {
+            doc.bind_origin(entry, child, None)?;
+        }
+        count += 1;
+        doc.append(target, child)
+    };
+    for key in ["title", "context"] {
+        if let Some(value) = doc.member(part, key)?
+            && !matches!(doc.node(value)?.value, Value::Null)
+        {
+            doc.detach(part, value)?;
+            let item = text_part(doc, value)?;
+            append(doc, item)?;
+            doc.set(entry, key, Value::Bool(true))?;
+        }
+    }
+    match doc.node(content)?.value {
+        Value::String(_) | Value::Utf8Media => {
+            let item = text_part(doc, content)?;
+            append(doc, item)?;
+            doc.set(entry, "string", Value::Bool(true))?;
+        }
+        Value::Array if doc.node(content)?.first.is_some() => {
+            while let Some(child) = doc.node(content)?.first {
+                if !super::is(doc, child, "type", "text")? && !super::is(doc, child, "type", "image")? {
+                    return Err(Error::Unsupported);
+                }
+                doc.detach(content, child)?;
+                append(doc, child)?;
+            }
+        }
+        _ => return Err(Error::Unsupported),
+    }
+    doc.set(entry, "blocks", Value::Unsigned(count))?;
+    Ok(())
+}
+
+fn text_part(doc: &mut Document, text: usize) -> Result<usize> {
+    let item = doc.add(None, Value::Object)?;
+    doc.set(item, "type", Value::Text("text"))?;
+    doc.rename(text, "text")?;
+    doc.append(item, text)?;
+    Ok(item)
+}
+
 fn media_part(owner: &mut Writer, doc: &mut Document, part: usize, original: usize) -> Result<()> {
     let source = doc.required(part, "source")?;
     let source_kind = doc.required(source, "type")?;
@@ -264,15 +352,13 @@ fn result_part(
     if let Some(content) = doc.member(part, "content")? {
         if matches!(doc.node(content)?.value, Value::String(_) | Value::Utf8Media) {
             doc.detach(part, content)?;
-            doc.rename(content, "text")?;
             let array = doc.set(part, "content", Value::Array)?;
-            let item = doc.add(None, Value::Object)?;
+            let item = text_part(doc, content)?;
             doc.append(array, item)?;
-            doc.set(item, "type", Value::Text("text"))?;
-            doc.append(item, content)?;
             let marker = doc.add(Some(Name::Static("content_shape")), Value::Text("string"))?;
             super::request::preserve(owner, doc, original, part, marker, Some("shape"))?;
         } else if matches!(doc.node(content)?.value, Value::Array) {
+            expand_documents(doc, content)?;
             let mut next = doc.node(content)?.first;
             while let Some(child) = next {
                 next = doc.node(child)?.next;
@@ -342,6 +428,18 @@ pub(super) fn register_media(
         if let Some(content) = doc.member(node, "content")? {
             walk(doc, &mut pending, content)?;
         }
+    }
+    // A retry rebuilds the request from records. It needs the document boundaries,
+    // native metadata and nested cache directives bound to the same parts.
+    let order = doc.required(doc.required(doc.root(), "x_ck")?, "anthropic_order")?;
+    let mut documents = registry
+        .entries()
+        .any(|m| m.kind == "document" && matches!(m.encoding, Encoding::Utf8));
+    for entry in doc.children(order)? {
+        documents |= doc.member(entry, "document")?.is_some();
+    }
+    if documents {
+        ck_provider::codec::provenance::bindings(doc, owner)?;
     }
     Ok(())
 }

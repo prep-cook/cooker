@@ -6,6 +6,7 @@ use crate::codec::{
     encode::Encoder,
     provenance,
 };
+mod document;
 mod output_config;
 #[path = "request_replay.rs"]
 mod replay;
@@ -348,7 +349,10 @@ fn message_value(
                 if use_call {
                     turns::tool_call(doc, node, client, e)?;
                 } else {
-                    part_value(view, node, at, block_index, e)?;
+                    for _ in 0..document::block(view, node, at, block_index, e)? {
+                        part = doc.node(part.ok_or(Error::Schema)?)?.next;
+                        block_index += 1;
+                    }
                 }
             }
             block_index += 1;
@@ -378,7 +382,12 @@ fn content(view: RequestView<'_>, node: usize, at: At, e: &mut Encoder<'_, '_>) 
 }
 fn parts(view: RequestView<'_>, node: usize, at: At, first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = view.document;
+    let mut skip = 0;
     for (index, part) in doc.children(node)?.enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         if replay::omit(doc, part, at, index as u64)? {
             continue;
         }
@@ -386,7 +395,7 @@ fn parts(view: RequestView<'_>, node: usize, at: At, first: &mut bool, e: &mut E
             e.bytes(b",")?;
         }
         *first = false;
-        part_value(view, part, at, index as u64, e)?;
+        skip = document::block(view, part, at, index as u64, e)?;
     }
     Ok(())
 }

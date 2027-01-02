@@ -490,7 +490,9 @@ fn tool_result(doc: &Document, media: &Registry, part: usize) -> Result<()> {
         array(doc, content)?;
         for item in doc.children(content)? {
             let kind = doc.required(item, "type")?;
-            enumeration(doc, kind, &["text", "image"])?;
+            if !crate::codec::anthropic::content::text_document(doc, item)? {
+                enumeration(doc, kind, &["text", "image"])?;
+            }
             content_part(doc, media, item, kind)?;
         }
         Ok(())
