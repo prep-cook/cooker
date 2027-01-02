@@ -8,9 +8,7 @@
 //! bare IPv4-mapped IPv6 entry becomes a `/32` IPv6 prefix. Both are reproduced.
 use std::net::{IpAddr, SocketAddr};
 
-use anyhow::bail;
-
-use crate::gostr::trim_space;
+use crate::{ValidationPath, gostr::trim_space};
 
 /// One parsed `net.IPNet`, already reduced the way `networkNumberAndMask` reduces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,10 +97,16 @@ impl Net {
 pub fn validate(entries: &[String]) -> anyhow::Result<()> {
     for (i, entry) in entries.iter().enumerate() {
         if entry.is_empty() || entry.trim() != entry {
-            bail!("invalid server.trusted-proxies[{i}]: expected an IP address or CIDR");
+            return Err(ValidationPath::message(
+                format!("/server/trusted-proxies/{i}"),
+                format!("invalid server.trusted-proxies[{i}]: expected an IP address or CIDR"),
+            ));
         }
         if parse_ip(entry).is_none() && parse_cidr(entry).is_none() {
-            bail!("invalid server.trusted-proxies[{i}]: invalid CIDR address");
+            return Err(ValidationPath::message(
+                format!("/server/trusted-proxies/{i}"),
+                format!("invalid server.trusted-proxies[{i}]: invalid CIDR address"),
+            ));
         }
     }
     Ok(())

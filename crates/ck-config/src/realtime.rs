@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde_yaml_ng::Value;
 
-use super::Config;
+use super::{Config, ValidationPath};
 
 /// Realtime client socket settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,14 +41,20 @@ impl Realtime {
                 None => Ok(default as i64),
                 Some(v) => match v.as_i64() {
                     Some(n) => Ok(n),
-                    None => bail!("realtime.{key} must be an integer"),
+                    None => Err(ValidationPath::message(
+                        format!("/realtime/{key}"),
+                        format!("realtime.{key} must be an integer"),
+                    )),
                 },
             }
         };
         let seconds = |key: &str, default: Duration| -> Result<Duration> {
             let n = value(key, default.as_secs())?;
             if n <= 0 {
-                bail!("realtime.{key} must be greater than 0");
+                return Err(ValidationPath::message(
+                    format!("/realtime/{key}"),
+                    format!("realtime.{key} must be greater than 0"),
+                ));
             }
             Ok(Duration::from_secs(n as u64))
         };
@@ -56,12 +62,17 @@ impl Realtime {
         let read_timeout = seconds("read-timeout-seconds", defaults.read_timeout)?;
         let write_timeout = seconds("write-timeout-seconds", defaults.write_timeout)?;
         if ping_interval >= read_timeout {
-            bail!("realtime.ping-interval-seconds must be less than realtime.read-timeout-seconds");
+            return Err(ValidationPath::message(
+                "/realtime/ping-interval-seconds",
+                "realtime.ping-interval-seconds must be less than realtime.read-timeout-seconds",
+            ));
         }
-        let max_sockets_per_key = match u32::try_from(value("max-sockets-per-key", 0)?) {
-            Ok(n) => n,
-            Err(_) => bail!("realtime.max-sockets-per-key must be between 0 and 4294967295"),
-        };
+        let max_sockets_per_key = u32::try_from(value("max-sockets-per-key", 0)?).map_err(|_| {
+            ValidationPath::message(
+                "/realtime/max-sockets-per-key",
+                "realtime.max-sockets-per-key must be between 0 and 4294967295",
+            )
+        })?;
         Ok(Self {
             ping_interval,
             read_timeout,

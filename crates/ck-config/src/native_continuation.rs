@@ -1,9 +1,8 @@
 //! The native continuation switches cooker adds (2026-11-20).
 
-use anyhow::bail;
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::gostr::GoStr;
+use crate::{ValidationPath, gostr::GoStr};
 
 /// `responses.native-continuation-exclude`, lowercased (2026-11-20; the shape is
 /// the pi extension's `responseCheckpointExclude`). Absent, null or `[]` excludes
@@ -16,14 +15,22 @@ pub(crate) fn native_continuation_exclude(document: &Value) -> anyhow::Result<Ve
     {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Sequence(items)) => items,
-        Some(_) => bail!("responses.native-continuation-exclude: must be a list"),
+        Some(_) => {
+            return Err(ValidationPath::message(
+                "/responses/native-continuation-exclude",
+                "responses.native-continuation-exclude: must be a list",
+            ));
+        }
     };
     items
         .iter()
         .enumerate()
         .map(|(i, item)| match item {
             Value::String(s) => Ok(s.trim().go_lower()),
-            _ => bail!("responses.native-continuation-exclude[{i}]: must be a string"),
+            _ => Err(ValidationPath::message(
+                format!("/responses/native-continuation-exclude/{i}"),
+                format!("responses.native-continuation-exclude[{i}]: must be a string"),
+            )),
         })
         .collect()
 }

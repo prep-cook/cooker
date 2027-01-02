@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde_yaml_ng::Value;
 
-use super::Config;
+use super::{Config, ValidationPath};
 
 /// Deadlines of one upstream attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,8 +44,14 @@ impl UpstreamTimeouts {
                 None => Ok(default),
                 Some(v) => match v.as_i64() {
                     Some(n) if n > 0 => Ok(Duration::from_secs(n as u64)),
-                    Some(_) => bail!("requests.upstream-timeouts.{key} must be greater than 0"),
-                    None => bail!("requests.upstream-timeouts.{key} must be an integer"),
+                    Some(_) => Err(ValidationPath::message(
+                        format!("/requests/upstream-timeouts/{key}"),
+                        format!("requests.upstream-timeouts.{key} must be greater than 0"),
+                    )),
+                    None => Err(ValidationPath::message(
+                        format!("/requests/upstream-timeouts/{key}"),
+                        format!("requests.upstream-timeouts.{key} must be an integer"),
+                    )),
                 },
             }
         };

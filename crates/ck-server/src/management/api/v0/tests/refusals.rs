@@ -140,6 +140,19 @@ async fn settings_the_server_cannot_use_are_refused_on_write() {
 }
 
 #[tokio::test]
+async fn an_invalid_upstream_timeout_names_its_field() {
+    let server = server();
+    let answer = put(
+        &server,
+        "setting",
+        "requests",
+        json!({"upstream-timeouts": {"total-seconds": 0}}),
+    )
+    .await;
+    assert_refused(answer, 422, "invalid_config", "/upstream-timeouts/total-seconds", "");
+}
+
+#[tokio::test]
 async fn proxy_addresses_the_server_cannot_use_are_refused_on_write() {
     let server = server();
     for address in [

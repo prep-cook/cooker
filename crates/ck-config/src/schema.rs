@@ -17,9 +17,13 @@ pub struct ValidationPath {
 
 impl ValidationPath {
     pub(super) fn at(error: anyhow::Error, pointer: String) -> anyhow::Error {
+        Self::message(pointer, error.to_string())
+    }
+
+    pub(super) fn message(pointer: impl Into<String>, message: impl Into<String>) -> anyhow::Error {
         anyhow::Error::new(Self {
-            pointer,
-            message: error.to_string(),
+            pointer: pointer.into(),
+            message: message.into(),
         })
     }
 }
