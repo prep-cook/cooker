@@ -1,5 +1,7 @@
 //! Requests that failed or changed without need, each against a loopback upstream.
 
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
 use super::*;
 
 /// The paths and bodies the upstream received.
@@ -89,6 +91,133 @@ async fn compaction_drops_the_answer_schema() {
     for field in ["responseSchema", "responseJsonSchema", "responseMimeType", "answer"] {
         assert!(!body.contains(field), "{field}: {body}");
     }
+}
+
+/// Answers `bad` once and `good` from then on, and counts the requests.
+async fn answers_in_turn(bad: String, good: String, served: Arc<AtomicUsize>) -> String {
+    let app = axum::Router::new().fallback(move || {
+        let reply = if served.fetch_add(1, SeqCst) == 0 {
+            bad.clone()
+        } else {
+            good.clone()
+        };
+        async move { reply }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The compaction response a client reads, whole or from the last event of its stream.
+async fn compaction_body(reply: ExecResponse, stream: bool) -> Vec<u8> {
+    match reply.body {
+        ResponseBody::Buffered(body) if !stream => body.to_vec(),
+        ResponseBody::Stream(mut body) if stream => {
+            let mut done = Bytes::new();
+            while let Some(chunk) = body.next().await {
+                done = chunk.unwrap();
+            }
+            assert!(done.starts_with(b"event: response.completed\n"));
+            gj::get(&done[b"event: response.completed\ndata: ".len()..], "response")
+                .raw()
+                .to_vec()
+        }
+        _ => panic!("unexpected compaction framing"),
+    }
+}
+
+async fn rejected_compaction(response: Value) {
+    let mut response = response;
+    let counts = serde_json::json!({"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10});
+    response["usageMetadata"] = counts.clone();
+    let finished = serde_json::json!({"response": {"candidates": [{
+        "content":{"role":"model","parts":[{"text":"  Keep this summary.  "}]},"finishReason":"STOP"
+    }], "usageMetadata":counts}});
+    let response = serde_json::json!({"response":response});
+    for model in ["gemini-3-flash", "gemini-3-pro-preview"] {
+        for stream in [false, true] {
+            let served = Arc::new(AtomicUsize::new(0));
+            let merged = ag::merges_stream(model);
+            let wire = |body: &Value| {
+                if merged {
+                    format!("data: {body}\n\n")
+                } else {
+                    body.to_string()
+                }
+            };
+            let base = answers_in_turn(wire(&response), wire(&finished), served.clone()).await;
+            let mut s = scenario("compaction_trigger_stream").clone();
+            s["model"] = model.into();
+            s["attributes"] = serde_json::json!({"base_url":base});
+            let credential = credential(&s, "");
+            let mut req = request(&s);
+            req.stream = stream;
+            let usage = req.usage.clone();
+            let executor = AntigravityExecutor::default();
+            let cfg = Config::default();
+            let error = executor
+                .execute_reported(&credential, req, &cfg)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{model}, stream={stream}: accepted {response}"));
+            assert_eq!(error.status, 502);
+            assert_eq!(error.body, "Invalid boundary input");
+            assert_eq!(error.scope, crate::exec::FailureScope::Request);
+            assert!(crate::classify::is_request_invalid(&error));
+            assert_eq!(
+                crate::classify::compact_class(&error),
+                crate::classify::CompactClass::ClientFault
+            );
+            assert_eq!(served.load(SeqCst), 1);
+            let usage = usage.reported().unwrap();
+            assert_eq!(
+                (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+                (Some(8), Some(2), Some(10))
+            );
+
+            let mut req = request(&s);
+            req.stream = stream;
+            let reply = executor.execute_reported(&credential, req, &cfg).await.unwrap();
+            assert_eq!(served.load(SeqCst), 2);
+            let body = compaction_body(reply, stream).await;
+            assert_eq!(compaction::summary_usage(&body), (8, 2, 10));
+            assert_eq!(gj::get(&body, "output.0.status").str(), "completed");
+            let capsule = gj::get(&body, "output.0.encrypted_content");
+            assert_eq!(compaction::unseal(&capsule.str()).unwrap(), "  Keep this summary.  ");
+        }
+    }
+}
+
+#[tokio::test]
+async fn compaction_rejects_cut_summary() {
+    rejected_compaction(serde_json::json!({"candidates":[{
+        "finishReason":"MAX_TOKENS","content":{"parts":[{"text":"cut off"}]}
+    }]}))
+    .await;
+}
+
+#[tokio::test]
+async fn compaction_rejects_unfinished_summary() {
+    rejected_compaction(serde_json::json!({"candidates":[{"content":{"parts":[{"text":"unfinished"}]}}]})).await;
+}
+
+#[tokio::test]
+async fn compaction_rejects_blank_summary() {
+    rejected_compaction(serde_json::json!({"candidates":[{
+        "finishReason":"STOP","content":{"parts":[{"text":" \t\n"}]}
+    }]}))
+    .await;
+}
+
+#[tokio::test]
+async fn compaction_rejects_summary_without_text() {
+    rejected_compaction(serde_json::json!({"candidates":[{"finishReason":"STOP"}]})).await;
+}
+
+#[tokio::test]
+async fn compaction_rejects_blocked_summary() {
+    rejected_compaction(serde_json::json!({"promptFeedback":{"blockReason":"SAFETY"}})).await;
 }
 
 /// The parameters of each tool declaration the upstream received for a Gemini request

@@ -11,6 +11,16 @@ impl AntigravityExecutor {
         req: ExecRequest,
         cfg: &Config,
     ) -> Result<ExecResponse, ExecError> {
+        self.execute_inner(credential, req, cfg, false).await
+    }
+
+    pub(super) async fn execute_inner(
+        &self,
+        credential: &Credential,
+        req: ExecRequest,
+        cfg: &Config,
+        summary: bool,
+    ) -> Result<ExecResponse, ExecError> {
         let counting = req.operation == Operation::CountTokens;
         if counting && req.source_format != Format::OpenAIResponse {
             return self.count_tokens(credential, req, cfg).await;
@@ -51,9 +61,9 @@ impl AntigravityExecutor {
         let result = if req.stream {
             self.stream(credential, req, cfg, &model).await
         } else if ag::merges_stream(&model) {
-            self.merged(credential, req, cfg, &model).await
+            self.merged(credential, req, cfg, &model, summary).await
         } else {
-            self.generate(credential, req, cfg, &model).await
+            self.generate(credential, req, cfg, &model, summary).await
         };
         // Only the wait that preceded this test is answered by its success.
         if result.is_ok()
@@ -208,6 +218,7 @@ impl AntigravityExecutor {
         mut req: ExecRequest,
         cfg: &Config,
         model: &str,
+        summary: bool,
     ) -> Result<ExecResponse, ExecError> {
         let prepared = self.prepare_request(credential, &mut req, cfg, model)?;
         let accumulator = replay::Accumulator::new(&prepared.replay, &prepared.body);
@@ -249,6 +260,14 @@ impl AntigravityExecutor {
                 data.to_vec(),
             )
             .await;
+        if summary {
+            if let Some(usage) = super::stream::reported_usage(&data, true) {
+                let mut counts = super::stream::Counts::default();
+                counts.merge(&usage);
+                req.usage.note_reported(counts.canonical());
+            }
+            super::compact_count::check_summary(&data)?;
+        }
         let out = buffered(&req, &prepared.translated, &data)?;
         Ok(ExecResponse {
             status: 200,
@@ -265,6 +284,7 @@ impl AntigravityExecutor {
         mut req: ExecRequest,
         cfg: &Config,
         model: &str,
+        summary: bool,
     ) -> Result<ExecResponse, ExecError> {
         let prepared = self.prepare_request(credential, &mut req, cfg, model)?;
         let mut accumulator = replay::Accumulator::new(&prepared.replay, &prepared.body);
@@ -316,11 +336,9 @@ impl AntigravityExecutor {
             }
         }
         let merged = ag::merge_stream(&buffer);
-        let response = gj::get(&merged, "response");
-        if crate::gostr::trim_space(&response.get("candidates.0.finishReason").bytes()).is_empty()
-            && !sse::prompt_blocked(&response)
-        {
-            let message = "Upstream answer ended without a finish reason.";
+        if summary {
+            super::compact_count::check_summary(&merged)?;
+        } else if let Some(message) = unfinished(&merged) {
             req.capture().record(crate::exec::CaptureEvent::ResponseError(message));
             return Err(gemini::status_err(502, message));
         }
@@ -337,4 +355,12 @@ impl AntigravityExecutor {
             body: ResponseBody::Buffered(out),
         })
     }
+}
+
+/// Why a merged answer is not a finished one. A blocked prompt has no finish reason of its own.
+fn unfinished(merged: &[u8]) -> Option<&'static str> {
+    let response = gj::get(merged, "response");
+    let finish = response.get("candidates.0.finishReason").bytes();
+    (crate::gostr::trim_space(&finish).is_empty() && !sse::prompt_blocked(&response))
+        .then_some("Upstream answer ended without a finish reason.")
 }
