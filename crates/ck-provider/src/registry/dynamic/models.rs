@@ -219,11 +219,12 @@ pub(super) fn register(
         set_vertex_methods(c, &mut models);
     }
     let key_directory = !relay && (provider == "meta" || (api_key && provider != "antigravity"));
-    let models = if let Some(answer) = answer.filter(|_| key_directory) {
+    let mut models = if let Some(answer) = answer.filter(|_| key_directory) {
         key_models::qualify(models, answer, excluded)
     } else {
         apply_excluded(models, excluded)
     };
+    crate::codex_images::name_types(&mut models);
     let models = apply_aliases(&oauth_aliases_for(aliases, c), models);
     apply_prefix(models, credential_prefix(c), cfg.routing.force_model_prefix)
 }

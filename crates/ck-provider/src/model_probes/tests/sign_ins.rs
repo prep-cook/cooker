@@ -68,6 +68,9 @@ async fn codex_lists_only_named_models_and_plan_images() {
         expected
     );
     assert!(r.client_model(&c.id, "gpt-6.3-astra").unwrap().thinking.is_some());
+    let picture = r.client_model(&c.id, "gpt-image-2.6").unwrap();
+    assert_eq!(picture.supported_input_modalities, ["text", "image"]);
+    assert_eq!(picture.supported_output_modalities, ["image"]);
     let request = lock(&up.last).to_ascii_lowercase();
     assert!(request.starts_with("get /models?client_version=99.99.99 "), "{request}");
     let agent = crate::codex_request::USER_AGENT.to_ascii_lowercase();

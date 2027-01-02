@@ -208,5 +208,7 @@ async fn a_codex_relay_keeps_the_image_models_it_lists() {
         registry.client_models(&creds[0].id).collect::<Vec<_>>(),
         ["gpt-image-2"]
     );
+    let picture = registry.client_model(&creds[0].id, "gpt-image-2").unwrap();
+    assert_eq!(picture.supported_output_modalities, ["image"]);
     probes.registered(&executors(), &[], &cfg);
 }

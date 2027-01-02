@@ -89,6 +89,16 @@ pub const MODELS: [(&str, &str); 7] = [
     ("gpt-image-2.6", "GPT Image 2.6"),
 ];
 
+/// Names what each of [`MODELS`] among `models` reads and writes, unless its row does.
+pub(crate) fn name_types(models: &mut [crate::registry::dynamic::Spec]) {
+    for model in models {
+        if model.supported_output_modalities.is_empty() && is_model(&model.id) {
+            model.supported_input_modalities = vec!["text".into(), "image".into()];
+            model.supported_output_modalities = vec!["image".into()];
+        }
+    }
+}
+
 /// Whether `model`, a base model in lower case, is one of [`MODELS`].
 pub fn is_model(model: &str) -> bool {
     MODELS.iter().any(|(id, _)| *id == model)
