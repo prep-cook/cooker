@@ -51,12 +51,14 @@ struct Item {
     group: usize,
 }
 
-/// One content block of an item. `part` is `None` for a tool call's block.
+/// A client call or a search result has no public content part of its own.
 struct Block {
     item: usize,
     block: u64,
     part: Option<Part>,
-    /// Staged text fragments or the complete compaction payload.
+    /// Native members not represented by the part, including text citations.
+    attributes: Option<usize>,
+    /// Staged text fragments, a public search item or the complete compaction payload.
     data: usize,
     /// The replay kind and staging fragments of the block's signature.
     signature: Option<(&'static str, usize)>,
@@ -78,7 +80,7 @@ struct Call {
 struct Entry {
     message: usize,
     slot: Slot,
-    /// Bound to the message (Responses reasoning and compaction) instead of its slot's node.
+    /// Bind the replay entry to its entire message instead of a particular part.
     whole: bool,
     carrier: Option<&'static str>,
     kind: &'static str,
@@ -89,6 +91,7 @@ struct Entry {
 enum Slot {
     Part(usize),
     Call(usize),
+    SearchBlocks,
 }
 
 /// Appends the stored response that `reader` reads from its start to `doc`, a Responses
@@ -189,7 +192,7 @@ struct Reduction {
     items: Table<Item>,
     blocks: Table<Block>,
     calls: Table<Call>,
-    searches: Table<(LocalId, usize)>,
+    searches: Table<hosted::Search>,
 }
 
 impl Reduction {
@@ -215,14 +218,14 @@ impl Reduction {
         let event = &mut event;
         if let Some(id) = event.member(x, "tool_call_id")? {
             let local = identity::local(event, id)?;
-            if let Some(&(_, item)) = self.searches.iter().find(|(id, _)| *id == local) {
-                return self.search_event(kind, event, x, item);
+            if let Some(index) = self.searches.iter().position(|s| s.local == local) {
+                return self.search_event(stored, kind, event, x, index);
             }
         }
         match kind {
             Kind::ItemStart => self.item(event, x),
             Kind::BlockStart => self.block(event, x),
-            Kind::Chunk => self.chunk(event, x),
+            Kind::Chunk => self.chunk(event, x, None),
             Kind::ReasoningSignature => self.signature(event, x),
             Kind::ReasoningRedacted => {
                 let block = self.find_block(event, x)?;
@@ -230,6 +233,7 @@ impl Reduction {
                 self.copy_into(event, &[(self.blocks[block].data, data)])
             }
             Kind::ToolStart => self.tool(event, x),
+            Kind::Annotation => self.annotation(event, x),
             Kind::ItemEnd => self.finished_item(event, x),
             Kind::Compact => self.compact(event),
             // Lifecycle, accounting and metadata records carry nothing a request sends back.
@@ -238,7 +242,6 @@ impl Reduction {
             | Kind::ToolEnd
             | Kind::Usage
             | Kind::Heartbeat
-            | Kind::Annotation
             | Kind::Grounding
             | Kind::UrlContext
             | Kind::Opaque => Ok(()),
@@ -287,7 +290,7 @@ impl Reduction {
         })
     }
 
-    fn block(&mut self, event: &Document, x: usize) -> Result<()> {
+    fn block(&mut self, event: &mut Document, x: usize) -> Result<()> {
         let item = self.find_item(event, x)?;
         let block = event.unsigned(event.required(x, "block_index")?)?;
         let root = event.root();
@@ -314,11 +317,13 @@ impl Reduction {
         } else {
             return Err(Error::Unsupported);
         };
+        let attributes = hosted::attributes(&mut self.staging, event, x)?;
         let text = self.staging.add(None, Value::Fragments)?;
         self.blocks.push(Block {
             item,
             block,
             part,
+            attributes,
             data: text,
             signature: None,
         })?;
@@ -326,7 +331,7 @@ impl Reduction {
     }
 
     /// Appends a chunk's content, reasoning and call argument deltas to their blocks and calls.
-    fn chunk(&mut self, event: &mut Document, x: usize) -> Result<()> {
+    fn chunk(&mut self, event: &mut Document, x: usize, search: Option<usize>) -> Result<()> {
         let Some(delta) = delta(event)? else {
             return Ok(());
         };
@@ -345,8 +350,11 @@ impl Reduction {
                 if let Some(function) = event.member(call, "function")?
                     && let Some(arguments) = event.member(function, "arguments")?
                 {
-                    let target = self.find_call(event, x)?;
-                    *copies.get_mut(count).ok_or(Error::Schema)? = (self.calls[target].arguments, arguments);
+                    let target = match search {
+                        Some(target) => target,
+                        None => self.calls[self.find_call(event, x)?].arguments,
+                    };
+                    *copies.get_mut(count).ok_or(Error::Schema)? = (target, arguments);
                     count += 1;
                 }
             }
@@ -382,7 +390,7 @@ impl Reduction {
         let kind = event.required(root, "kind")?;
         let custom = event.string_is(kind, "custom")?;
         if egress::search::start(event, root, x)? {
-            return self.search(item, local);
+            return self.search(event, x, item, local);
         }
         if !custom && !event.string_is(kind, "function")? {
             return Err(Error::Unsupported);
@@ -493,6 +501,7 @@ impl Reduction {
             item,
             block,
             part: Some(part),
+            attributes: None,
             data,
             signature,
         })?;

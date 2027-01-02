@@ -292,3 +292,115 @@ fn continuation_streams_a_generated_image_under_the_metadata_limit() {
     }
     assert_eq!(used(), before);
 }
+
+#[test]
+fn buffered_search_results_use_bounded_text_records() {
+    use super::fixture::CLAUDE_A;
+    use ck_provider::codec::{BodyMode, Operation, ResponseIngress, anthropic::response::Ingress, event::Direction};
+    use ck_stream::Terminal;
+
+    let rig = Rig::limits(64 << 20, 1 << 20);
+    let used = || (rig.store.used_frames(), rig.store.used_metadata_bytes());
+    let before = used();
+    {
+        let mut request = rig.request(json!({"model":"m","input":"news"}));
+        let mut response = rig.store.create().unwrap();
+        let mut ingress = Ingress::new(
+            &mut response,
+            super::identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Buffered,
+            4 << 20,
+        )
+        .unwrap();
+        ingress
+            .advance(
+                &mut response,
+                br#"{"id":"msg_1","type":"message","model":"m","role":"assistant","content":["#,
+            )
+            .unwrap();
+        let chunk = "abcd".repeat(4096);
+        for n in 0..16 {
+            let start = format!(
+                r#"{{"type":"server_tool_use","id":"srv_{n}","name":"web_search","input":{{"query":"news"}}}},{{"type":"web_search_tool_result","tool_use_id":"srv_{n}","content":[{{"type":"web_search_result","encrypted_content":""#
+            );
+            ingress.advance(&mut response, start.as_bytes()).unwrap();
+            for _ in 0..12 {
+                ingress.advance(&mut response, chunk.as_bytes()).unwrap();
+            }
+            ingress.advance(&mut response, br#""}]},"#).unwrap();
+        }
+        let end =
+            br#"{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#;
+        ingress.advance(&mut response, end).unwrap();
+        ingress.finish(&mut response).unwrap();
+        drop(ingress);
+        let (mut joined, doc, media) = rig.expand(json!({"model":"m","input":"again"}), &request, &response, CLAUDE_A);
+        assert_eq!(media.entries().count(), 16);
+        let expected = format!(
+            r#"[{{"type":"web_search_result","encrypted_content":"{}"}}]"#,
+            chunk.repeat(12)
+        );
+        for payload in media.entries() {
+            let mut remaining = expected.as_bytes();
+            media
+                .raw_bytes(&doc, payload.node, |bytes| {
+                    remaining = remaining.strip_prefix(bytes).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            assert!(remaining.is_empty());
+        }
+        joined.finish(Terminal::Gone);
+        request.finish(Terminal::Gone);
+        response.finish(Terminal::Gone);
+    }
+    assert_eq!(used(), before);
+}
+
+#[test]
+fn search_hit_fields_do_not_consume_request_metadata() {
+    use super::fixture::CLAUDE_A;
+    use ck_provider::codec::{
+        BodyMode, Operation, ResponseIngress,
+        anthropic::response::Ingress,
+        event::{Direction, LocalId},
+    };
+
+    let rig = Rig::new();
+    let mut stored = rig.store.create().unwrap();
+    let mut ingress = Ingress::new(
+        &mut stored,
+        super::identity(Direction::Response),
+        Operation::Generate,
+        BodyMode::Buffered,
+        1 << 20,
+    )
+    .unwrap();
+    let reply = json!({"id":"msg_1","type":"message","model":"m","role":"assistant","content":[
+        {"type":"server_tool_use","id":"srv","name":"web_search","input":{"query":"news"}},
+        {"type":"web_search_tool_result","tool_use_id":"srv","content":vec![json!({"type":"web_search_result","title":"news","url":"u"});1024]},
+        {"type":"thinking","thinking":"plan","signature":"signature"},
+        {"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}});
+    ingress
+        .advance(&mut stored, &serde_json::to_vec(&reply).unwrap())
+        .unwrap();
+    ingress.finish(&mut stored).unwrap();
+    drop(ingress);
+    let (mut owner, mut doc, media) = rig.history(json!("news"), &[], usize::MAX);
+    let held = owner.reserve_metadata((4 << 20) - (128 << 10)).unwrap();
+    let mut allocator = stored.allocator();
+    let mut reader = rig.store.reader(stored.id(), 0).unwrap();
+    project(
+        &mut owner,
+        &mut doc,
+        &mut allocator,
+        &mut reader,
+        CLAUDE_A,
+        LocalId::new("resp_test").unwrap(),
+    )
+    .unwrap();
+    drop(held);
+    let out = attempt(&mut owner, &mut doc, &media, CLAUDE_A, To::Anthropic).unwrap();
+    assert_eq!(out["messages"][1]["content"], reply["content"]);
+}

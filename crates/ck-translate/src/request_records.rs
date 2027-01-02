@@ -108,31 +108,35 @@ fn fields(
         emit(target, emitter, Some(registered))?;
         return Ok(());
     }
-    // Expansion flattens text fragments into strings. An oversized field reservation
-    // commits nothing, so the same pointer can instead refer to bounded data records.
-    match (emit(target, emitter, None), doc.node(node)?.value) {
-        (Err(Error::Storage(ck_stream::Error::InvalidRecord)), Value::String(data))
-            if matches!(
-                view.operation,
-                Operation::Generate | Operation::Compact | Operation::CountTokens
-            ) =>
-        {
-            let text = media::Media {
-                node,
-                id: media::local_id(b'm', *next_media)?,
-                data: Some(data),
-                encoding: media::Encoding::Utf8,
-                kind: "text",
-                mime: None,
-            };
-            *next_media += 1;
-            media::publish(doc, text, emitter, target, Scope::default())?;
-            emit(target, emitter, Some(text))?;
+    // Large search results travel as bounded text records even when a whole field
+    // would fit the event limit. Other strings only need splitting after a failed
+    // reservation, which commits nothing.
+    if let Value::String(data) = doc.node(node)?.value
+        && matches!(
+            view.operation,
+            Operation::Generate | Operation::Compact | Operation::CountTokens
+        )
+    {
+        let search = data.span.len() > ck_provider::codec::DATA_CHUNK_BYTES as u64 && search_payload(doc, path)?;
+        if !search {
+            match emit(target, emitter, None) {
+                Err(Error::Storage(ck_stream::Error::InvalidRecord)) => {}
+                result => return result.map(drop),
+            }
         }
-        (result, _) => {
-            result?;
-        }
+        let text = media::Media {
+            node,
+            id: media::local_id(b'm', *next_media)?,
+            data: Some(data),
+            encoding: media::Encoding::Utf8,
+            kind: "text",
+            mime: None,
+        };
+        *next_media += 1;
+        media::publish(doc, text, emitter, target, Scope::default())?;
+        return emit(target, emitter, Some(text)).map(drop);
     }
+    emit(target, emitter, None)?;
     let array = matches!(doc.node(node)?.value, Value::Array);
     for (index, child) in doc.children(node)?.enumerate() {
         path.push(if array {
@@ -144,6 +148,14 @@ fn fields(
         path.pop();
     }
     Ok(())
+}
+
+fn search_payload(doc: &Document, path: &[Component]) -> Result<bool> {
+    use Component::{Index, Name};
+    let [Name(x), Name(list), Index(_), Name(key), ..] = path else {
+        return Ok(false);
+    };
+    Ok(doc.name_is(*x, "x_ck")? && doc.name_is(*list, "replay")? && doc.name_is(*key, "search_blocks")?)
 }
 
 /// Writes the pointer string that holds `prefix`, segments already encoded, and then `path`.

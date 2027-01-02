@@ -181,19 +181,26 @@ fn messages(view: RequestView<'_>, client: &ClientTools, e: &mut Encoder<'_, '_>
     let mut searched = false;
     let mut resume = super::compaction::replay_from(doc)?.unwrap_or(0);
     for (message_index, message) in doc.children(messages)?.enumerate().skip(leading) {
-        searched = super::is(doc, message, "role", "assistant")? && (searched || replay::search(doc, message)?);
+        let blocks = replay::search_blocks(doc, message)?;
+        searched = blocks.is_none()
+            && super::is(doc, message, "role", "assistant")?
+            && (searched || replay::search(doc, message)?);
         let at = At {
             message: message_index as u64,
             unbound_replay,
             searched,
         };
-        if at.message < resume || replay::empty_assistant(doc, message, at)? {
+        if at.message < resume || (blocks.is_none() && replay::empty_assistant(doc, message, at)?) {
             continue;
         }
         if !first_message {
             e.bytes(b",")?;
         }
         first_message = false;
+        if let Some(blocks) = blocks {
+            resume = replay::search_turn(view, message, blocks, at, client, e)?;
+            continue;
+        }
         message_value(view, message, at, client, e)?;
         if !native
             && let Some(calls) = doc.member(message, "tool_calls")?
@@ -353,7 +360,7 @@ fn message_value(
                 }
                 first = false;
                 if use_call {
-                    turns::tool_call(doc, node, client, e)?;
+                    turns::tool_call(doc, node, client, None, e)?;
                 } else {
                     for _ in 0..document::block(view, node, at, block_index, e)? {
                         part = doc.node(part.ok_or(Error::Schema)?)?.next;
@@ -405,7 +412,14 @@ fn parts(view: RequestView<'_>, node: usize, at: At, first: &mut bool, e: &mut E
     }
     Ok(())
 }
-fn part_value(view: RequestView<'_>, part: usize, at: At, block_index: u64, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn part_value(
+    view: RequestView<'_>,
+    part: usize,
+    at: At,
+    block_index: u64,
+    attrs: Option<usize>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
     let doc = view.document;
     let kind = doc.required(part, "type")?;
     if doc.string_is(kind, "opaque")? {
@@ -452,6 +466,9 @@ fn part_value(view: RequestView<'_>, part: usize, at: At, block_index: u64, e: &
     } else {
         doc.write(kind, e)?;
         super::member(doc, part, "text", e)?;
+    }
+    if let Some(attrs) = attrs {
+        document::members(doc, attrs, e)?;
     }
     originals(doc, part, e)?;
     e.bytes(b"}")

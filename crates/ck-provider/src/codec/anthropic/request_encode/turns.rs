@@ -44,7 +44,13 @@ fn blocks(view: RequestView<'_>, message: usize, at: At, first: &mut bool, e: &m
     e.bytes(b"}")
 }
 
-pub(super) fn tool_call(doc: &Document, call: usize, client: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn tool_call(
+    doc: &Document,
+    call: usize,
+    client: &ClientTools,
+    attrs: Option<usize>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
     e.bytes(b"{\"type\":")?;
     if let Some(entry) = history(doc, call)?
         && let Some(native) = doc.member(entry, "native_type")?
@@ -81,6 +87,9 @@ pub(super) fn tool_call(doc: &Document, call: usize, client: &ClientTools, e: &m
         } else {
             doc.write(input, e)?;
         }
+    }
+    if let Some(attrs) = attrs {
+        super::document::members(doc, attrs, e)?;
     }
     originals(doc, call, e)?;
     e.bytes(b"}")
