@@ -171,27 +171,27 @@ fn model_only_hold_keeps_its_reason_on_restore() {
     let p = Policy::default();
     let decline = |message| Outcome::Failure(ExecError::local(404, FailureScope::Model, message));
     state.record(&c, "m", &decline("Not found"), &p, now);
-    assert!(!state.held_for_model_only(&c, now));
+    assert!(!state.held_for_only(&c, now, HoldReason::ModelNotFound));
     state.record(&c, "m", &decline("model not supported"), &p, now);
-    assert!(state.held_for_model_only(&c, now));
+    assert!(state.held_for_only(&c, now, HoldReason::ModelNotFound));
 
     let saved = state.records(&c, "gemini", now, wall);
     state = State::default();
     assert!(state.restore(&c, &saved[0], secs(H), now, wall));
-    assert!(state.held_for_model_only(&c, now));
+    assert!(state.held_for_only(&c, now, HoldReason::ModelNotFound));
 
     let deadline = now + secs(12 * H);
-    assert!(!state.held_for_model_only(&c, deadline));
+    assert!(!state.held_for_only(&c, deadline, HoldReason::ModelNotFound));
     let mut quota = quota_record(wall, secs(H), secs(6 * H), 1, 0);
     quota.model.clear();
     assert!(state.restore(&c, &quota, secs(H), now, wall));
-    assert!(!state.held_for_model_only(&c, now));
+    assert!(!state.held_for_only(&c, now, HoldReason::ModelNotFound));
     let probe = now + secs(H);
-    assert!(state.held_for_model_only(&c, probe));
+    assert!(state.held_for_only(&c, probe, HoldReason::ModelNotFound));
     state.reserve_probe(&c, "m", probe);
-    assert!(!state.held_for_model_only(&c, probe));
+    assert!(!state.held_for_only(&c, probe, HoldReason::ModelNotFound));
     let later = probe + secs(60);
-    assert!(state.held_for_model_only(&c, later));
+    assert!(state.held_for_only(&c, later, HoldReason::ModelNotFound));
     state.reject_tokens(&c, c.tokens(), "invalid_grant");
-    assert!(!state.held_for_model_only(&c, later));
+    assert!(!state.held_for_only(&c, later, HoldReason::ModelNotFound));
 }

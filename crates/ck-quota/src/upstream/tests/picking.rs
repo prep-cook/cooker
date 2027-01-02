@@ -293,3 +293,89 @@ fn one_probe_per_expired_bounded_window_fresh() {
 fn one_probe_per_expired_bounded_window_sticky() {
     one_probe_per_expired_bounded_window(true);
 }
+
+fn quota_with_reset(status: u16, reset: u64) -> Failed {
+    Failed {
+        status,
+        go_status: 429,
+        retry_after: Some(secs(reset)),
+        credential_scoped: true,
+        quota_exhausted: status == 402,
+        text: "quota refused".to_owned(),
+        action: Action {
+            cooldown: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn billing_selection_requires_a_unanimous_active_hold() {
+    enum Other {
+        Status(u16, &'static str),
+        Rejected,
+        Exhausted,
+        Probe,
+    }
+    use Other::*;
+
+    let rules = CoolingRules {
+        max_trusted_cooldown: secs(120),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let (a, b) = (cred("a"), cred("b"));
+    let billing = Some(HoldReason::Billing);
+    let cases = [
+        (Some(Status(402, "another refusal")), 0, Some(1800), billing, false),
+        (Some(Status(429, "rate limit")), 0, Some(1), None, false),
+        (Some(Status(404, "model not supported")), 0, Some(1800), None, false),
+        (Some(Rejected), 0, Some(1800), None, false),
+        (Some(Status(503, "outage")), 0, Some(60), None, false),
+        (Some(Probe), 0, Some(30), None, false),
+        (Some(Exhausted), 0, Some(120), None, true),
+        (None, 1800, None, None, false),
+    ];
+    for (i, (other, elapsed, wait, held, cooldown)) in cases.into_iter().enumerate() {
+        let up = Upstream::new(rules, fastrand::Rng::with_seed(0));
+        let refusal = |status, message| go_classify::observed(&ExecError::local(status, FailureScope::Model, message));
+        let apply = |id, failure, at| up.apply(id, "m", &Observed::Failure(failure), &rules, 0, up.dispatch(), at);
+        let eligible: &[&dyn Member] = match other {
+            Some(Exhausted) => &[&b],
+            None => &[&a],
+            _ => &[&a, &b],
+        };
+        if !matches!(other, Some(Exhausted)) {
+            apply(&a, refusal(402, "payment required"), now);
+        }
+        match other {
+            Some(Status(status, message)) => apply(&b, refusal(status, message), now),
+            Some(Rejected) => {
+                apply(&b, refusal(402, "another refusal"), now);
+                up.reject_tokens(&b, b.tokens(), "invalid_grant");
+            }
+            Some(Exhausted) => apply(&b, quota_with_reset(402, 120), now),
+            Some(Probe) => {
+                apply(&b, quota_with_reset(429, 240), now - secs(120));
+                assert!(up.acquire(Choice::Sticky { member: &b }, now).is_some());
+            }
+            None => {}
+        }
+        let at = now + secs(elapsed);
+        assert_eq!(
+            up.ready(eligible, at).iter().any(|&ready| ready),
+            elapsed > 0,
+            "case {i}"
+        );
+        let failure = up.unavailable(eligible, at);
+        assert_eq!(
+            (failure.wait, failure.held, failure.cooldown),
+            (wait.map(secs), held, cooldown),
+            "case {i}"
+        );
+        if held.is_some() {
+            assert_eq!(failure.cause.as_deref(), Some("another refusal"));
+        }
+    }
+}

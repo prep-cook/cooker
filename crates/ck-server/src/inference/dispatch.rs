@@ -13,6 +13,7 @@ use ck_config::gostr::GoStr;
 use ck_provider::classify;
 use ck_provider::exec::ExecError;
 use ck_provider::{codex_images, xai_media};
+use ck_quota::upstream::HoldReason;
 
 use crate::http::gojson;
 
@@ -35,8 +36,11 @@ pub enum Failure {
     Exec(ExecError),
     /// No provider registered the model (Go `getRequestDetails`).
     UnknownModel(String),
-    /// Every eligible upstream has already refused the model.
-    ModelNotFound(String),
+    /// Every eligible candidate is held for the same refusal.
+    Held {
+        reason: HoldReason,
+        cause: String,
+    },
     /// An image-only model on a non-image route.
     ImageOnly(String),
     /// A speech-only model on a non-speech route (Go `validateSpeechOnlyModel`).
@@ -69,7 +73,10 @@ impl Failure {
             | Failure::ImageOnly(_)
             | Failure::SpeechOnly(_)
             | Failure::TranscriptionOnly(_) => 400,
-            Failure::ModelNotFound(_) => 404,
+            Failure::Held { reason, .. } => match reason {
+                HoldReason::ModelNotFound => 404,
+                HoldReason::Billing => 402,
+            },
             Failure::Unavailable { .. } => 503,
             Failure::Cooldown { .. } => 429,
         }
@@ -79,7 +86,7 @@ impl Failure {
     pub fn text(&self) -> String {
         match self {
             Failure::Exec(e) => classify::error_text(e),
-            Failure::ModelNotFound(text) => model_not_found_text(text),
+            Failure::Held { reason, cause } => held_error_text(*reason, cause),
             Failure::UnknownModel(model) => {
                 let message = gojson::sjson_string(&format!("unknown provider for model {model}"));
                 // No `type`: each client's envelope names it after the status.
@@ -160,11 +167,12 @@ impl Failure {
     }
 }
 
-fn model_not_found_text(text: &str) -> String {
+fn held_error_text(reason: HoldReason, text: &str) -> String {
     use serde_json::{Value, json};
 
     let mut body: Value = serde_json::from_str(text).unwrap_or_default();
-    if let Some(error) = body.get_mut("error").and_then(Value::as_object_mut)
+    if reason == HoldReason::ModelNotFound
+        && let Some(error) = body.get_mut("error").and_then(Value::as_object_mut)
         && error.get("message").is_some_and(Value::is_string)
     {
         if error.get("code").is_none_or(Value::is_null) {
@@ -173,11 +181,20 @@ fn model_not_found_text(text: &str) -> String {
         return body.to_string();
     }
     let message = body
-        .get("message")
-        .or_else(|| body.get("error"))
+        .pointer("/error/message")
         .and_then(Value::as_str)
+        .or_else(|| {
+            body.get("message")
+                .or_else(|| body.get("error"))
+                .and_then(Value::as_str)
+        })
         .unwrap_or(text);
-    json!({"error": {"message": message, "code": "model_not_found"}}).to_string()
+    match reason {
+        HoldReason::ModelNotFound => json!({"error": {"message": message, "code": "model_not_found"}}),
+        // Only the cleaned message crosses credential and client boundaries.
+        HoldReason::Billing => json!({"error": {"message": super::sanitize::summary(message)}}),
+    }
+    .to_string()
 }
 
 /// Go `enrichAuthSelectionError`: a selection error's `code: message` text with the

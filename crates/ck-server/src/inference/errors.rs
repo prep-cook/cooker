@@ -238,7 +238,7 @@ pub fn claude(failure: &Failure) -> Response {
                 && !(error.scope == FailureScope::Request && error.status < 500)
         }
         Failure::UnknownModel(_)
-        | Failure::ModelNotFound(_)
+        | Failure::Held { .. }
         | Failure::ImageOnly(_)
         | Failure::SpeechOnly(_)
         | Failure::TranscriptionOnly(_)

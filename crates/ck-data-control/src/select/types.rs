@@ -1,5 +1,7 @@
 //! What goes into the selector and what comes out of it.
 
+use ck_quota::upstream::HoldReason;
+
 use super::*;
 
 /// The candidate view the orchestration reads; ck-provider implements it
@@ -84,8 +86,8 @@ pub enum AcquireError {
     },
     /// Every eligible candidate is quota-cooling for this model.
     Cooldown { wait: Duration, cause: Option<String> },
-    /// Every eligible candidate is held because its upstream does not offer the model.
-    ModelNotFound(String),
+    /// Every eligible candidate is held for the same refusal.
+    Held { reason: HoldReason, cause: String },
 }
 
 impl From<ck_quota::upstream::Unavailable> for AcquireError {
@@ -95,7 +97,7 @@ impl From<ck_quota::upstream::Unavailable> for AcquireError {
                 wait: u.wait.unwrap_or_default(),
                 cause,
             },
-            Some(cause) if u.model_unsupported => Self::ModelNotFound(cause),
+            Some(cause) if let Some(reason) = u.held => Self::Held { reason, cause },
             cause => Self::Unavailable {
                 retry_after: u.wait,
                 cause,

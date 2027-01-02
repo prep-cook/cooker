@@ -54,6 +54,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
 use ck_provider::credential::Credential;
+use ck_quota::upstream::HoldReason;
 
 use ck_data_control::{
     KeyRecord, RequestContext,
@@ -64,6 +65,7 @@ pub(crate) use policy::can_select_live;
 use provider::LiveModel;
 
 use crate::flow::Lease;
+use crate::inference::{dispatch::Failure, errors};
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
 
 /// Realtime state shared by every route: remembered calls, ephemeral keys, the client socket
@@ -394,23 +396,31 @@ fn live_error(status: u16, message: &str) -> Response {
     realtime_error(status, message, "realtime_request_failed")
 }
 
-/// A failed credential selection (`writeSelectionError`): status, Go's error text and
-/// the scheduler's `Retry-After`.
-struct Rejection {
-    status: u16,
-    text: String,
-    /// Seconds, from the scheduler error (`auth.SafeResponseHeaders`).
-    retry_after: Option<u64>,
+/// A failed credential selection or live routing check.
+enum Rejection {
+    Held {
+        reason: HoldReason,
+        cause: String,
+    },
+    Live {
+        status: u16,
+        text: String,
+        retry_after: Option<u64>,
+    },
 }
 
 impl Rejection {
     fn render(self) -> Response {
-        let mut response = if self.status == 404 {
-            crate::inference::errors::openai(&crate::inference::dispatch::Failure::ModelNotFound(self.text))
-        } else {
-            live_error(self.status, &self.text)
+        let (status, text, retry_after) = match self {
+            Self::Held { reason, cause } => return errors::openai(&Failure::Held { reason, cause }),
+            Self::Live {
+                status,
+                text,
+                retry_after,
+            } => (status, text, retry_after),
         };
-        if let Some(seconds) = self.retry_after {
+        let mut response = live_error(status, &text);
+        if let Some(seconds) = retry_after {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
@@ -456,7 +466,7 @@ fn select_oauth(
         candidates.retain(|c| rt.costs.priced(snapshot.view.config(), &c.credential, model));
         if candidates.is_empty() {
             principal.request.withdraw();
-            return Err(Rejection {
+            return Err(Rejection::Live {
                 status: 403,
                 text: crate::observability::model_prices::NO_PRICE.into(),
                 retry_after: None,
@@ -472,7 +482,7 @@ fn select_oauth(
     let candidate = candidates[picked.index].clone();
     let lease = Lease::live_hold(rt.control.clone(), rt.store.clone(), routed, candidate, picked);
     if !rt.store.can_dispatch(lease.credential()) {
-        return Err(Rejection {
+        return Err(Rejection::Live {
             status: 503,
             text: "auth_not_found: no auth available".into(),
             retry_after: None,
@@ -483,12 +493,8 @@ fn select_oauth(
 
 fn selection_error(error: AcquireError, provider: &str) -> Rejection {
     match error {
-        AcquireError::ModelNotFound(text) => Rejection {
-            status: 404,
-            text,
-            retry_after: None,
-        },
-        AcquireError::Unavailable { retry_after: None, .. } => Rejection {
+        AcquireError::Held { reason, cause } => Rejection::Held { reason, cause },
+        AcquireError::Unavailable { retry_after: None, .. } => Rejection::Live {
             status: 503,
             text: "auth_not_found: no auth available".into(),
             retry_after: None,
@@ -506,27 +512,27 @@ fn selection_error(error: AcquireError, provider: &str) -> Rejection {
             {
                 text.push_str(&format!(" (last upstream error: {summary})"));
             }
-            let failure = crate::inference::dispatch::Failure::Unavailable {
+            let failure = Failure::Unavailable {
                 code: "auth_unavailable",
                 providers: vec![provider.into()],
                 model: String::new(),
                 cause: None,
                 retry_after: Some(wait),
             };
-            Rejection {
+            Rejection::Live {
                 status: 503,
                 text,
                 retry_after: failure.retry_after(),
             }
         }
         AcquireError::Cooldown { wait, cause } => {
-            let failure = crate::inference::dispatch::Failure::Cooldown {
+            let failure = Failure::Cooldown {
                 model: String::new(),
                 provider: provider.into(),
                 wait,
                 cause,
             };
-            Rejection {
+            Rejection::Live {
                 status: 429,
                 text: failure.text(),
                 retry_after: failure.retry_after(),

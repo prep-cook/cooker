@@ -152,7 +152,7 @@ impl Rounds {
 /// The failure of a pick that found no candidate for `route`.
 fn pick_failure(error: AcquireError, route: &RouteMatch) -> Failure {
     match error {
-        AcquireError::ModelNotFound(cause) => Failure::ModelNotFound(cause),
+        AcquireError::Held { reason, cause } => Failure::Held { reason, cause },
         AcquireError::Cooldown { wait, cause } => {
             let provider = if route.providers.len() == 1 {
                 route.providers[0].clone()

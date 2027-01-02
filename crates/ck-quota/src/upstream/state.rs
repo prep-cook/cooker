@@ -5,7 +5,7 @@ use super::cooldown::{Cooldown, MAX_TRUST_WINDOW, PROBE_HOLD, QuotaKind, Trust, 
 use super::distribute::Rotation;
 use super::records::{LastError, Quota, Record};
 use super::windows::Probes;
-use super::{CoolingRules, Member, Observed, Strategy, canonical_model};
+use super::{CoolingRules, HoldReason, Member, Observed, Strategy, canonical_model};
 
 /// The state behind one [`super::Upstream`] lock.
 #[derive(Default)]
@@ -49,18 +49,14 @@ impl State {
             .any(|entry| entry.until(now).is_some() && entry.quota_kind.is_some())
     }
 
-    pub(crate) fn held_for_model_only(&self, member: &dyn Member, now: Instant) -> bool {
+    pub(crate) fn held_for_only(&self, member: &dyn Member, now: Instant, reason: HoldReason) -> bool {
         let mut active = self
             .cooldowns_for(member.id(), member.model())
             .filter(|entry| entry.until(now).is_some())
             .peekable();
         !self.tokens_rejected(member)
             && active.peek().is_some()
-            && active.all(|entry| {
-                entry.model_unsupported
-                    && entry.quota_block(now).is_none()
-                    && entry.trust.probe.is_none_or(|end| end <= now)
-            })
+            && active.all(|entry| entry.hold_reason(now) == Some(reason))
     }
 
     pub fn quota_exhausted(&self, cid: &str, model: &str, now: Instant) -> bool {
