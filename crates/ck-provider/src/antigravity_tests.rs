@@ -1,7 +1,7 @@
 //! Executor fixtures record `AntigravityExecutor` from Go, including v8.0.27 and v8.0.35. Each
 //! scenario replays the scripted upstream answer to the Rust executor and compares the
 //! raw upstream request, the output, the client stream bytes, errors and the capture
-//! of the attempt. Expected values come only from Go. Scenarios run in fixture order on
+//! of the attempt. Scenarios run in fixture order on
 //! one executor, as Go's process-wide cooldown state carried over between them.
 
 use std::sync::Arc;
@@ -522,8 +522,7 @@ async fn bound_level_model_keeps_the_thinking_level() {
 }
 
 /// TestPayloadBarrierAntigravityRebuiltAttempts (868e137): the payload rules run on the
-/// finished envelope, so the built-in `maxOutputTokens` cleanup and the session ID
-/// cannot undo them, and a filter applies once.
+/// finished envelope so the session ID cannot undo them and a filter applies once.
 #[tokio::test]
 async fn payload_rules_run_after_the_envelope() {
     let answer = serde_json::json!({

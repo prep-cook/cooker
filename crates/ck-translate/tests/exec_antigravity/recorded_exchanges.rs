@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../../ck-provider/tests/fixtures/antigravity_limits.rs"]
+mod limits;
+
 /// Every recorded CLIProxyAPI exchange, in recording order: the base set, minus the
 /// scenarios v8.0.35 re-recorded under the same name, then the v8.0.27 and v8.0.35 sets
 /// (`antigravity::tests` replays the same composition).
@@ -155,7 +158,10 @@ fn recorded_request(s: &Value) -> (String, Vec<(String, String)>, Value) {
 }
 
 fn assert_request(name: &str, captured: &Captured, s: &Value) {
-    let (target, headers, body) = recorded_request(s);
+    let (target, headers, mut body) = recorded_request(s);
+    if let Some(limit) = limits::recorded_limit(name) {
+        body["request"]["generationConfig"]["maxOutputTokens"] = limit.into();
+    }
     assert_eq!(captured.method, "POST", "{name}");
     assert_eq!(captured.path, target, "{name}: request target");
     for (header, value) in headers {
