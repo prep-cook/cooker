@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::credential::{Credential, MetadataPatch};
-use crate::exec::{ExecError, ExecRequest, ExecResponse, Operation, ResponseBody};
+use crate::exec::{ExecError, ExecRequest, ExecResponse, FailureScope, Operation, ResponseBody};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::parse_suffix;
@@ -104,7 +104,33 @@ pub(crate) fn upstream_error(status: u16, headers: &HeaderMap, body: Bytes) -> E
         .flatten();
     let mut error = gemini::status_err(status, body).from_upstream();
     error.retry_after = retry;
+    if status == 404
+        && let Some(scope) = not_found_scope(&error.body)
+    {
+        error.scope = scope;
+    }
     error
+}
+
+fn not_found_scope(body: &[u8]) -> Option<FailureScope> {
+    let text = std::str::from_utf8(body).ok()?;
+    let answer: serde_json::Value = serde_json::from_str(text).ok()?;
+    let error = answer.get("error")?;
+    let details = &error["details"];
+    if details.as_array().into_iter().flatten().any(|detail| {
+        detail["reason"].as_str().is_some_and(|reason| {
+            matches!(reason, "MODEL_DISABLED" | "MODEL_NOT_SUPPORTED" | "MODEL_UNAVAILABLE")
+                || crate::classify::model_not_found_identifier(reason)
+        })
+    }) {
+        return Some(FailureScope::Model);
+    }
+    // Only the unqualified reply is safe to treat as temporary.
+    (error["status"] == "NOT_FOUND"
+        && error["message"] == "Requested entity was not found."
+        && (details.is_null() || details.as_array().is_some_and(Vec::is_empty))
+        && !crate::classify::is_model_support(404, text))
+    .then_some(FailureScope::UpstreamUnavailable)
 }
 
 /// Whether an answer says that the account was suspended for breaking the terms of service.

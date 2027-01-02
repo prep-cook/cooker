@@ -4,6 +4,9 @@ use std::time::Duration;
 
 use super::*;
 
+#[path = "flow_tests/antigravity_errors.rs"]
+mod antigravity_errors;
+
 #[path = "flow/candidates_tests.rs"]
 mod candidate_tests;
 #[path = "flow_tests/codex_count.rs"]
