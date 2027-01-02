@@ -390,7 +390,8 @@ def compact(probe, trigger):
                             max_output_tokens=wire.LIMIT, **response_effort(probe))
     second = probe.http("Responses", wire.RESPONSES, "recall the code word from the compacted history", follow)
     text = wire.response_text(second)
-    require(text.strip().lower().rstrip(".") == word, f"compaction forgot the code word: {text}")
+    # Models may quote the word or set it as code.
+    require(text.strip().lower().strip("`\"'*.") == word, f"compaction forgot the code word: {text}")
 
 
 def count(probe):
