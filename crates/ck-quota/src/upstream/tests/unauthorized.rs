@@ -76,6 +76,7 @@ fn clear_unauthorized_matches_per_key_kind() {
         status,
         forced: false,
         quota: false,
+        model_unsupported: false,
         error: error.into(),
         since: SystemTime::now(),
         credential: false,

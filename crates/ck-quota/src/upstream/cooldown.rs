@@ -10,6 +10,7 @@ pub(crate) struct Cooldown {
     pub forced: bool,
     /// Quota-style cooldown (429 or Cloudflare): reported as a model cooldown.
     pub quota: bool,
+    pub model_unsupported: bool,
     /// The failure that set it, for error summaries.
     pub error: String,
     /// When it was set, for `save-cooldown-status`.

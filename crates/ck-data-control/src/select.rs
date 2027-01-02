@@ -297,17 +297,7 @@ impl Selector {
             .map(|(i, _)| *i)
             .collect();
         if ready.is_empty() {
-            let u = self.upstream.unavailable(&members, now);
-            if u.cooldown {
-                return Err(AcquireError::Cooldown {
-                    wait: u.wait.unwrap_or_default(),
-                    cause: u.cause,
-                });
-            }
-            return Err(AcquireError::Unavailable {
-                retry_after: u.wait,
-                cause: u.cause,
-            });
+            return Err(self.upstream.unavailable(&members, now).into());
         }
         Ok(ready)
     }

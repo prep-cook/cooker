@@ -162,3 +162,36 @@ fn a_credential_wide_failure_restores_beside_a_model_cooldown() {
         assert_eq!(back.wait(&c, model, now), Some(secs(30 * MIN)), "{model}");
     }
 }
+
+#[test]
+fn model_only_hold_keeps_its_reason_on_restore() {
+    let c = cred("a");
+    let (now, wall) = (Instant::now(), SystemTime::now());
+    let mut state = State::default();
+    let p = Policy::default();
+    let decline = |message| Outcome::Failure(ExecError::local(404, FailureScope::Model, message));
+    state.record(&c, "m", &decline("Not found"), &p, now);
+    assert!(!state.held_for_model_only(&c, now));
+    state.record(&c, "m", &decline("model not supported"), &p, now);
+    assert!(state.held_for_model_only(&c, now));
+
+    let saved = state.records(&c, "gemini", now, wall);
+    state = State::default();
+    assert!(state.restore(&c, &saved[0], secs(H), now, wall));
+    assert!(state.held_for_model_only(&c, now));
+
+    let deadline = now + secs(12 * H);
+    assert!(!state.held_for_model_only(&c, deadline));
+    let mut quota = quota_record(wall, secs(H), secs(6 * H), 1, 0);
+    quota.model.clear();
+    assert!(state.restore(&c, &quota, secs(H), now, wall));
+    assert!(!state.held_for_model_only(&c, now));
+    let probe = now + secs(H);
+    assert!(state.held_for_model_only(&c, probe));
+    state.reserve_probe(&c, "m", probe);
+    assert!(!state.held_for_model_only(&c, probe));
+    let later = probe + secs(60);
+    assert!(state.held_for_model_only(&c, later));
+    state.reject_tokens(&c, c.tokens(), "invalid_grant");
+    assert!(!state.held_for_model_only(&c, later));
+}
