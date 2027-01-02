@@ -173,7 +173,7 @@ fn codex_model_and_login_routes() -> [Case; 4] {
                 // The main model's registry entry fixes these, over the client's own.
                 (
                     "user-agent",
-                    Some("codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"),
+                    Some("codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"),
                 ),
                 ("originator", Some("codex-tui")),
                 ("chatgpt-account-id", Some("acct-1")),

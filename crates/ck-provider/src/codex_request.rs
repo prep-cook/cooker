@@ -35,7 +35,7 @@ pub(crate) use input_ids::sanitize_input_ids;
 pub(crate) use schema::normalize_tool_schemas;
 
 pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-pub(crate) const USER_AGENT: &str = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
+pub(crate) const USER_AGENT: &str = "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)";
 pub(crate) const ORIGINATOR: &str = "codex-tui";
 pub(crate) const WS_BETA: &str = "responses_websockets=2026-02-06";
 const ROUTING_HINT: &str = "x-codex-routing-hint";
