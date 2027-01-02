@@ -6,6 +6,20 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.16] - 2027-01-02
+
+### Changed
+
+- Opening the server's address in a browser leads to the dashboard. Before, it showed a line of JSON, and the dashboard needed `/management.html`. (#257)
+
+### Fixed
+
+- Responses conversations can continue with `previous_response_id` after a web search, a generated image or a refusal. (#262)
+- Responses conversations can continue with `previous_response_id` when messages or tool results contain images, files or audio. (#260)
+- A web search requested in the Responses, Chat or Messages format now reaches Gemini models under an API key, with the sources in the answer. Google offers it on paid plans only; with a free key such a request answers 429. (#263)
+- Requests blocked only by unpaid upstream bills now return 402 with the provider’s message instead of asking clients to retry. (#261)
+- Image models that a key group names with a prefix, such as `codex/gpt-image-2.6`, are now shown as image models, so clients no longer offer them for chat. (#259)
+
 ## [0.1.0-alpha.15] - 2027-01-02
 
 ### Changed
@@ -258,7 +272,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.15...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.16...HEAD
+[0.1.0-alpha.16]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.15...v0.1.0-alpha.16
 [0.1.0-alpha.15]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.14...v0.1.0-alpha.15
 [0.1.0-alpha.14]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
