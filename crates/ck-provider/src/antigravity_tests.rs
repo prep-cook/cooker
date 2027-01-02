@@ -402,7 +402,7 @@ async fn credits_lookup_loads_the_hint() {
 }
 
 /// Go f51624aa translates before `ensureAccessToken`: a request the translator refuses
-/// (a Claude user turn holding only a URL image) gets its 400 with no credits lookup
+/// (a Claude user turn holding only an uploaded file) gets its 400 with no credits lookup
 /// and no other upstream call, on the generate, stream and token-count paths.
 #[tokio::test]
 async fn a_refused_request_makes_no_credits_lookup() {
@@ -428,7 +428,7 @@ async fn a_refused_request_makes_no_credits_lookup() {
         s["op"] = Value::String(op.into());
         s["source"] = Value::String("claude".into());
         s["payload"] = Value::String(
-            r#"{"model":"gemini-3-flash","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}"#.into(),
+            r#"{"model":"gemini-3-flash","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"file_1"}}]}]}"#.into(),
         );
         let cred = credential(&s, "");
         let err = match executor.execute_reported(&cred, request(&s), &cfg).await {

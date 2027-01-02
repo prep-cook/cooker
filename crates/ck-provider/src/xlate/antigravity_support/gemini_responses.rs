@@ -37,6 +37,7 @@ pub(crate) use carrier::{
 pub(crate) use contents::merge_adjacent_user_contents;
 use contents::*;
 use items::*;
+pub(crate) use media::http_file_part;
 use media::*;
 use pending::Pending;
 pub(crate) use reasoning::cache_text_signatures;

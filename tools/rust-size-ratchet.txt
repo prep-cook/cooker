@@ -65,7 +65,6 @@ fn crates/ck-provider/src/xlate/antigravity_claude_response/stream.rs::Stream::p
 fn crates/ck-provider/src/xlate/antigravity_claude_response/stream.rs::Stream::translate 85
 fn crates/ck-provider/src/xlate/antigravity_gemini.rs::rewrite_function_names 89
 fn crates/ck-provider/src/xlate/antigravity_responses.rs::rewrite_claude_reasoning 100
-fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses/contents.rs::part_from_block 84
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response.rs::EvidenceLog::record 91
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/non_stream.rs::non_stream 356
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/parts.rs::State::function_call 175

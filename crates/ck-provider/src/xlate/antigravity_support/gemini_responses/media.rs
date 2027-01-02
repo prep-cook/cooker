@@ -16,6 +16,27 @@ pub(super) fn file_data_part(mime: &[u8], uri: &[u8]) -> Vec<u8> {
     part
 }
 
+pub(crate) fn http_file_part(url: &[u8], format: &[u8], filename: &[u8], image: bool) -> Option<Vec<u8>> {
+    if !has_prefix_fold(url, &[b"http://", b"https://"]) {
+        return None;
+    }
+    let url = trim_space(url);
+    let filename = trim_space(filename);
+    let inferred;
+    let filename = if filename.is_empty() {
+        inferred = url_path_base(url);
+        &inferred
+    } else {
+        filename
+    };
+    let mime = if image {
+        image_mime(format, filename)
+    } else {
+        file_mime(format, filename)
+    };
+    Some(file_data_part(&mime, url))
+}
+
 /// firstNonEmpty over the values at `paths`: the first non-blank one, trimmed.
 pub(super) fn first_non_empty(block: &Res<'_>, paths: &[&str]) -> Vec<u8> {
     paths
@@ -302,6 +323,17 @@ pub(super) fn format_to_mime(format: &[u8]) -> Vec<u8> {
         _ => crate::xlate::mime::mime_type(&lower).unwrap_or_default(),
     };
     mime.as_bytes().to_vec()
+}
+
+pub(super) fn file_mime(format: &[u8], filename: &[u8]) -> Vec<u8> {
+    let mut mime = format_to_mime(format);
+    if is_generic_mime(&mime) && !filename.is_empty() {
+        mime = format_to_mime(&ext_lower(filename));
+    }
+    if is_generic_mime(&mime) {
+        mime = b"application/octet-stream".to_vec();
+    }
+    mime
 }
 
 /// openAIResponsesFileFromBlock.
