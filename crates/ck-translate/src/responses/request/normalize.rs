@@ -353,15 +353,8 @@ fn normalize_call(doc: &mut Document, owner: &mut Writer, item: usize, messages:
     )? {
         string(doc, arguments)?;
         if !custom {
-            let lease = encode::scratch(owner, |e| {
-                let mut chars = doc.chars(arguments)?;
-                while let Some(c) = chars.next_scalar()? {
-                    e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-                }
-                Ok(())
-            })?;
-            let parsed = doc.import_json(owner, lease)?;
-            doc.transplant(arguments, parsed)?;
+            let format = crate::arguments::parse(owner, doc, arguments)?;
+            doc.set(item, "arguments_format", format)?;
         }
     }
     preserve_unknown(doc, original, item, &["id", "type", "arguments_format", "function"])?;

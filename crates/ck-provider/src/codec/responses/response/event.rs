@@ -485,7 +485,15 @@ impl State {
                 } else {
                     "arguments"
                 };
-                self.arguments(owner, at, doc, doc.required(root, field)?, snapshot)
+                self.arguments(owner, at, doc, doc.required(root, field)?, snapshot)?;
+                if snapshot {
+                    // The argument snapshot seals the text, but only the item says it was cut.
+                    if self.items[at].server.is_some() {
+                        self.close_arguments(owner, at)?;
+                    }
+                    self.items[at].arguments_done = true;
+                }
+                Ok(())
             }
             Class::Annotation => self.annotation_event(owner, doc),
             Class::Failure | Class::ExplicitError | Class::Terminal { .. } | Class::Lifecycle(_) => Err(Error::Schema),

@@ -54,10 +54,13 @@ fn expected(rows: &[Value]) -> Option<(Vec<Value>, Value)> {
                     return None;
                 }
                 if row["delta"]["stop_reason"].is_string() {
-                    if finished || !open.is_empty() {
+                    if finished {
                         return None;
                     }
                     reason = row["delta"]["stop_reason"].clone();
+                    if !open.is_empty() {
+                        close_open_cut(&mut blocks, &indices, &mut arguments, &mut open, &reason)?;
+                    }
                     finished = true;
                 }
             }
@@ -77,6 +80,37 @@ fn expected(rows: &[Value]) -> Option<(Vec<Value>, Value)> {
         }
     }
     stopped.then_some((blocks, reason))
+}
+
+fn close_open_cut(
+    blocks: &mut [Value],
+    indices: &BTreeMap<u64, usize>,
+    arguments: &mut BTreeMap<u64, String>,
+    open: &mut std::collections::BTreeSet<u64>,
+    reason: &Value,
+) -> Option<()> {
+    let index = open.pop_first()?;
+    if !open.is_empty()
+        || *indices.get(&index)? != blocks.len().checked_sub(1)?
+        || !matches!(reason.as_str(), Some("max_tokens" | "model_context_window_exceeded"))
+    {
+        return None;
+    }
+    let block = blocks.last_mut()?;
+    if !(block["type"] == "tool_use" || (block["type"] == "server_tool_use" && block["name"] == "web_search")) {
+        return None;
+    }
+    // In these recordings each cut object has either all of its members or none.
+    let input = match arguments.remove(&index).filter(|text| !text.is_empty()) {
+        Some(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(object) if object.is_object() => object,
+            Err(error) if error.is_eof() => json!({}),
+            _ => return None,
+        },
+        None => json!({}),
+    };
+    block["input"] = input;
+    Some(())
 }
 
 fn start_block(content_block: &Value, blocks: &[Value]) -> Option<Value> {

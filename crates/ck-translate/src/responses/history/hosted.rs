@@ -106,15 +106,18 @@ impl Reduction {
                 return self.chunk(event, x, Some(arguments));
             }
             Kind::ToolEnd => {
+                // A query cut off by the output limit is no JSON; without its input the search is not replayed.
+                let cut = is(event, event.root(), "status", "incomplete")?;
                 if let Some(query) = event.member(x, "web_search_query")? {
                     let adopted = doc.adopt_record(event)?;
                     let query = doc.copy_adopted(event, query, adopted, Some(Name::Static("query")))?;
                     doc.append(doc.required(search.public, "action")?, query)?;
                 }
                 if let Some(call) = search.call
+                    && !cut
                     && doc.node(search.arguments)?.first.is_some()
                 {
-                    let lease = arguments(stored, doc, search.arguments)?;
+                    let lease = crate::arguments::text(stored, doc, search.arguments)?;
                     let input = doc.import_json(stored, lease)?;
                     doc.rename(input, "input")?;
                     doc.append(call, input)?;
@@ -199,16 +202,6 @@ impl Reduction {
         }
         e.bytes(b"]")
     }
-}
-
-pub(super) fn arguments(owner: &mut Writer, doc: &Document, fragments: usize) -> Result<ck_stream::ScratchLease> {
-    encode::scratch(owner, |e| {
-        let mut chars = doc.chars(fragments)?;
-        while let Some(c) = chars.next_scalar()? {
-            e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-        }
-        Ok(())
-    })
 }
 
 /// Store one validated JSON value as text. Keeping a tree per hit would charge every

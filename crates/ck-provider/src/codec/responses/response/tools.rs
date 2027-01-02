@@ -160,6 +160,9 @@ impl State {
             )?
         {
             self.arguments(owner, at, doc, arguments, close)?;
+            if close {
+                self.close_arguments(owner, at)?;
+            }
         }
         if server == Server::Code
             && let Some(code) = doc.member(node, "code")?

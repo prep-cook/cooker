@@ -92,7 +92,9 @@ fn history_call(doc: &Document, call: usize) -> Result<()> {
     if !custom && !super::is(doc, call, "type", "function")? {
         return Err(Error::Unsupported);
     }
+    let invalid = !custom && super::is(doc, call, "arguments_format", "invalid_json")?;
     if let Some(format) = doc.member(call, "arguments_format")?
+        && !invalid
         && !doc.string_is(format, if custom { "text" } else { "json" })?
     {
         return Err(Error::Unsupported);
@@ -104,7 +106,7 @@ fn history_call(doc: &Document, call: usize) -> Result<()> {
         super::string(doc, namespace)?;
     }
     match doc.member(function, "arguments")? {
-        Some(args) if !custom => super::object(doc, args),
+        Some(args) if !custom && !invalid => super::object(doc, args),
         _ => Ok(()),
     }
 }

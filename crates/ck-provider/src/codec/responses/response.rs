@@ -287,6 +287,7 @@ struct Item {
     arguments_done: bool,
     /// The closing snapshot marks the call incomplete: its arguments may be cut off.
     incomplete: bool,
+    invalid_arguments: bool,
     server: Option<Server>,
     code: Option<usize>,
     code_closed: bool,

@@ -78,7 +78,7 @@ impl State {
         if let Some(audio) = &mut self.choices[position].audio_output {
             audio.finish(&mut self.emitter, owner)?;
         }
-        self.close_tools(owner, position, scope, incomplete)?;
+        self.close_tools(owner, position, scope, incomplete, doc.string_is(finish, "length")?)?;
         for (block, opened) in self.choices[position].blocks.iter_mut().enumerate() {
             if *opened {
                 let mut block_scope = scope;
@@ -124,8 +124,16 @@ impl State {
         Ok(())
     }
     /// Publishes ToolEnd for every call of a finishing choice and drops its argument parsers.
-    fn close_tools(&mut self, owner: &mut Writer, position: usize, scope: Scope, incomplete: bool) -> Result<()> {
-        for tool in self.choices[position].tools.iter_mut() {
+    fn close_tools(
+        &mut self,
+        owner: &mut Writer,
+        position: usize,
+        scope: Scope,
+        incomplete: bool,
+        output_limit: bool,
+    ) -> Result<()> {
+        let last = self.choices[position].tools.len().saturating_sub(1);
+        for (index, tool) in self.choices[position].tools.iter_mut().enumerate() {
             let mut tool_scope = scope;
             tool_scope.tool_index = Some(tool.index);
             tool_scope.tool_call_id = Some(tool.id);
@@ -133,6 +141,18 @@ impl State {
                 Some(false)
             } else {
                 tool.parser.as_ref().map(|parser| parser.is_finished())
+            };
+            let incomplete = if output_limit {
+                // A closed object is a complete call even if the choice ran out of tokens.
+                index == last
+                    && !(valid == Some(true)
+                        && tool
+                            .parser
+                            .as_ref()
+                            .and_then(|parser| parser.nodes().first())
+                            .is_some_and(|root| root.kind == json::Kind::Object))
+            } else {
+                incomplete
             };
             self.emitter.emit(
                 owner,

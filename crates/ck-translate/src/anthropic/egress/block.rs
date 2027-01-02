@@ -239,20 +239,18 @@ impl Egress {
             ..
         } = &mut self.blocks[index];
         strings.complete(owner, body)?;
-        if let Some(fragments) = body.remove(body.root(), "partial_json")? {
-            let raw = encode::scratch(owner, |e| {
-                for fragment in body.children(fragments)? {
-                    let mut chars = body.chars(fragment)?;
-                    while let Some(c) = chars.next_scalar()? {
-                        e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-                    }
-                }
-                Ok(())
-            })?;
-            let input = body.import_json(owner, raw)?;
-            body.remove(body.root(), "input")?;
-            body.rename(input, "input")?;
-            body.append(body.root(), input)?;
+        let incomplete = is(&doc, root, "status", "incomplete")?;
+        if let Some(fragments) = body.remove(body.root(), "partial_json")?
+            && !(incomplete
+                && is(body, body.root(), "type", "server_tool_use")?
+                && is(body, body.root(), "name", "web_search")?)
+        {
+            let input = super::cut_input::import(owner, body, fragments, incomplete)?;
+            if let Some(input) = input {
+                body.remove(body.root(), "input")?;
+                body.rename(input, "input")?;
+                body.append(body.root(), input)?;
+            }
         }
         if !self.blocks[index].explicit_block {
             self.close_block(owner, index, None, output)?;

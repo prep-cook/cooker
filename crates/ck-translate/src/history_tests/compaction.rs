@@ -64,7 +64,7 @@ fn compaction_truncates_the_history_before_it() {
     let mut allocator = stored.allocator();
     let mut reader = rig.store.reader(stored.id(), 0).unwrap();
     let answer = ck_provider::codec::event::LocalId::new("resp_test").unwrap();
-    let projected = project(&mut owner, &mut doc, &mut allocator, &mut reader, CODEX_A, answer);
+    let projected = project(&mut owner, &mut doc, &mut allocator, &mut reader, CODEX_A, answer, &[]);
     assert!(
         matches!(projected, Err(ck_provider::codec::Error::Unsupported)),
         "{projected:?}"
@@ -398,6 +398,7 @@ fn search_hit_fields_do_not_consume_request_metadata() {
         &mut reader,
         CLAUDE_A,
         LocalId::new("resp_test").unwrap(),
+        &[],
     )
     .unwrap();
     drop(held);

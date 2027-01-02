@@ -84,6 +84,8 @@ pub(super) fn tool_call(
             e.bytes(b"{\"input\":")?;
             doc.write(input, e)?;
             e.bytes(b"}")?;
+        } else if is(doc, call, "arguments_format", "invalid_json")? {
+            e.bytes(b"{}")?;
         } else {
             doc.write(input, e)?;
         }

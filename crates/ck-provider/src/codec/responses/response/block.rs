@@ -344,36 +344,43 @@ impl State {
             }
             item.arguments = item.doc.member(root, "arguments")?;
         }
-        if snapshot && !item.tool_closed {
-            let valid = match validate_arguments(owner, item) {
-                Ok(()) => true,
-                Err(Error::Json | Error::Truncated) if item.incomplete => false,
-                Err(error) => return Err(error),
-            };
-            item.arguments_done = true;
-            if item.server.is_some() {
-                return Ok(());
-            }
-            self.emitter.emit(
-                owner,
-                Kind::ToolEnd,
-                item.scope(None),
-                |e| {
-                    e.bytes(if item.incomplete {
-                        b",\"status\":\"incomplete\""
-                    } else {
-                        b",\"status\":\"completed\""
-                    })?;
-                    if item.custom()? {
-                        return Ok(());
-                    }
-                    e.bytes(b",\"valid_json\":")?;
-                    e.bytes(if valid { b"true" } else { b"false" })
-                },
-                |_| Ok(()),
-            )?;
-            item.tool_closed = true;
+        Ok(())
+    }
+
+    pub(super) fn close_arguments(&mut self, owner: &mut Writer, at: usize) -> Result<()> {
+        let item = &mut self.items[at];
+        if item.tool_closed {
+            return Ok(());
         }
+        let valid = match validate_arguments(owner, item) {
+            Ok(()) => true,
+            Err(Error::Json | Error::Truncated) if item.incomplete => false,
+            Err(error) => return Err(error),
+        };
+        item.arguments_done = true;
+        item.invalid_arguments = !valid;
+        if item.server.is_some() {
+            return Ok(());
+        }
+        self.emitter.emit(
+            owner,
+            Kind::ToolEnd,
+            item.scope(None),
+            |e| {
+                e.bytes(if item.incomplete {
+                    b",\"status\":\"incomplete\""
+                } else {
+                    b",\"status\":\"completed\""
+                })?;
+                if item.custom()? {
+                    return Ok(());
+                }
+                e.bytes(b",\"valid_json\":")?;
+                e.bytes(if valid { b"true" } else { b"false" })
+            },
+            |_| Ok(()),
+        )?;
+        item.tool_closed = true;
         Ok(())
     }
 }

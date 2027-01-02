@@ -33,6 +33,8 @@ pub(super) fn function_call(
             e.bytes(b"{\"input\":")?;
             doc.write(args, e)?;
             e.bytes(b"}")?;
+        } else if super::super::is(doc, part, "arguments_format", "invalid_json")? {
+            e.bytes(b"{}")?;
         } else {
             doc.write(args, e)?;
         }

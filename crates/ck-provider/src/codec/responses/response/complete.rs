@@ -340,6 +340,13 @@ impl State {
         if self.items.iter().any(|i| !i.closed) || self.items.len() != doc.children(output)?.count() {
             return Err(Error::Truncated);
         }
+        // Broken arguments are a cut call only in an answer that did not finish.
+        if !self.interrupted
+            && self.items.iter().any(|item| item.invalid_arguments)
+            && !is(doc, root, "status", "incomplete")?
+        {
+            return Err(Error::Truncated);
+        }
         let base = self.base.as_ref().ok_or(Error::Schema)?;
         let reason = finish_reason(doc, root, &self.items)?;
         self.emitter.emit(

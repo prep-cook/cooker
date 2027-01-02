@@ -25,7 +25,9 @@ impl Reduction {
         doc: &mut Document,
         stored: &mut Writer,
         producer: Producer<'_>,
+        input: &[usize],
     ) -> Result<()> {
+        self.keep_answered_calls(doc, input)?;
         let messages = self.messages(owner)?;
         let entries = self.entries(owner, &messages)?;
         let root = doc.root();
@@ -39,8 +41,9 @@ impl Reduction {
             },
         };
         let imported = if let Some(native) = self.native.take() {
-            let output = native.history(stored)?;
+            let mut output = native.history(stored)?;
             let items = output.required(output.root(), "output")?;
+            super::cut_calls::native(stored, &mut output, items, doc, input)?;
             // Scratch transfers the output between generations. The request publisher
             // streams oversized fields as bounded text records.
             let lease = encode::scratch(owner, |e| {
@@ -333,11 +336,18 @@ impl Reduction {
         }
         for (index, m) in messages.iter().enumerate() {
             for (call_index, call) in self.item_calls(m.group).enumerate() {
-                if call.custom || self.staging.node(call.arguments)?.first.is_none() {
+                if call.custom || (!call.incomplete && self.staging.node(call.arguments)?.first.is_none()) {
                     continue;
                 }
-                let lease = super::hosted::arguments(owner, &self.staging, call.arguments)?;
-                let arguments = doc.import_json(owner, lease)?;
+                let lease = crate::arguments::text(owner, &self.staging, call.arguments)?;
+                let arguments = match doc.import_json(owner, lease) {
+                    Ok(value) if !call.incomplete || matches!(doc.node(value)?.value, Value::Object) => value,
+                    Ok(_) => doc.add(None, Value::Object)?,
+                    Err(error) if call.incomplete && ck_provider::codec::json::not_json(&error) => {
+                        doc.add(None, Value::Object)?
+                    }
+                    Err(error) => return Err(error),
+                };
                 doc.rename(arguments, "arguments")?;
                 let target = nth(doc, doc.required(moved.messages[index], "tool_calls")?, call_index)?;
                 doc.append(doc.required(target, "function")?, arguments)?;

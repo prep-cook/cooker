@@ -22,6 +22,9 @@ mod policy;
 #[path = "anthropic/compaction.rs"]
 mod compaction;
 
+#[path = "anthropic_codec/cut_tool.rs"]
+mod cut_tool;
+
 #[path = "anthropic_codec/harness.rs"]
 mod harness;
 

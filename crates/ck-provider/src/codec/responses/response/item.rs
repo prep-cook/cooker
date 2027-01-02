@@ -80,6 +80,7 @@ impl State {
             arguments_done: false,
             tool_closed: false,
             incomplete: false,
+            invalid_arguments: false,
             server,
             code: None,
             code_closed: false,
@@ -146,8 +147,11 @@ impl State {
             self.items[at].incomplete = close && is(doc, node, "status", "incomplete")?;
             if let Some(arguments) = doc.member(node, if custom { "input" } else { "arguments" })? {
                 self.arguments(owner, at, doc, arguments, close)?;
-            } else if close && !self.items[at].tool_closed {
+            } else if close && !self.items[at].arguments_done {
                 return Err(Error::Truncated);
+            }
+            if close {
+                self.close_arguments(owner, at)?;
             }
         }
         self.encrypted(owner, at, doc, node, close)?;
