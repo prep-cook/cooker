@@ -47,7 +47,7 @@ fn unfinished(port: u16, method: &str, path: &str, key: Option<&str>, content_ty
     // A JSON prefix, so no decoder rejects the bytes before the limit does.
     let mut body = br#"{"version":""#.to_vec();
     body.resize(length, b'v');
-    for chunk in body.chunks(16) {
+    for chunk in body.chunks(length.div_ceil(3)) {
         let _ = write!(stream, "{:x}\r\n", chunk.len());
         let _ = stream.write_all(chunk);
         let _ = stream.write_all(b"\r\n");
@@ -287,6 +287,9 @@ fn par_http2_a_reload_during_a_request_keeps_its_limit() {
     assert_eq!(reply.status, 404, "{}", reply.body);
 }
 
+/// A body over the management API's own least limit, 1 MiB, which a lower setting does not reduce.
+const MANAGED: usize = (1 << 20) + 48;
+
 /// Management routes and the body each answers over the limit.
 fn management_rows() -> [(&'static str, &'static str, Value); 1] {
     [(
@@ -304,7 +307,7 @@ fn a_probe_over_the_limit_is_refused_even_when_its_value_is_complete() {
     let headers = "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
     let head = head("POST", "/admin/v0/probes", Some(MANAGER), headers);
     stream.write_all(head.as_bytes()).unwrap();
-    let body = format!("{{\"method\":\"GET\"}}{}", " ".repeat(32));
+    let body = format!("{{\"method\":\"GET\"}}{}", " ".repeat(MANAGED));
     write!(stream, "{:x}\r\n{body}\r\n0\r\n\r\n", body.len()).unwrap();
     let reply = answer(&mut stream, "a probe over the limit");
     assert_eq!(reply.status, 413, "{}", reply.body);
@@ -316,7 +319,7 @@ fn par_http2_management_routes_stop_at_the_limit() {
     let service = start(32);
     let mut failures = Vec::new();
     for (method, path, want) in management_rows() {
-        let reply = unfinished(service.port, method, path, Some(MANAGER), "application/json", 48);
+        let reply = unfinished(service.port, method, path, Some(MANAGER), "application/json", MANAGED);
         let mut got: Value = serde_json::from_str(&reply.body).unwrap_or_default();
         // An `/admin` error also carries the request's id: its code and detail are compared.
         if let Some(error) = got.pointer("/errors/0") {
@@ -327,7 +330,7 @@ fn par_http2_management_routes_stop_at_the_limit() {
         }
     }
     let callback = "/admin/v0/sign-ins/callback";
-    let reply = unfinished(service.port, "POST", callback, None, "application/json", 48);
+    let reply = unfinished(service.port, "POST", callback, None, "application/json", MANAGED);
     if reply.status != 413 || !reply.body.contains(r#""code":"body_too_large""#) {
         failures.push(format!("callback: {} {}", reply.status, reply.body));
     }
@@ -338,13 +341,13 @@ fn par_http2_management_routes_stop_at_the_limit() {
         "/admin/v0/config/apply",
         Some(MANAGER),
         "application/json\r\nIf-Match: \"1\"",
-        48,
+        MANAGED,
     );
     if reply.status != 413 {
         failures.push(format!("apply: {} {}", reply.status, reply.body));
     }
     let batch = "/admin/v0/credentials/batch";
-    let reply = unfinished(service.port, "POST", batch, Some(MANAGER), "application/json", 48);
+    let reply = unfinished(service.port, "POST", batch, Some(MANAGER), "application/json", MANAGED);
     if reply.status != 413 {
         failures.push(format!("{batch}: {} {}", reply.status, reply.body));
     }
@@ -360,7 +363,7 @@ fn par_http2_management_routes_stop_at_the_limit() {
             "multipart/form-data; boundary=b\r\nIf-None-Match: *",
         ),
     ] {
-        let reply = unfinished(service.port, method, path, Some(MANAGER), headers, 48);
+        let reply = unfinished(service.port, method, path, Some(MANAGER), headers, MANAGED);
         let got: Value = serde_json::from_str(&reply.body).unwrap_or_default();
         if reply.status != 413 || got["errors"][0]["code"] != "body_too_large" {
             failures.push(format!("{method} {path}: {} {}", reply.status, reply.body));
@@ -372,7 +375,7 @@ fn par_http2_management_routes_stop_at_the_limit() {
         "/admin/v0/config/apply",
         None,
         "application/json",
-        48,
+        MANAGED,
     );
     if reply.status != 401 {
         failures.push(format!("unauthenticated apply: {} {}", reply.status, reply.body));
