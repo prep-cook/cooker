@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, MatchedPath, OriginalUri, State};
-use axum::http::{HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
@@ -134,7 +134,9 @@ fn unguarded() -> Router<Arc<Runtime>> {
         .route("/healthz", get(healthz).route_layer(health))
         .route(
             "/",
-            get(root).route_layer(public("fixed text naming the API; holds no data")),
+            get(root).route_layer(public(
+                "fixed text naming the API, or the dashboard's address; holds no data",
+            )),
         )
         .route("/anthropic/callback", get(callback).route_layer(public(REDIRECT)))
         .route("/codex/callback", get(callback).route_layer(public(REDIRECT)))
@@ -196,12 +198,26 @@ async fn healthz() -> Response {
     respond::gin_json(200, r#"{"status":"ok"}"#.into())
 }
 
-async fn root() -> Response {
-    respond::gin_json(
+/// A browser is sent to the dashboard; a program learns what it reached.
+async fn root(State(rt): State<Arc<Runtime>>, headers: HeaderMap) -> Response {
+    let page = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .any(|accept| accept.to_str().is_ok_and(|accept| accept.contains("text/html")));
+    if page && !rt.config().management.disable_control_panel {
+        // Relative, so that it also holds behind a reverse proxy with a path of its own.
+        let to = [(header::LOCATION, "management.html"), (header::VARY, "Accept")];
+        return (StatusCode::FOUND, to).into_response();
+    }
+    let mut response = respond::gin_json(
         200,
         r#"{"endpoints":["POST /v1/chat/completions","POST /v1/completions","GET /v1/models"],"message":"cooker"}"#
             .into(),
-    )
+    );
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept"));
+    response
 }
 
 /// The code is exchanged after this page is sent, so it cannot say whether the sign-in

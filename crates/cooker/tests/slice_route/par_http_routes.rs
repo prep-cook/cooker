@@ -87,8 +87,7 @@ fn wrong_methods_and_paths_say_so_and_public_pages_stay_open() {
     }
 }
 
-/// The callback page cannot know how a sign-in ends, so a refusal is not called a success;
-/// the root names the server.
+/// The callback page cannot know how a sign-in ends, so a refusal is not called a success.
 #[test]
 fn the_callback_page_does_not_claim_success() {
     let mock = Mock::start(vec![]);
@@ -98,9 +97,38 @@ fn the_callback_page_does_not_claim_success() {
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("Go back to the dashboard to see the result."), "{body}");
     assert!(!body.to_ascii_lowercase().contains("success"), "{body}");
-    let (status, _, body) = raw(service.port, &request("GET", "/", ""));
-    assert_eq!(status, 200, "{body}");
-    assert!(body.ends_with(r#""message":"cooker"}"#), "{body}");
+}
+
+/// Who opens the server's address in a browser gets the dashboard, if it is served; a program
+/// gets the text that names the server.
+#[test]
+fn the_root_sends_a_browser_to_the_dashboard() {
+    const BROWSER: &str = "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n";
+    let mock = Mock::start(vec![]);
+    let service = start(&mock, "");
+    let (status, head, body) = raw(service.port, &request("GET", "/", BROWSER));
+    assert_eq!(status, 302, "{body}");
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("location: management.html\r\n"), "{head}");
+    assert!(head.contains("vary: accept\r\n"), "{head}");
+    assert_eq!(raw(service.port, &request("GET", "/management.html", BROWSER)).0, 200);
+
+    let mut off = Service::with_config(|port| {
+        format!(
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}, disable-control-panel: true}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n"
+        )
+    });
+    off.start();
+    for (port, accept) in [
+        (service.port, ""),
+        (service.port, "Accept: */*\r\n"),
+        (off.port, BROWSER),
+    ] {
+        let (status, head, body) = raw(port, &request("GET", "/", accept));
+        assert_eq!(status, 200, "{body}");
+        assert!(head.to_ascii_lowercase().contains("vary: accept\r\n"), "{head}");
+        assert!(body.ends_with(r#""message":"cooker"}"#), "{body}");
+    }
 }
 
 /// The address a Devin sign-in returns the browser to reaches that sign-in. The user refuses
