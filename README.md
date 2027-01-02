@@ -38,7 +38,7 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 You need Linux 5.14 or newer and Docker. Get the image:
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.13
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.14
 ```
 
 Start it with a strong dashboard password and a named volume for its data:
@@ -48,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.13
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.14
 curl http://127.0.0.1:8317/healthz
 ```
 
