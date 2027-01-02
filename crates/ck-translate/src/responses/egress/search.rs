@@ -1,11 +1,18 @@
 //! Hosted search calls and citations from Messages.
 use super::*;
 
-pub(super) fn start(doc: &Document, node: usize, x: usize) -> Result<bool> {
+pub(in crate::responses) fn start(doc: &Document, node: usize, x: usize) -> Result<bool> {
     Ok(is(doc, node, "kind", "server")?
         && is(doc, node, "name", "web_search")?
         && doc.member(node, "namespace")?.is_none()
         && is(doc, doc.required(x, "source")?, "protocol", "anthropic")?)
+}
+
+pub(in crate::responses) fn initialize(doc: &mut Document, item: usize) -> Result<()> {
+    doc.set(item, "type", Value::Text("web_search_call"))?;
+    let action = doc.set(item, "action", Value::Object)?;
+    doc.set(action, "type", Value::Text("search"))?;
+    Ok(())
 }
 
 pub(super) fn split(doc: &Document, item: usize) -> Result<bool> {
@@ -25,7 +32,7 @@ pub(super) fn messages_citation(doc: &Document, x: usize) -> Result<bool> {
         })
 }
 
-fn result_failed(doc: &Document, result: usize) -> Result<bool> {
+pub(in crate::responses) fn result_failed(doc: &Document, result: usize) -> Result<bool> {
     let error = |node| is(doc, node, "type", "web_search_tool_result_error");
     if matches!(doc.node(result)?.value, Value::Object) {
         return error(result);
@@ -48,9 +55,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let doc = &mut self.document;
         let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "ws_")?;
         let (item, index) = item::call_item(doc, at, id, self.pending)?;
-        doc.set(item, "type", Value::Text("web_search_call"))?;
-        let action = doc.set(item, "action", Value::Object)?;
-        doc.set(action, "type", Value::Text("search"))?;
+        initialize(doc, item)?;
         self.emit_item(owner, (item, index), "response.output_item.added", output)?;
         self.progress(owner, (item, index), "response.web_search_call.in_progress", output)?;
         self.progress(owner, (item, index), "response.web_search_call.searching", output)

@@ -1,17 +1,9 @@
-//! Responses history projection (as cut by the owner on 2026-11-15: no cooker envelope,
-//! provider signatures pass through unchanged).
-//!
-//! [`project`] appends one stored canonical response to a Responses client's canonical request
-//! as input messages, one per output item: text, readable reasoning and summaries, tool calls
-//! and compaction items. Every opaque provider member becomes an `x_ck.replay` entry holding its
-//! native bytes: an Anthropic thinking signature or redacted block, a Gemini thought signature,
-//! or Responses encrypted reasoning or compaction. Each entry is tagged with the response's
-//! [`Producer`], so `codec::provenance::admit` restores it only to that upstream account; a
-//! history that passed through X, Y and Z keeps each entry's own tag.
-//!
-//! [`truncate`] drops the history a compaction item replaces.
+//! Project stored responses into canonical input messages. Replay entries bind signatures,
+//! redacted blocks and encrypted reasoning to the account that produced them. Hosted items
+//! keep their position among the messages. [`truncate`] removes the history a compaction replaces.
+use super::egress::{self, Egress};
 use ck_provider::codec::{
-    Error, Result,
+    BodyMode, Error, Operation, Result,
     document::{Document, Value},
     event::{Kind, LocalId},
     identity, internal,
@@ -24,6 +16,8 @@ use ck_stream::{Reader, Writer};
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Part {
     Text,
+    Refusal,
+    Search,
     Reasoning,
     Summary,
     Encrypted,
@@ -35,11 +29,12 @@ impl Part {
     fn name(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::Refusal => "refusal",
             Self::Reasoning => "reasoning",
             Self::Summary => "reasoning_summary",
             Self::Encrypted => "encrypted",
             Self::Redacted => "redacted",
-            Self::Compaction => "opaque",
+            Self::Compaction | Self::Search => "opaque",
         }
     }
 }
@@ -101,9 +96,8 @@ enum Slot {
 /// `owner` is the writer of `doc`'s stream. `answer` is the response id shown to the client.
 /// Opaque members are tagged with `producer`.
 ///
-/// Only choice 0 is projected. A response that did not end with `done`, or holds content a
-/// Responses request cannot carry back (server tool results, code execution, media, refusals),
-/// is refused rather than shortened.
+/// Only choice 0 of a complete response is projected. Native items use the same output
+/// ordering and input normalization as an explicit replay by the client.
 pub fn project(
     owner: &mut Writer,
     doc: &mut Document,
@@ -114,20 +108,22 @@ pub fn project(
 ) -> Result<()> {
     let mut reduction = Reduction {
         answer,
+        native: None,
         staging: Document::streaming(stored)?,
         items: Table::new(stored)?,
         blocks: Table::new(stored)?,
         calls: Table::new(stored)?,
+        searches: Table::new(stored)?,
     };
     loop {
-        let (kind, mut event) = internal::next(stored, reader)?;
+        let (kind, event) = internal::next(stored, reader)?;
         match kind {
             Kind::Done => break,
             Kind::Error | Kind::Cancelled => return Err(Error::Schema),
-            _ => reduction.record(kind, &mut event)?,
+            _ => reduction.record(stored, kind, event)?,
         }
     }
-    reduction.splice(owner, doc, producer)
+    reduction.splice(owner, doc, stored, producer)
 }
 
 /// Drops every message before the last compaction item except system and developer messages:
@@ -181,22 +177,47 @@ fn marked(doc: &Document, node: usize) -> Result<bool> {
     Ok(false)
 }
 
+type Native = Egress<fn(&'static str, u64)>;
+
 struct Reduction {
     answer: LocalId,
+    /// Native items can interleave. The client codec already collects their results,
+    /// image fragments and final snapshots by output index.
+    native: Option<Native>,
     /// Holds copies of the stored records' texts, in the stored stream's generation.
     staging: Document,
     items: Table<Item>,
     blocks: Table<Block>,
     calls: Table<Call>,
+    searches: Table<(LocalId, usize)>,
 }
 
 impl Reduction {
-    fn record(&mut self, kind: Kind, event: &mut Document) -> Result<()> {
+    fn record(&mut self, stored: &mut Writer, kind: Kind, mut event: Document) -> Result<()> {
         let x = event.required(event.root(), "x_ck")?;
         if let Some(choice) = event.member(x, "choice_index")?
             && event.unsigned(choice)? != 0
         {
             return Ok(());
+        }
+        if kind == Kind::ItemStart && self.native.is_none() && egress::native(&event, x)? {
+            self.native = Some(Native::new(
+                stored,
+                self.answer,
+                Operation::Generate,
+                BodyMode::Buffered,
+                |_, _| {},
+            )?);
+        }
+        if let Some(output) = &mut self.native {
+            return output.process(stored, kind, event, &mut |_| Ok(()));
+        }
+        let event = &mut event;
+        if let Some(id) = event.member(x, "tool_call_id")? {
+            let local = identity::local(event, id)?;
+            if let Some(&(_, item)) = self.searches.iter().find(|(id, _)| *id == local) {
+                return self.search_event(kind, event, x, item);
+            }
         }
         match kind {
             Kind::ItemStart => self.item(event, x),
@@ -286,7 +307,9 @@ impl Reduction {
             Some(Part::Summary)
         } else if event.string_is(kind, "redacted")? {
             Some(Part::Redacted)
-        } else if event.string_is(kind, "function")? {
+        } else if event.string_is(kind, "refusal")? {
+            Some(Part::Refusal)
+        } else if event.string_is(kind, "function")? || event.string_is(kind, "server")? {
             None
         } else {
             return Err(Error::Unsupported);
@@ -307,20 +330,15 @@ impl Reduction {
         let Some(delta) = delta(event)? else {
             return Ok(());
         };
-        let mut copies = [(0, 0); 3];
+        let mut copies = [(0, 0); 4];
         let mut count = 0;
-        for key in ["content", "reasoning_content"] {
+        for key in ["content", "reasoning_content", "refusal"] {
             if let Some(text) = event.member(delta, key)?
                 && !matches!(event.node(text)?.value, Value::Null)
             {
                 copies[count] = (self.blocks[self.find_block(event, x)?].data, text);
                 count += 1;
             }
-        }
-        if let Some(refusal) = event.member(delta, "refusal")?
-            && !matches!(event.node(refusal)?.value, Value::Null)
-        {
-            return Err(Error::Unsupported);
         }
         if let Some(calls) = event.member(delta, "tool_calls")? {
             for call in event.children(calls)? {
@@ -363,6 +381,9 @@ impl Reduction {
         let local = identity::local(event, event.required(x, "tool_call_id")?)?;
         let kind = event.required(root, "kind")?;
         let custom = event.string_is(kind, "custom")?;
+        if egress::search::start(event, root, x)? {
+            return self.search(item, local);
+        }
         if !custom && !event.string_is(kind, "function")? {
             return Err(Error::Unsupported);
         }
@@ -399,7 +420,7 @@ impl Reduction {
         Ok(())
     }
 
-    /// The final snapshot supplies the completed summary or the first native call id.
+    /// A final snapshot can supply the first native call id.
     fn finished_item(&mut self, event: &mut Document, x: usize) -> Result<()> {
         let item = self.find_item(event, x)?;
         if self.items[item].compaction {
@@ -435,7 +456,7 @@ impl Reduction {
             let index = self.compact_item("assistant", true)?;
             let adopted = self.staging.adopt_record(event)?;
             let data = self.staging.copy_adopted(event, value, adopted, None)?;
-            return self.compact_block(index, Part::Compaction, data);
+            return self.complete_block(index, Part::Compaction, data);
         }
         if !event.string_is(kind, "message")? {
             return Err(Error::Unsupported);
@@ -447,7 +468,7 @@ impl Reduction {
         for part in event.children(event.required(item, "content")?)? {
             let text = event.required(part, "text")?;
             let fragments = self.staging.add(None, Value::Fragments)?;
-            self.compact_block(index, Part::Text, fragments)?;
+            self.complete_block(index, Part::Text, fragments)?;
             *copies.get_mut(count).ok_or(Error::Unsupported)? = (fragments, text);
             count += 1;
         }
@@ -458,14 +479,14 @@ impl Reduction {
         let data = event.member(item, "encrypted_content")?.ok_or(Error::Unsupported)?;
         let adopted = self.staging.adopt_record(event)?;
         let signature = self.staging.copy_adopted(event, data, adopted, None)?;
-        self.compact_block(index, Part::Encrypted, signature)
+        self.complete_block(index, Part::Encrypted, signature)
     }
 
     fn compact_item(&mut self, role: &'static str, compaction: bool) -> Result<usize> {
         self.push_item(None, role, compaction, !compaction)
     }
 
-    fn compact_block(&mut self, item: usize, part: Part, data: usize) -> Result<()> {
+    fn complete_block(&mut self, item: usize, part: Part, data: usize) -> Result<()> {
         let signature = (part == Part::Encrypted).then_some(("responses_encrypted", data));
         let block = self.blocks.iter().filter(|b| b.item == item).count() as u64;
         self.blocks.push(Block {
@@ -514,6 +535,7 @@ impl Reduction {
     }
 }
 
+mod hosted;
 mod splice;
 
 mod expand;

@@ -189,6 +189,17 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
+    /// History needs only the ordered output, not the response envelope or its events.
+    pub(in crate::responses) fn history(mut self, owner: &mut Writer) -> Result<Document> {
+        if self.images.iter().any(|image| !image.closed) {
+            return Err(Error::Truncated);
+        }
+        self.strings.complete(owner, &mut self.document)?;
+        let doc = &mut self.document;
+        order_array(doc, doc.required(doc.root(), "output")?, "output_index", owner)?;
+        Ok(self.document)
+    }
+
     /// Closes the response: buffered mode writes the body, streaming the terminal event and,
     /// when the source's contract ends its stream with one, the `data: [DONE]` sentinel.
     pub(super) fn done(

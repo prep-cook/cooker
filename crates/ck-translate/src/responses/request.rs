@@ -10,6 +10,7 @@ use ck_provider::codec::{
 use ck_stream::Writer;
 pub(super) use fields::write_echo;
 use normalize::normalize;
+pub(super) use normalize::normalize_history;
 
 mod fields;
 

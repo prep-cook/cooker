@@ -15,10 +15,17 @@ struct Message {
     group: usize,
     role: &'static str,
     compaction: bool,
+    search: bool,
 }
 
 impl Reduction {
-    pub(super) fn splice(self, owner: &mut Writer, doc: &mut Document, producer: Producer<'_>) -> Result<()> {
+    pub(super) fn splice(
+        mut self,
+        owner: &mut Writer,
+        doc: &mut Document,
+        stored: &mut Writer,
+        producer: Producer<'_>,
+    ) -> Result<()> {
         let messages = self.messages(owner)?;
         let entries = self.entries(owner, &messages)?;
         let root = doc.root();
@@ -31,8 +38,24 @@ impl Reduction {
                 None => 0,
             },
         };
-        let lease = encode::scratch(owner, |e| self.write(e, &messages, &entries, base, producer))?;
-        let imported = doc.import_json(owner, lease)?;
+        let imported = if let Some(native) = self.native.take() {
+            let output = native.history(stored)?;
+            let items = output.required(output.root(), "output")?;
+            // Scratch transfers the output between generations. The request publisher
+            // streams oversized fields as bounded text records.
+            let lease = encode::scratch(owner, |e| {
+                e.bytes(b"{\"input\":")?;
+                output.write(items, e)?;
+                e.bytes(b"}")
+            })?;
+            drop(output);
+            let input = doc.import_json(owner, lease)?;
+            super::super::request::normalize_history(doc, owner, input, (base.message, base.replay))?;
+            input
+        } else {
+            let lease = encode::scratch(owner, |e| self.write(e, &messages, &entries, base))?;
+            doc.import_json(owner, lease)?
+        };
         let replay = list_of(doc, x, "replay")?;
         let original = list_of(doc, x, "original")?;
         let moved = Moved {
@@ -40,6 +63,9 @@ impl Reduction {
             entries: move_all(owner, doc, doc.required(imported, "replay")?, replay)?,
             originals: move_all(owner, doc, doc.required(imported, "original")?, original)?,
         };
+        if !moved.entries.is_empty() {
+            tag(owner, doc, &moved.entries, producer)?;
+        }
         self.bind(owner, doc, &messages, &entries, &moved)
     }
 
@@ -55,6 +81,7 @@ impl Reduction {
                     group: item.group,
                     role: item.role,
                     compaction: item.compaction,
+                    search: self.parts(item.group).any(|(_, part)| part == Part::Search),
                 })?;
             }
         }
@@ -140,14 +167,7 @@ impl Reduction {
         Ok(entries)
     }
 
-    fn write(
-        &self,
-        e: &mut Encoder<'_, '_>,
-        messages: &[Message],
-        entries: &[Entry],
-        base: Base,
-        producer: Producer<'_>,
-    ) -> Result<()> {
+    fn write(&self, e: &mut Encoder<'_, '_>, messages: &[Message], entries: &[Entry], base: Base) -> Result<()> {
         e.bytes(b"{\"messages\":[")?;
         for (index, m) in messages.iter().enumerate() {
             comma(e, index)?;
@@ -156,12 +176,14 @@ impl Reduction {
         e.bytes(b"],\"replay\":[")?;
         for (index, entry) in entries.iter().enumerate() {
             comma(e, index)?;
-            self.write_entry(e, entry, messages, base, producer)?;
+            self.write_entry(e, entry, messages, base)?;
         }
         e.bytes(b"],\"original\":[")?;
-        for (index, _) in messages.iter().filter(|m| m.compaction).enumerate() {
+        for (index, m) in messages.iter().filter(|m| m.compaction || m.search).enumerate() {
             comma(e, index)?;
-            e.bytes(b"{\"protocol\":\"responses\",\"pointer\":\"/type\",\"value\":\"compaction\"}")?;
+            e.bytes(b"{\"protocol\":\"responses\",\"pointer\":\"/type\",\"value\":")?;
+            e.string(if m.search { "web_search_call" } else { "compaction" })?;
+            e.bytes(b"}")?;
         }
         e.bytes(b"]}")
     }
@@ -184,6 +206,10 @@ impl Reduction {
                 e.string(part.name())?;
                 match part {
                     Part::Encrypted => {}
+                    Part::Search => {
+                        e.bytes(b",\"protocol\":\"responses\",\"value\":")?;
+                        self.staging.write(block.data, e)?;
+                    }
                     Part::Compaction => {
                         e.bytes(b",\"protocol\":\"anthropic\",\"value\":")?;
                         self.staging.write(block.data, e)?;
@@ -237,14 +263,7 @@ impl Reduction {
         e.bytes(b"}")
     }
 
-    fn write_entry(
-        &self,
-        e: &mut Encoder<'_, '_>,
-        entry: &Entry,
-        messages: &[Message],
-        base: Base,
-        producer: Producer<'_>,
-    ) -> Result<()> {
+    fn write_entry(&self, e: &mut Encoder<'_, '_>, entry: &Entry, messages: &[Message], base: Base) -> Result<()> {
         let parts = self.parts(messages[entry.message].group).count() as u64;
         let message = base.message + entry.message as u64;
         e.bytes(b"{\"message_index\":")?;
@@ -271,11 +290,7 @@ impl Reduction {
         if messages[entry.message].compaction {
             e.bytes(b",\"compaction\":true")?;
         }
-        e.bytes(b",\"producer\":{\"provider\":")?;
-        e.string(producer.provider)?;
-        e.bytes(b",\"credential\":")?;
-        e.string(producer.credential)?;
-        e.bytes(b"}}")
+        e.bytes(b"}")
     }
 
     /// Binds entries and originals to their nodes and imports each call's JSON arguments.
@@ -299,8 +314,8 @@ impl Reduction {
             };
             doc.bind_origin(*node, target, entry.carrier)?;
         }
-        let compactions = messages.iter().enumerate().filter(|(_, m)| m.compaction);
-        for ((index, _), node) in compactions.zip(moved.originals.iter()) {
+        let originals = messages.iter().enumerate().filter(|(_, m)| m.compaction || m.search);
+        for ((index, _), node) in originals.zip(moved.originals.iter()) {
             doc.bind_origin(*node, moved.messages[index], None)?;
         }
         for (index, m) in messages.iter().enumerate() {
@@ -365,6 +380,25 @@ fn nth(doc: &Document, list: usize, index: usize) -> Result<usize> {
 fn comma(e: &mut Encoder<'_, '_>, index: usize) -> Result<()> {
     if index > 0 {
         e.bytes(b",")?;
+    }
+    Ok(())
+}
+
+/// Signatures in the same output belong to the same account, including signatures
+/// carried by native reasoning items.
+fn tag(owner: &mut Writer, doc: &mut Document, entries: &[usize], producer: Producer<'_>) -> Result<()> {
+    let lease = encode::scratch(owner, |e| {
+        e.bytes(b"{\"producer\":{\"provider\":")?;
+        e.string(producer.provider)?;
+        e.bytes(b",\"credential\":")?;
+        e.string(producer.credential)?;
+        e.bytes(b"}}")
+    })?;
+    let root = doc.import_json(owner, lease)?;
+    let tag = doc.required(root, "producer")?;
+    for &entry in entries {
+        let copy = doc.clone_tree(tag)?;
+        doc.append(entry, copy)?;
     }
     Ok(())
 }
