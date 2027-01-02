@@ -97,7 +97,10 @@ fn write_output(view: RequestView<'_>, part: usize, e: &mut Encoder<'_, '_>) -> 
     let mut leading = items()?;
     match (leading.next(), leading.next()) {
         (None, _) => return e.bytes(if failed { b"\"Error\"" } else { b"\"\"" }),
-        (Some(text), None) if is(doc, text, "type", "text")? => {
+        (Some(text), None)
+            if is(doc, text, "type", "text")?
+                && crate::codec::anthropic::content::document_group(doc, text)?.is_none() =>
+        {
             return write_text(doc, doc.required(text, "text")?, failed, e);
         }
         _ => (),

@@ -575,3 +575,15 @@ fn message_stop_without_a_stop_reason_completes_the_message() {
         assert!(matches!(result, Err(codec::Error::Truncated)), "{result:?}");
     }
 }
+
+#[test]
+fn count_tokens_keeps_content_documents() {
+    let input = json!({"model":"m","messages":[{"role":"user","content":[
+        {"type":"document","source":{"type":"content","content":[
+            {"type":"text","text":"count me"},
+            {"type":"image","source":{"type":"url","url":"https://example.org/img.png"}}]}},
+        {"type":"document","source":{"type":"content","content":"and me"}}
+    ]}]});
+    let (out, _) = request(&serde_json::to_vec(&input).unwrap(), Operation::CountTokens);
+    assert_eq!(out["messages"], input["messages"]);
+}

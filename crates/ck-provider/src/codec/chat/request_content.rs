@@ -309,6 +309,10 @@ pub(super) fn write_part(view: RequestView<'_>, part: usize, e: &mut Encoder<'_,
     } else if doc.string_is(kind, "audio")? {
         write_source_part(view, part, true, e)
     } else if doc.string_is(kind, "document")? {
+        if crate::codec::anthropic::content::text_document(doc, part)? {
+            crate::codec::anthropic::content::write_document_text(doc, part, "text", e)?;
+            return Ok(());
+        }
         write_source_part(view, part, false, e)
     } else {
         super::request_controls::write(doc, part, e)

@@ -286,13 +286,16 @@ fn long_text_is_published_as_text_in_bounded_records() {
     }
 }
 
-/// A later attempt rebuilds the request from its records; long text and a text document reach
-/// its upstream like the first attempt's.
+/// A later attempt must recover the document wrapper, not just the expanded parts.
 #[test]
 fn rebuilt_request_keeps_long_text_and_text_documents() {
     let input = json!({"model":"m","max_tokens":10,"messages":[{"role":"user","content":[
         {"type":"text","text":"say \"\u{e9}\"\n".repeat(6_000)},
-        {"type":"document","source":{"type":"text","media_type":"text/plain","data":"line\n".repeat(9_000)}}
+        {"type":"document","source":{"type":"text","media_type":"text/plain","data":"line\n".repeat(9_000)}},
+        {"type":"document","context":"notes","citations":{"enabled":true},"source":{"type":"content","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAEC".repeat(3_000)}},
+            {"type":"text","text":"word".repeat(3_000),"cache_control":{"type":"ephemeral"}}
+        ]}}
     ]}]});
     let mut mapped = Mapped::new();
     let mut codec = ingress(&mut mapped);

@@ -416,6 +416,20 @@ fn content_part(doc: &Document, part: usize) -> Result<Option<bool>> {
     {
         return Ok(Some(true));
     }
+    // A document's source can also contain image blocks. Wait for both discriminators
+    // before treating a long data string as binary rather than ordinary text.
+    if let Some(name) = doc.node(parent)?.name
+        && doc.name_is(name, "source")?
+        && let Some(block) = doc.node(parent)?.parent
+    {
+        return Ok(
+            match (type_is(doc, parent, "content")?, type_is(doc, block, "document")?) {
+                (Some(true), Some(true)) => content_part(doc, block)?,
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                _ => None,
+            },
+        );
+    }
     Ok(
         match (type_is(doc, parent, "tool_result")?, content_part(doc, parent)?) {
             (Some(false), _) | (_, Some(false)) => Some(false),

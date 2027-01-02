@@ -171,7 +171,7 @@ pub(super) fn write_tool_results(
     }
     Ok(rest)
 }
-/// Writes an Anthropic result's content: its text joined, or its parts when it has an image.
+/// Writes an Anthropic result's content: its text joined unless it has an image or a document.
 fn write_result(view: RequestView<'_>, part: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = view.document;
     let failed = match doc.member(part, "is_error")? {
@@ -184,7 +184,8 @@ fn write_result(view: RequestView<'_>, part: usize, e: &mut Encoder<'_, '_>) -> 
     }
     let mut texts = true;
     for &item in &items {
-        texts &= doc.string_is(doc.required(item, "type")?, "text")?;
+        texts &= doc.string_is(doc.required(item, "type")?, "text")?
+            && crate::codec::anthropic::content::document_group(doc, item)?.is_none();
     }
     if texts {
         e.bytes(b",\"content\":\"")?;
