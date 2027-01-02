@@ -324,6 +324,12 @@ async fn the_limit_removes_the_oldest_error_log_and_follows_a_reload() {
         errors().contains(&first) && errors().contains(&second),
         "the old file goes first"
     );
+    // Files written within one clock tick have the same age, and then either may go.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(service.logs().join(&first))
+        .unwrap();
+    file.set_modified(old).unwrap();
     let third = service.failure().await;
     count(2).await;
     assert!(
