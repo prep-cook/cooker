@@ -2,14 +2,13 @@ mod original;
 
 use super::super::opaque::{self, SIGNS_PREVIOUS};
 use super::super::{is, move_field, string};
-use super::PROVEN;
 use ck_provider::codec::{
     Error, Operation, Result,
     document::{Document, Value},
     encode,
 };
 use ck_stream::Writer;
-use original::{mark, pointers, preserve, preserve_unknown};
+use original::{drop_proof, mark, pointers, preserve, preserve_unknown};
 
 const ROOT_FIELDS: &[&str] = &[
     "model",
@@ -57,38 +56,36 @@ pub(super) fn normalize(doc: &mut Document, owner: &mut Writer, operation: Opera
     preserve_unknown(doc, original, root, ROOT_FIELDS)?;
     pointers(doc, owner, original)
 }
-/// Removes `_ck_proven`, the member the Responses egress sets on an item the server proves it
-/// produced, from the root, every input item and every content part the client sent, before
-/// any branch moves or copies their members.
-fn drop_proof(doc: &mut Document, root: usize) -> Result<()> {
-    doc.remove(root, PROVEN)?;
-    let Some(input) = doc.member(root, "input")? else {
-        return Ok(());
+
+/// Normalize the stored output with the same item conversion as an explicit input array.
+/// The two offsets refer to the lists the new messages and replay entries will join.
+pub(in crate::responses) fn normalize_history(
+    doc: &mut Document,
+    owner: &mut Writer,
+    root: usize,
+    base: (u64, u64),
+) -> Result<()> {
+    drop_proof(doc, root)?;
+    let original = doc.set(root, "original", Value::Array)?;
+    doc.set(root, "replay", Value::Array)?;
+    let input = doc.required(root, "input")?;
+    let keep = original::keep_metadata(doc, input)?;
+    let items = Items {
+        messages: doc.set(root, "messages", Value::Array)?,
+        x: root,
+        original,
+        index: base.0,
+        replays: base.1,
+        late: false,
     };
-    if !matches!(doc.node(input)?.value, Value::Array) {
-        return Ok(());
+    normalize_items(doc, owner, input, items)?;
+    if keep {
+        pointers(doc, owner, original)
+    } else {
+        doc.replace(original, Value::Array)
     }
-    let mut item = doc.node(input)?.first;
-    while let Some(i) = item {
-        item = doc.node(i)?.next;
-        if !matches!(doc.node(i)?.value, Value::Object) {
-            continue;
-        }
-        doc.remove(i, PROVEN)?;
-        if let Some(content) = doc.member(i, "content")?
-            && matches!(doc.node(content)?.value, Value::Array)
-        {
-            let mut part = doc.node(content)?.first;
-            while let Some(p) = part {
-                part = doc.node(p)?.next;
-                if matches!(doc.node(p)?.value, Value::Object) {
-                    doc.remove(p, PROVEN)?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
+
 /// Moves `instructions` and `input` into canonical messages. A null `instructions`, and a
 /// compact's null `input`, are documented as absent.
 fn normalize_input(
@@ -125,7 +122,7 @@ fn normalize_input(
             // upload differs; bound to the content, so no egress writes it.
             mark(doc, original, input, "input", Value::Bool(true))?;
         } else if matches!(doc.node(input)?.value, Value::Array) {
-            let mut items = Items {
+            let items = Items {
                 messages,
                 x,
                 original,
@@ -133,21 +130,25 @@ fn normalize_input(
                 replays: 0,
                 late: false,
             };
-            while let Some(first) = doc.node(input)?.first {
-                // A signature that follows its call goes ahead of it, where every other one is.
-                let late = match doc.node(first)?.next {
-                    Some(next) if signs_previous(doc, first, next)? => Some(next),
-                    _ => None,
-                };
-                items.late = late.is_some();
-                let item = late.unwrap_or(first);
-                doc.detach(input, item)?;
-                normalize_item(doc, owner, item, &mut items)?;
-                items.index += 1;
-            }
+            normalize_items(doc, owner, input, items)?;
         } else {
             return Err(Error::Schema);
         }
+    }
+    Ok(())
+}
+fn normalize_items(doc: &mut Document, owner: &mut Writer, input: usize, mut items: Items) -> Result<()> {
+    while let Some(first) = doc.node(input)?.first {
+        // A signature that follows its call goes ahead of it, where every other one is.
+        let late = match doc.node(first)?.next {
+            Some(next) if signs_previous(doc, first, next)? => Some(next),
+            _ => None,
+        };
+        items.late = late.is_some();
+        let item = late.unwrap_or(first);
+        doc.detach(input, item)?;
+        normalize_item(doc, owner, item, &mut items)?;
+        items.index += 1;
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+use super::super::PROVEN;
 use ck_provider::codec::{
     Error, Result,
     document::{Document, Name, Value},
@@ -80,4 +81,61 @@ pub(super) fn preserve_unknown(doc: &mut Document, original: usize, target: usiz
         }
     }
     Ok(())
+}
+
+/// Removes `_ck_proven`, the member the Responses egress sets on an item the server proves it
+/// produced, from the root, every input item and every content part the client sent, before
+/// any branch moves or copies their members.
+pub(super) fn drop_proof(doc: &mut Document, root: usize) -> Result<()> {
+    doc.remove(root, PROVEN)?;
+    let Some(input) = doc.member(root, "input")? else {
+        return Ok(());
+    };
+    if !matches!(doc.node(input)?.value, Value::Array) {
+        return Ok(());
+    }
+    let mut item = doc.node(input)?.first;
+    while let Some(i) = item {
+        item = doc.node(i)?.next;
+        if !matches!(doc.node(i)?.value, Value::Object) {
+            continue;
+        }
+        doc.remove(i, PROVEN)?;
+        if let Some(content) = doc.member(i, "content")?
+            && matches!(doc.node(content)?.value, Value::Array)
+        {
+            let mut part = doc.node(content)?.first;
+            while let Some(p) = part {
+                part = doc.node(p)?.next;
+                if matches!(doc.node(p)?.value, Value::Object) {
+                    doc.remove(p, PROVEN)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ordinary answers contribute only content. Hosted items and refusals also need the
+/// original fields of their surrounding items, as in the client's full input.
+pub(super) fn keep_metadata(doc: &Document, input: usize) -> Result<bool> {
+    let mut keep = false;
+    for item in doc.children(input)? {
+        let kind = doc.required(item, "type")?;
+        if doc.string_is(kind, "compaction")? && doc.member(item, "encrypted_content")?.is_none() {
+            return Err(Error::Unsupported);
+        }
+        if doc.string_is(kind, "message")? {
+            for part in doc.children(doc.required(item, "content")?)? {
+                keep |= !super::is(doc, part, "type", "output_text")?;
+            }
+        } else if ck_provider::codec::responses::response::Server::from_item(doc, item)?.is_some()
+            || !(doc.string_is(kind, "reasoning")?
+                || doc.string_is(kind, "function_call")?
+                || doc.string_is(kind, "custom_tool_call")?)
+        {
+            keep = true;
+        }
+    }
+    Ok(keep)
 }

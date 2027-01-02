@@ -236,3 +236,59 @@ fn a_full_store_releases_the_partial_media_copy() {
     drop(held);
     rig.expand(next, &request, &response, CODEX_A);
 }
+
+#[test]
+fn continuation_streams_a_generated_image_under_the_metadata_limit() {
+    use ck_provider::codec::{BodyMode, Operation, ResponseIngress, event::Direction, responses::response::Ingress};
+    use ck_stream::Terminal;
+
+    let rig = Rig::limits(64 << 20, 4 << 20);
+    let used = || (rig.store.used_frames(), rig.store.used_metadata_bytes());
+    let before = used();
+    {
+        let mut request = rig.request(json!({"model":"m","input":"draw"}));
+        let mut response = rig.store.create().unwrap();
+        let mut ingress = Ingress::new(
+            &mut response,
+            super::identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Buffered,
+            16 << 20,
+        )
+        .unwrap();
+        ingress.advance(&mut response, br#"{"id":"resp_1","object":"response","model":"m","status":"completed","output":[{"type":"image_generation_call","id":"img_1","status":"completed","result":""#).unwrap();
+        // Each AAEC encodes three bytes. The last two bytes need one padding character.
+        const GROUPS: usize = (8 << 20) / 3;
+        let chunk = "AAEC".repeat(4096);
+        for _ in 0..GROUPS / 4096 {
+            ingress.advance(&mut response, chunk.as_bytes()).unwrap();
+        }
+        let tail = format!("{}AAE=\"}}]}}", "AAEC".repeat(GROUPS % 4096));
+        ingress.advance(&mut response, tail.as_bytes()).unwrap();
+        ingress.finish(&mut response).unwrap();
+        drop(ingress);
+        let (mut joined, doc, media) = rig.expand(json!({"model":"m","input":"again"}), &request, &response, CODEX_A);
+        let messages = doc.required(doc.root(), "messages").unwrap();
+        let message = doc.children(messages).unwrap().nth(1).unwrap();
+        let content = doc.required(message, "content").unwrap();
+        let part = doc.children(content).unwrap().next().unwrap();
+        let item = doc.required(part, "value").unwrap();
+        let result = doc.required(item, "result").unwrap();
+        let mut n = 0;
+        media
+            .raw_bytes(&doc, result, |bytes| {
+                for &byte in bytes {
+                    let expected = if n == GROUPS * 4 + 3 { b'=' } else { b"AAEC"[n % 4] };
+                    assert_eq!(byte, expected);
+                    n += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(n, (GROUPS + 1) * 4);
+        joined.finish(Terminal::Gone);
+        request.finish(Terminal::Gone);
+        response.finish(Terminal::Gone);
+    }
+    assert_eq!(used(), before);
+}

@@ -13,6 +13,7 @@ enum Route {
     Codex,
     Gemini,
     Claude,
+    Chat,
 }
 
 impl Route {
@@ -21,9 +22,11 @@ impl Route {
             Self::Codex => ("codex", "gpt-5.4", "/v1"),
             Self::Gemini => ("gemini", "gemini-2.5-pro", ""),
             Self::Claude => ("claude", "relay-model", ""),
+            Self::Chat => ("openai-compatibility", "chat-model", "/v1"),
         };
+        let name = if matches!(self, Self::Chat) { "name: chat, " } else { "" };
         format!(
-            "access: {{api-keys: [demo-key]}}\nresponses: {{native-continuation-exclude: ['*']}}\napi-keys:\n  {provider}:\n    - {{base-url: '{}{suffix}', keys: [{{api-key: fixture}}], models: [{{name: {model}, alias: fast}}]}}\n",
+            "access: {{api-keys: [demo-key]}}\nresponses: {{native-continuation-exclude: ['*']}}\napi-keys:\n  {provider}:\n    - {{{name}base-url: '{}{suffix}', keys: [{{api-key: fixture}}], models: [{{name: {model}, alias: fast}}]}}\n",
             upstream.url()
         )
     }
@@ -37,6 +40,10 @@ impl Route {
             Self::Gemini => Reply::sse(
                 "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
             ),
+            Self::Chat => Reply::sse(concat!(
+                "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"chat-model\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            )),
             Self::Claude => Reply::sse(concat!(
                 "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"relay-model\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
                 "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
@@ -49,11 +56,15 @@ impl Route {
 }
 
 fn codex_reply(item: Value) -> Reply {
+    codex_output(json!([item]))
+}
+
+fn codex_output(items: Value) -> Reply {
     let mut response =
         json!({"id":"resp_1","object":"response","created_at":1,"model":"gpt-5.4","status":"in_progress","output":[]});
     let start = json!({"type":"response.created","response":response});
     response["status"] = json!("completed");
-    response["output"] = json!([item]);
+    response["output"] = items;
     let end = json!({"type":"response.completed","response":response});
     Reply::sse(format!("data: {start}\n\ndata: {end}\n\n"))
 }
@@ -77,8 +88,12 @@ enum Client {
 
 impl Client {
     async fn turn(&mut self, input: &[Value], previous: Option<&Value>) -> Value {
+        self.send("fast", input, previous).await
+    }
+
+    async fn send(&mut self, model: &str, input: &[Value], previous: Option<&Value>) -> Value {
         let mut body =
-            json!({"model":"fast", "input":input, "prompt_cache_key":"continue-test", "store":true, "stream":true});
+            json!({"model":model, "input":input, "prompt_cache_key":"continue-test", "store":true, "stream":true});
         if let Some(id) = previous {
             body["previous_response_id"] = id.clone();
         }
@@ -166,10 +181,9 @@ async fn claude_continues_media() {
 
 #[tokio::test]
 async fn unjoinable_history_requests_a_full_input_retry() {
-    // Generated images are response records, not registered input parts.
-    let image =
-        json!({"type":"image_generation_call","id":"img_1","status":"completed","result":"AQID","output_format":"png"});
-    let upstream = StreamUpstream::start([codex_reply(image)]).await;
+    // A signed compaction without encrypted content cannot replace the history.
+    let compact = json!({"id":"cmp_1","type":"compaction","content":"sum","signature":"SIG=="});
+    let upstream = StreamUpstream::start([codex_reply(compact)]).await;
     let rt = crate::testing::runtime(&Route::Codex.config(&upstream)).await;
     let router = crate::router(rt.clone());
     let first = Client::Http(router.clone())
@@ -188,4 +202,157 @@ async fn unjoinable_history_requests_a_full_input_retry() {
     );
     assert_eq!(upstream.requests(), 1);
     rt.finish_shutdown().await.unwrap();
+}
+
+fn message(text: &str) -> Value {
+    json!({"type":"message","id":format!("msg_{text}"),"role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":text,"annotations":[]}]})
+}
+
+fn web_answer() -> Reply {
+    codex_output(json!([
+        {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}]},
+        message("before"),
+        {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"news",
+            "sources":[{"type":"url","url":"https://example.test"}]}},
+        message("after")
+    ]))
+}
+
+fn claude_search() -> Reply {
+    let blocks = [
+        json!({"type":"text","text":"before"}),
+        json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}}),
+        json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}),
+        json!({"type":"text","text":"after"}),
+    ];
+    let mut events = vec![
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"relay-model","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}),
+    ];
+    for (index, block) in blocks.iter().enumerate() {
+        events.push(json!({"type":"content_block_start","index":index,"content_block":block}));
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.push(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}));
+    events.push(json!({"type":"message_stop"}));
+    let body: String = events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect();
+    Reply::sse(body)
+}
+
+async fn compare_output(route: Route, socket: bool, reply: Reply, kind: &str) {
+    let mut replies = vec![reply];
+    if matches!(route, Route::Chat) {
+        replies.push(Reply::status(404, "application/json", "{}"));
+    }
+    replies.extend([route.answer(), route.answer()]);
+    let upstream = StreamUpstream::start(replies).await;
+    let mut config = route.config(&upstream);
+    // Destinations without search items can still receive a stored search from another route.
+    let source = if matches!(route, Route::Chat | Route::Gemini) {
+        config.push_str(&format!("  codex:\n    - {{base-url: '{}/v1', keys: [{{api-key: fixture}}], models: [{{name: gpt-5.4, alias: search}}]}}\n", upstream.url()));
+        "search"
+    } else {
+        "fast"
+    };
+    let (rt, addr, server) = serving(&config).await;
+    let mut client = if socket {
+        Client::Socket(Box::new(connect(addr).await))
+    } else {
+        Client::Http(crate::router(rt.clone()))
+    };
+    let mut input = vec![json!({"role":"user","content":"first"})];
+    let next = [json!({"role":"user","content":"again"})];
+    let response = client.send(source, &input, None).await;
+    let output = response["output"].as_array().unwrap();
+    assert!(
+        output.iter().any(|item| item["type"] == kind
+            || item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == kind))),
+        "{response}"
+    );
+    input.extend_from_slice(output);
+    input.extend_from_slice(&next);
+    client.turn(&input, None).await;
+    client.turn(&next, Some(&response["id"])).await;
+    let sent = upstream.captured();
+    let [.., full, joined] = sent.as_slice() else {
+        panic!("missing requests")
+    };
+    if matches!(route, Route::Chat) {
+        assert_eq!(full.path, "/v1/chat/completions");
+    }
+    assert_eq!(joined.path, full.path);
+    let full = std::str::from_utf8(&full.body).unwrap();
+    let joined = std::str::from_utf8(&joined.body).unwrap();
+    assert_eq!(joined, full);
+    if matches!(route, Route::Codex) {
+        assert!(full.contains(kind), "{full}");
+    }
+    if kind == "web_search_call" {
+        assert!(full.contains("before") && full.contains("after"), "{full}");
+    }
+    if kind == "image_generation_call" {
+        assert!(full.contains("AQID"), "{full}");
+    }
+    server.abort();
+    let _ = server.await;
+    rt.finish_shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_continues_search() {
+    compare_output(Route::Codex, false, web_answer(), "web_search_call").await;
+}
+
+#[tokio::test]
+async fn claude_continues_search() {
+    compare_output(Route::Claude, false, claude_search(), "web_search_call").await;
+}
+
+#[tokio::test]
+async fn gemini_continues_search() {
+    compare_output(Route::Gemini, false, web_answer(), "web_search_call").await;
+}
+
+#[tokio::test]
+async fn chat_continues_search() {
+    compare_output(Route::Chat, false, web_answer(), "web_search_call").await;
+}
+
+#[tokio::test]
+async fn codex_continues_generated_image() {
+    for socket in [false, true] {
+        let reply = codex_output(json!([
+            {"type":"image_generation_call","id":"img_1","status":"completed","result":"AQID","output_format":"png"},
+            message("picture")
+        ]));
+        compare_output(Route::Codex, socket, reply, "image_generation_call").await;
+    }
+}
+
+#[tokio::test]
+async fn codex_continues_refusal() {
+    let mut item = message("before");
+    item["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"refusal","refusal":"no"}));
+    compare_output(Route::Codex, false, codex_reply(item), "refusal").await;
+}
+
+#[tokio::test]
+async fn codex_continues_hosted_items() {
+    let reply = codex_output(json!([
+        {"id":"ci","type":"code_interpreter_call","status":"completed","container_id":"c","code":"print(1)","outputs":[{"type":"logs","logs":"1"}]},
+        {"id":"fs","type":"file_search_call","status":"completed","queries":["q"],"results":[{"file_id":"f","text":"hit","score":0.7}]},
+        {"id":"mc","type":"mcp_call","name":"lookup","arguments":"{}","server_label":"remote","status":"failed","output":null,"error":{"message":"denied"}},
+        {"id":"cu","type":"computer_call","status":"completed","call_id":"call_1","action":{"type":"screenshot"}},
+        {"id":"sh","type":"shell_call","status":"completed","call_id":"call_2","action":{"commands":["pwd"]}},
+        message("done")
+    ]));
+    compare_output(Route::Codex, false, reply, "code_interpreter_call").await;
 }

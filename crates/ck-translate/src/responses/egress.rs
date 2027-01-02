@@ -15,7 +15,7 @@ mod ids;
 mod item;
 mod media;
 mod reasoning;
-mod search;
+pub(super) mod search;
 
 /// An event and the output item it belongs to, with that item's native index. `node` and `x` are
 /// the event's: in the response document once absorbed, in its own for a piece ([`Egress::piece`]).
@@ -134,7 +134,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             e.bytes(b"}\n\n")
         })?)
     }
-    fn process(
+    pub(super) fn process(
         &mut self,
         owner: &mut Writer,
         kind: Kind,
@@ -592,7 +592,7 @@ fn restore_originals(doc: &mut Document, x: usize, target: usize) -> Result<()> 
 }
 
 /// Whether the record whose `x_ck` is `x` comes from a Responses upstream.
-fn native(event: &Document, x: usize) -> Result<bool> {
+pub(super) fn native(event: &Document, x: usize) -> Result<bool> {
     match event.member(x, "source")? {
         Some(source) => is(event, source, "protocol", "responses"),
         None => Ok(false),
