@@ -154,6 +154,8 @@ pub struct Acquired {
 pub struct Unavailable {
     /// Every eligible member is in a quota cooldown: answer like a model cooldown.
     pub cooldown: bool,
+    /// Every eligible member is blocked only because the upstream does not offer its model.
+    pub model_unsupported: bool,
     /// The shortest wait among them.
     pub wait: Option<Duration>,
     /// The failure that blocks longest, else the one whose cooldown ended last.
@@ -215,6 +217,7 @@ impl Upstream {
         let s = &inner.state;
         Unavailable {
             cooldown: !eligible.is_empty() && eligible.iter().all(|m| s.quota_cooling(m.id(), m.model(), now)),
+            model_unsupported: !eligible.is_empty() && eligible.iter().all(|m| s.held_for_model_only(*m, now)),
             wait: eligible.iter().filter_map(|m| s.wait(m.id(), m.model(), now)).min(),
             cause: s.cause(eligible, now).map(|c| c.error.clone()),
         }

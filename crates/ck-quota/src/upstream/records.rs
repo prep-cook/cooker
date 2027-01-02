@@ -17,6 +17,8 @@ pub struct Record {
     /// Keep the rule's decision rather than rematching the error against later rules.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_unsupported: bool,
     /// A short rate limit and a challenge also set `quota.exceeded` but cannot authorize payment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_exhausted: bool,

@@ -387,6 +387,7 @@ impl State {
                 // A model further along its own escalation keeps its count.
                 state.trust.window = window;
                 state.quota = true;
+                state.model_unsupported = false;
                 state.credential = true;
                 state.level = level;
                 state.quota_kind = Some(QuotaKind {
@@ -475,6 +476,7 @@ fn failure_entry(
         status: error.status,
         forced: error.action.force_cooldown,
         quota,
+        model_unsupported: error.model_support && !error.credential_scoped,
         error: error.text.clone(),
         since: SystemTime::now(),
         credential: false,

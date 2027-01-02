@@ -49,6 +49,20 @@ impl State {
             .any(|entry| entry.until(now).is_some() && entry.quota_kind.is_some())
     }
 
+    pub(crate) fn held_for_model_only(&self, member: &dyn Member, now: Instant) -> bool {
+        let mut active = self
+            .cooldowns_for(member.id(), member.model())
+            .filter(|entry| entry.until(now).is_some())
+            .peekable();
+        !self.tokens_rejected(member)
+            && active.peek().is_some()
+            && active.all(|entry| {
+                entry.model_unsupported
+                    && entry.quota_block(now).is_none()
+                    && entry.trust.probe.is_none_or(|end| end <= now)
+            })
+    }
+
     pub fn quota_exhausted(&self, cid: &str, model: &str, now: Instant) -> bool {
         self.cooldowns_for(cid, model)
             .filter_map(|entry| entry.quota_block(now))
@@ -233,6 +247,7 @@ impl State {
                     auth_id: cid.to_owned(),
                     model: model.clone(),
                     forced: state.forced,
+                    model_unsupported: state.model_unsupported,
                     quota_exhausted,
                     next_retry_after: Some(at),
                     quota: if state.quota {
@@ -381,6 +396,7 @@ fn restored_entry(record: &Record, deadline: Instant, trust: Trust, wall: System
         status,
         forced: record.forced,
         quota: record.quota.exceeded,
+        model_unsupported: record.model_unsupported,
         error: if error.message.is_empty() {
             record.reason.clone()
         } else {

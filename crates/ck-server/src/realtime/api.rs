@@ -405,7 +405,11 @@ struct Rejection {
 
 impl Rejection {
     fn render(self) -> Response {
-        let mut response = live_error(self.status, &self.text);
+        let mut response = if self.status == 404 {
+            crate::inference::errors::openai(&crate::inference::dispatch::Failure::ModelNotFound(self.text))
+        } else {
+            live_error(self.status, &self.text)
+        };
         if let Some(seconds) = self.retry_after {
             response
                 .headers_mut()
@@ -479,6 +483,11 @@ fn select_oauth(
 
 fn selection_error(error: AcquireError, provider: &str) -> Rejection {
     match error {
+        AcquireError::ModelNotFound(text) => Rejection {
+            status: 404,
+            text,
+            retry_after: None,
+        },
         AcquireError::Unavailable { retry_after: None, .. } => Rejection {
             status: 503,
             text: "auth_not_found: no auth available".into(),

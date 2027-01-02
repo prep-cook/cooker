@@ -84,6 +84,24 @@ pub enum AcquireError {
     },
     /// Every eligible candidate is quota-cooling for this model.
     Cooldown { wait: Duration, cause: Option<String> },
+    /// Every eligible candidate is held because its upstream does not offer the model.
+    ModelNotFound(String),
+}
+
+impl From<ck_quota::upstream::Unavailable> for AcquireError {
+    fn from(u: ck_quota::upstream::Unavailable) -> Self {
+        match u.cause {
+            cause if u.cooldown => Self::Cooldown {
+                wait: u.wait.unwrap_or_default(),
+                cause,
+            },
+            Some(cause) if u.model_unsupported => Self::ModelNotFound(cause),
+            cause => Self::Unavailable {
+                retry_after: u.wait,
+                cause,
+            },
+        }
+    }
 }
 
 /// The route of a request.

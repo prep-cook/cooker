@@ -35,6 +35,8 @@ pub enum Failure {
     Exec(ExecError),
     /// No provider registered the model (Go `getRequestDetails`).
     UnknownModel(String),
+    /// Every eligible upstream has already refused the model.
+    ModelNotFound(String),
     /// An image-only model on a non-image route.
     ImageOnly(String),
     /// A speech-only model on a non-speech route (Go `validateSpeechOnlyModel`).
@@ -67,6 +69,7 @@ impl Failure {
             | Failure::ImageOnly(_)
             | Failure::SpeechOnly(_)
             | Failure::TranscriptionOnly(_) => 400,
+            Failure::ModelNotFound(_) => 404,
             Failure::Unavailable { .. } => 503,
             Failure::Cooldown { .. } => 429,
         }
@@ -76,6 +79,7 @@ impl Failure {
     pub fn text(&self) -> String {
         match self {
             Failure::Exec(e) => classify::error_text(e),
+            Failure::ModelNotFound(text) => model_not_found_text(text),
             Failure::UnknownModel(model) => {
                 let message = gojson::sjson_string(&format!("unknown provider for model {model}"));
                 // No `type`: each client's envelope names it after the status.
@@ -154,6 +158,26 @@ impl Failure {
             _ => None,
         }
     }
+}
+
+fn model_not_found_text(text: &str) -> String {
+    use serde_json::{Value, json};
+
+    let mut body: Value = serde_json::from_str(text).unwrap_or_default();
+    if let Some(error) = body.get_mut("error").and_then(Value::as_object_mut)
+        && error.get("message").is_some_and(Value::is_string)
+    {
+        if error.get("code").is_none_or(Value::is_null) {
+            error.insert("code".into(), "model_not_found".into());
+        }
+        return body.to_string();
+    }
+    let message = body
+        .get("message")
+        .or_else(|| body.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or(text);
+    json!({"error": {"message": message, "code": "model_not_found"}}).to_string()
 }
 
 /// Go `enrichAuthSelectionError`: a selection error's `code: message` text with the
