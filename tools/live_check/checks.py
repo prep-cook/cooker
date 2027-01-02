@@ -313,9 +313,10 @@ NEXT = wire.user("Add 1 to the answer you just gave. Reply with the number only.
 
 
 def replay_number(text, turn):
-    number = text.strip().removesuffix(".")
-    require(re.fullmatch(r"[+-]?[0-9]+", number), f"{turn} did not return an integer: {text}")
-    return int(number)
+    # Some models write their calculation first; the answer is the last number.
+    numbers = re.findall(r"[+-]?[0-9][0-9,]*", text)
+    require(numbers, f"{turn} did not return an integer: {text}")
+    return int(numbers[-1].replace(",", ""))
 
 
 def check_replay_answer(text, expected):
@@ -417,6 +418,8 @@ def search(probe):
         else:
             searches += 1
     text = wire.response_text(reply)
-    require(searches + len(queries) >= 1, f"no completed web search: {text}")
+    if not searches and not queries:
+        probe.allow_exception("no-search")
+        raise CheckError(f"no completed web search: {text}")
     versions = re.findall(r"\b[0-9]+\.[0-9]+(?:\.[0-9]+)?\b", text)
     require(len(set(versions)) >= 2, f"search answer did not report both versions: {text}")

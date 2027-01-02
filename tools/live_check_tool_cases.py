@@ -132,6 +132,9 @@ class ToolCases:
                 run, _ = self.run_probe("--models", TEXT, "--only", "search", fault=fault)
                 self.assertEqual(run.returncode, status, run.stdout + run.stderr)
                 self.assertIn("search=ok" if not status else "no completed web search", run.stdout)
+        run, _ = self.run_probe("--models", "k3,deepseek-flash", "--only", "search", fault="no-search",
+                                rows=[{"id": "k3"}, {"id": "deepseek-flash"}])
+        self.assertEqual(run.stdout.count("search=n/a"), 2, run.stdout + run.stderr)
 
     def test_streamed_tools_distinguish_declined_broken_and_wrong_calls(self):
         details = {"bad-json": "invalid response shape or encoding", "wrong-tool": "wrong function or arguments",

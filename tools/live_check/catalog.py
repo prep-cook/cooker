@@ -20,6 +20,7 @@ FAMILIES = (
     (r"gpt-[0-9]{1,3}[a-z]?|o[1-9]", None, "openai"),
     (r"claude-(?:opus|sonnet|haiku)|claude", None, "anthropic"),
     (r"gemini-[0-9]{1,3}|gemini|imagen", None, "google"),
+    (r"k[0-9]+", "kimi", None),
     (r"deepseek|qwen|kimi|minimax|muse|glm|llama|mistral", None, None),
 )
 
@@ -30,8 +31,9 @@ EXCEPTIONS = (
     (rf"(?!(?:{SIGNED_THINKING})$).+", (*REPLAY_CHECKS, "messages-tools"), "no-opaque",
      "this family does not expose replayable thinking"),
     (r"gpt-[0-9]+[a-z]?|o[1-9]|codex", ("count",), "no-count", "this sign-in has no token-counting endpoint"),
-    (r"gemini(?:-[0-9]+)?|muse|deepseek", ("count",), "no-count", "this account has no token-counting endpoint"),
+    (r"gemini(?:-[0-9]+)?|muse|deepseek|kimi", ("count",), "no-count", "this account has no token-counting endpoint"),
     (r"grok-4\.5(?:[-.].*)?", ("vision",), "wrong-color", "this model does not receive images on the sign-in route"),
+    (r"deepseek|kimi", ("search",), "no-search", "the provider ignores the web search tool"),
     (r".*", ("speech",), "no-transcriber", "no transcription model is listed"),
     (r"realtime", ("realtime",), "realtime-stub", "the upstream rejects direct Realtime WebSockets"),
     (r".*", ("compact-endpoint",), "unsupported", "the provider does not implement the compact endpoint"),
