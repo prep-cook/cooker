@@ -17,6 +17,7 @@ use crate::codex_request::{
     normalize_tool_schemas, provider_session_uuid, sanitize_reasoning, siwc_body,
 };
 use crate::codex_upload::{Upload, configuration_update, text};
+use crate::signature::{Provider, provider_from_model_name};
 
 /// What the Codex body rules read besides the body they shape. The executor (`codex_exec`)
 /// takes it from its attempt and request handle, with the facts of its own encoded upload,
@@ -124,6 +125,7 @@ pub(crate) fn shape_body(
     let model = model.as_str();
     let is_compat = settings.is_compat(inbound);
     let headers = inbound.headers;
+    let openai = openai_itself(view.siwc, view.api_key, view.base_url);
     // Sign in with ChatGPT deletes the cap, except on WebSocket turns ([`siwc_body`]).
     let drops_cap = view.siwc && call != Call::Websocket;
     body.top(text(|body| call_rules(body, call, model, drops_cap)));
@@ -139,7 +141,7 @@ pub(crate) fn shape_body(
             let keep_effort = crate::thinking::has_thinking_suffix(inbound.model);
             siwc_rules(&mut body, call, explicit, keep_effort);
         }
-    } else if openai_itself(view.siwc, view.api_key, view.base_url) && !inbound.native() {
+    } else if openai && !inbound.native() {
         // The ChatGPT backend needs the field. A relay turns an empty one into an empty system
         // message, which some models refuse.
         body.top(|mut body| {
@@ -165,8 +167,11 @@ pub(crate) fn shape_body(
         };
         normalize_tool_schemas(body)
     }));
-    if openai_itself(view.siwc, view.api_key, view.base_url) {
+    if openai {
         crate::codex_upload::audio_as_data_url(&mut body);
+    } else if provider_from_model_name(model) != Provider::Gpt {
+        // Behind a relay, only OpenAI's own models know the developer role.
+        crate::codex_upload::developer_as_system(&mut body);
     }
     let optimized = optimize_client(&mut body, inbound, settings, is_compat);
     Shaped {
@@ -461,10 +466,11 @@ mod tests {
     }
 
     fn send(view: &View<'_>, settings: &Settings, call: Call, body: &Value) -> Value {
+        let model = body["model"].as_str().unwrap_or("gpt-5");
         let body = body.to_string();
         let inbound = Inbound {
-            model: "gpt-5",
-            requested_model: "gpt-5",
+            model,
+            requested_model: "gpt-alias",
             source: Format::OpenAIResponse,
             client_body: ClientBody::Whole(body.as_bytes()),
             headers: &http::HeaderMap::new(),
@@ -478,7 +484,8 @@ mod tests {
             derived_session: None,
             principal: "test",
         };
-        let upload = super::Upload::park(body.clone().into_bytes());
+        let mut upload = super::Upload::park(body.clone().into_bytes());
+        crate::codex_upload::require(&mut upload);
         let shaped = shape_body(&inbound, view, settings, call, upload, body.as_bytes().to_vec());
         let sent = crate::codex_upload::utf8(shaped.body.join());
         let sent = shaped.finalize.finish(&inbound, settings, sent).unwrap();
@@ -486,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_gets_no_instructions_the_client_left_out() {
+    fn a_relay_gets_no_empty_instructions_and_other_makers_models_no_developer_role() {
         let config = ck_config::Config::parse("{}").unwrap();
         let [account, key] = credentials();
         let at = |base: &str| {
@@ -516,6 +523,13 @@ mod tests {
                     &json!({"input": "hi", "instructions": "Be brief."}),
                 );
                 assert_eq!(sent["instructions"], "Be brief.", "{call:?}: {sent}");
+                for (model, other) in [("gpt-5", false), ("k3(high)", true), ("kimi/k3", true), ("glm-5", true)] {
+                    let input = ["system", "developer", "user"].map(|role| json!({"role": role, "content": "a"}));
+                    let sent = send(&view, &settings, call, &json!({"model": model, "input": input}));
+                    let role = if other && !filled { "system" } else { "developer" };
+                    let roles = [0, 1, 2].map(|i| sent["input"][i]["role"].as_str().unwrap());
+                    assert_eq!(roles, [role, role, "user"], "{call:?}, {model}, {}", view.base_url);
+                }
             }
         }
     }

@@ -47,7 +47,7 @@ fn normalize_input_and_tools(upload: &mut Upload) {
         delete_fields(&mut raw, &["context_management"]);
         raw
     });
-    upload.items(system_role_to_developer);
+    upload.items(|raw| rename_role(raw, b"system", r#""developer""#));
     upload.top(normalize_builtin_tools);
 }
 
@@ -211,22 +211,27 @@ fn input_audio_as_data_url(raw: Vec<u8>) -> Vec<u8> {
     })
 }
 
+/// Writes the developer messages of `upload` as system messages.
+pub(crate) fn developer_as_system(upload: &mut Upload) {
+    upload.items(|raw| rename_role(raw, b"developer", r#""system""#));
+}
+
 /// convertSystemRoleToDeveloper. Go re-marshals the input through `[]json.RawMessage`,
 /// which compacts every item and HTML-escapes it, and gives up if any item is invalid.
-fn system_role_to_developer(mut raw: Vec<u8>) -> Vec<u8> {
+fn rename_role(mut raw: Vec<u8>, from: &[u8], to: &str) -> Vec<u8> {
     let input = gj::get(&raw, "input");
     if !input.is_array() {
         return raw;
     }
     let items = input.array();
-    let system = |item: &gj::Res<'_>| item.is_object() && &*item.get("role").bytes() == b"system";
-    if !items.iter().any(system) {
+    let named = |item: &gj::Res<'_>| item.is_object() && &*item.get("role").bytes() == from;
+    if !items.iter().any(named) {
         return raw;
     }
     let mut rebuilt = Vec::with_capacity(items.len());
     for item in &items {
         let mut item_raw = Cow::Borrowed(item.raw());
-        if system(item) && !gj::set_raw(item_raw.to_mut(), "role", r#""developer""#) {
+        if named(item) && !gj::set_raw(item_raw.to_mut(), "role", to) {
             return raw;
         }
         if !gj::valid(&item_raw) {
