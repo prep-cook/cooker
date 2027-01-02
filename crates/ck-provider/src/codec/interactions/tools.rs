@@ -87,7 +87,12 @@ pub(super) fn identities(descriptors: &[tools::Descriptor<'_>], antigravity: boo
         .collect()
 }
 
-pub(super) fn write(descriptors: &[tools::Descriptor<'_>], antigravity: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn write(
+    descriptors: &[tools::Descriptor<'_>],
+    antigravity: bool,
+    search: bool,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
     let mut first = true;
     for d in descriptors {
         let wire = wire_name(utf8(&d.name)?, antigravity);
@@ -121,7 +126,15 @@ pub(super) fn write(descriptors: &[tools::Descriptor<'_>], antigravity: bool, e:
         }
         e.bytes(b"}")?;
     }
-    if !first {
+    finish(first, search, e)
+}
+
+pub(super) fn finish(first: bool, search: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+    if search {
+        e.bytes(if first { b",\"tools\":[" } else { b"," })?;
+        e.bytes(br#"{"type":"google_search"}"#)?;
+    }
+    if !first || search {
         e.bytes(b"]")?;
     }
     Ok(())

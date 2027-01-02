@@ -399,10 +399,7 @@ pub(super) fn tools(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Result<()> {
             e.bytes(b"}")?;
         }
     }
-    if !first {
-        e.bytes(b"]")?;
-    }
-    Ok(())
+    super::declarations::finish(first, ctx.search, e)
 }
 
 fn gemini_tools(

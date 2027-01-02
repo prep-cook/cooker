@@ -160,9 +160,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             Kind::Annotation if self.foreign && !search::messages_citation(&incoming, x)? => {
                 return self.unsupported(owner, output);
             }
-            // These come with every piece from some providers, and leave the strings alone.
             Kind::UrlContext | Kind::Operation => return self.unsupported(owner, output),
-            Kind::Grounding | Kind::CodeExecution if !native(&incoming, x)? => return self.unsupported(owner, output),
+            Kind::Grounding if !native(&incoming, x)? => return self.grounding(owner, &incoming, x, output),
+            Kind::CodeExecution if !native(&incoming, x)? => return self.unsupported(owner, output),
             // Any other record may read, move or replace a string.
             _ => self.strings.complete(owner, &mut self.document)?,
         }

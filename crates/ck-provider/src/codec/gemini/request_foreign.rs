@@ -11,7 +11,7 @@ use crate::codec::{
 };
 use crate::signature::{MAX_GEMINI_THOUGHT_SIGNATURE_LEN, is_recognized_gemini_signature};
 
-/// Tool types a provider runs itself; Gemini has no form for them, so they leave the list.
+/// Hosted declarations are not client functions. Search is handled separately.
 const HOSTED: &[&str] = &[
     "web_search",
     "web_fetch",
@@ -41,7 +41,7 @@ fn source(doc: &Document, protocol: &str) -> Result<bool> {
     doc.member(doc.root(), "x_ck")?
         .map_or(Ok(false), |x| is(doc, x, "original_protocol", protocol))
 }
-fn starts_with(doc: &Document, node: usize, prefix: &str) -> Result<bool> {
+pub(super) fn starts_with(doc: &Document, node: usize, prefix: &str) -> Result<bool> {
     let mut chars = doc.chars(node)?;
     for c in prefix.chars() {
         if chars.next_scalar()? != Some(c) {
@@ -132,11 +132,14 @@ fn signs_call(doc: &Document, message: usize) -> Result<bool> {
     Ok(false)
 }
 pub(super) fn has_calls(doc: &Document, message: usize) -> Result<bool> {
-    let calls = doc.member(message, "tool_calls")?;
-    Ok(calls
-        .map(|c| doc.node(c))
-        .transpose()?
-        .is_some_and(|c| c.first.is_some()))
+    if let Some(calls) = doc.member(message, "tool_calls")? {
+        for call in doc.children(calls)? {
+            if !super::request_search::call(doc, call)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 /// Whether `message` has no call, no signature and no content but empty text.
 pub(super) fn empty(doc: &Document, message: usize) -> Result<bool> {
@@ -221,6 +224,9 @@ fn unsent(doc: &Document, part: usize) -> Result<bool> {
         if is(doc, part, "type", kind)? {
             return Ok(super::origin(doc, part, "signature")?.is_none());
         }
+    }
+    if is(doc, part, "type", "tool_result")? && super::request_search::result(doc, part)? {
+        return Ok(true);
     }
     if is(doc, part, "type", "opaque")? && is(doc, part, "protocol", "responses")? {
         let item = doc.required(part, "value")?;
@@ -455,18 +461,7 @@ fn declared(doc: &Document, choice: usize, client: &ClientTools, functions: &Str
     Ok(!custom && functions.find(doc, name, 0, usize::MAX)?.next().transpose()?.is_some())
 }
 fn declares_functions(doc: &Document, client: &ClientTools) -> Result<bool> {
-    if !client.is_empty() {
-        return Ok(true);
-    }
-    let Some(tools) = doc.member(doc.root(), "tools")? else {
-        return Ok(false);
-    };
-    for tool in doc.children(tools)? {
-        if is(doc, tool, "type", "function")? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(!client.is_empty() || super::request_search::functions(doc)?)
 }
 /// Whether every tool of another protocol's request left the list, so neither the list nor a
 /// choice among it is written.

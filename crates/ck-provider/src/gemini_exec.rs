@@ -83,7 +83,10 @@ impl Execute for GeminiExecutor {
         let ingress = if summary {
             ingress.with_summary(call.base_model.clone(), mode)
         } else {
-            ingress.with_tools(ClientTools::of(request.validated().view().document).map_err(encoding)?)
+            ingress.with_tools(
+                ClientTools::of(request.validated().view().document).map_err(encoding)?,
+                call.foreign(),
+            )
         };
         let method = if stream && !summary {
             Method::StreamGenerate
@@ -252,6 +255,10 @@ impl<'r> Call<'r> {
 
     pub(crate) fn request(&self) -> &'r Request<'r> {
         self.request
+    }
+
+    pub(crate) fn foreign(&self) -> bool {
+        self.source != Format::Gemini.as_str()
     }
 
     pub(crate) fn google_key_headers(&self) -> GoHeaders {

@@ -238,7 +238,10 @@ fn tools_gemini_cannot_honour_are_refused() {
         "tools":[{"type":"web_search_20250305","name":"web_search"}],"tool_choice":{"type":"tool","name":"web_search"}});
     assert!(matches!(claude(&forced), Err(codec::Error::Unsupported)));
     let only = codex(&input(json!([search]), json!("auto"))).unwrap();
-    assert_eq!(only, json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}));
+    assert_eq!(
+        only,
+        json!({"tools":[{"googleSearch":{}}],"contents":[{"role":"user","parts":[{"text":"hi"}]}]})
+    );
     let allowed = json!({"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"f"}]});
     let out = codex(&input(json!([function]), allowed)).unwrap();
     assert_eq!(
@@ -443,4 +446,36 @@ fn only_a_model_turn_gets_a_replayed_message_signature() {
         "input":[message("developer"), message("user"), message("developer")]});
     let got = codex(&input).unwrap().to_string();
     assert!(!got.contains("thoughtSignature"), "{got}");
+}
+
+#[test]
+fn gemini_search_declarations_and_restrictions() {
+    let tools = json!([{"googleSearch":{}}]);
+    let responses = |tool: Value| codex(&json!({"model":"m","input":"hi","tools":[tool]})).unwrap();
+    for kind in [
+        "web_search",
+        "web_search_preview",
+        "web_search_preview_2025_03_11",
+        "web_search_2025_08_26",
+    ] {
+        let sent = responses(
+            json!({"type":kind,"search_context_size":"high","user_location":{"type":"approximate","city":"Paris"}}),
+        );
+        assert_eq!(sent["tools"], tools);
+    }
+    for restricted in [
+        json!({"external_web_access":false}),
+        json!({"filters":{"allowed_domains":["example.invalid"]}}),
+        json!({"filters":{"blocked_domains":["example.invalid"]}}),
+    ] {
+        let mut tool = restricted;
+        tool["type"] = json!("web_search");
+        assert!(responses(tool).get("tools").is_none());
+    }
+    let chat = json!({"model":"m","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"tool_choice":"none"});
+    assert!(openai(&chat).unwrap().get("tools").is_none());
+    let mut request = json!({"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search_20250305","name":"web_search","blocked_domains":["example.invalid"]}]});
+    assert!(claude(&request).unwrap().get("tools").is_none());
+    request["tools"][0]["blocked_domains"] = json!([]);
+    assert_eq!(claude(&request).unwrap()["tools"], tools);
 }

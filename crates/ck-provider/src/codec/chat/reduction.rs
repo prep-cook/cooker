@@ -140,7 +140,7 @@ impl Reduction {
                 doc.remove(root, "x_ck")?;
                 lost = !super::provenance::restore(&mut doc, x)?;
                 self.project_tools(&mut doc, x)?;
-                self.parts.count(&doc, x)?;
+                self.parts.count(owner, &doc, x)?;
                 Some(doc)
             }
             Kind::ToolStart => self.project_tool_start(owner, &doc, x)?,
@@ -148,6 +148,7 @@ impl Reduction {
             Kind::Opaque | Kind::MediaStart | Kind::Data | Kind::MediaTranscript | Kind::MediaEnd => {
                 self.project_media(owner, kind, doc, x)?
             }
+            Kind::Grounding => self.project_grounding(owner, &doc, x)?,
             Kind::Annotation => self.project_annotation(owner, doc, x)?,
             Kind::BlockEnd => self.finish_citations(owner, &doc, x)?,
             _ => None,

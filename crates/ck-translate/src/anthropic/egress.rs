@@ -70,6 +70,7 @@ pub struct Egress {
     texts: Index,
     text_lists: Table<TextList>,
     server_tools: Table<search::ServerTool>,
+    grounding: Option<Document>,
     usage: Option<Document>,
     finish: Option<Document>,
     start_origin: Option<Document>,
@@ -115,6 +116,7 @@ impl Egress {
             texts: Index::new(owner)?,
             text_lists: Table::new(owner)?,
             server_tools: Table::new(owner)?,
+            grounding: None,
             usage: None,
             finish: None,
             start_origin: None,
@@ -268,6 +270,7 @@ impl Egress {
             Kind::ReasoningSignature => self.signature(owner, doc, kind, choice, output)?,
             Kind::ToolResult if from(&doc, x, "anthropic")? => self.tool_result(owner, doc, output)?,
             Kind::ReasoningRedacted => self.redacted(owner, doc, output)?,
+            Kind::Grounding if from(&doc, x, "gemini")? => self.grounding(owner, &doc, x, output)?,
             Kind::Annotation => self.annotation(owner, doc, kind, choice, output)?,
             Kind::ToolEnd => self.tool_end(owner, doc, output)?,
             Kind::BlockEnd if self.reasoning_block(&doc, x)?.is_some() => {}
@@ -288,7 +291,10 @@ impl Egress {
                 self.count = Some(doc);
             }
             Kind::Opaque => self.opaque(owner, doc, kind, choice, output)?,
-            Kind::Done => self.done(owner, doc, output)?,
+            Kind::Done => {
+                self.finish_grounding(owner, output)?;
+                self.done(owner, doc, output)?;
+            }
             Kind::Error | Kind::Cancelled => self.error(owner, &doc, output)?,
             _ => self.drop_event(kind, choice, "event has no Anthropic response carrier"),
         }

@@ -2,17 +2,12 @@
 use super::{is, member};
 use crate::codec::{
     Error, Result,
-    client_tools::kind_is,
     document::{Document, Value},
     encode::Encoder,
+    search::request::{chat_options, domain_fields, live},
 };
 
-pub(super) fn kind(doc: &Document, node: usize) -> Result<bool> {
-    Ok(is(doc, node, "type", "web_search")?
-        || is(doc, node, "type", "web_search_preview")?
-        || is(doc, node, "type", "web_search_preview_2025_03_11")?
-        || is(doc, node, "type", "web_search_2025_08_26")?)
-}
+pub(super) use crate::codec::search::request::kind;
 
 /// The options object, if the client requested a live search the destination can run.
 pub(super) fn options(doc: &Document, enabled: bool) -> Result<Option<usize>> {
@@ -22,22 +17,7 @@ pub(super) fn options(doc: &Document, enabled: bool) -> Result<Option<usize>> {
     let root = doc.root();
     let x = doc.required(root, "x_ck")?;
     if is(doc, x, "original_protocol", "chat")? {
-        // The only supported Chat allow-list requires one client function.
-        if let Some(choice) = doc.member(root, "tool_choice")?
-            && kind_is(doc, choice, "allowed_tools")?
-        {
-            return Ok(None);
-        }
-        for entry in doc.origins(root)? {
-            if is(doc, entry, "protocol", "chat")?
-                && is(doc, entry, "pointer", "/web_search_options")?
-                && let Some(options) = doc.member(entry, "value")?
-                && matches!(doc.node(options)?.value, Value::Object)
-            {
-                return Ok(Some(options));
-            }
-        }
-        return Ok(None);
+        return chat_options(doc);
     }
     let Some(tools) = doc.member(x, "tools")? else {
         return Ok(None);
@@ -61,34 +41,9 @@ pub(super) fn options(doc: &Document, enabled: bool) -> Result<Option<usize>> {
     Ok(None)
 }
 
-// A cached-only search must not silently become an external request.
 fn live_search(doc: &Document, entry: usize) -> Result<Option<usize>> {
     let tool = doc.required(entry, "declaration")?;
-    if !kind(doc, tool)? {
-        return Ok(None);
-    }
-    if let Some(access) = doc.member(tool, "external_web_access")?
-        && !matches!(doc.node(access)?.value, Value::Bool(true))
-    {
-        return Ok(None);
-    }
-    Ok(Some(tool))
-}
-
-fn domain_fields(doc: &Document, options: usize) -> Result<[Option<usize>; 4]> {
-    let optional = |parent, key: &str| -> Result<Option<usize>> {
-        Ok(match doc.member(parent, key)? {
-            Some(node) if matches!(doc.node(node)?.value, Value::Null) => None,
-            value => value,
-        })
-    };
-    let filters = optional(options, "filters")?.unwrap_or(options);
-    Ok([
-        optional(filters, "allowed_domains")?,
-        doc.member(filters, "blocked_domains")?,
-        doc.member(options, "excludeDomains")?,
-        doc.member(options, "exclude_domains")?,
-    ])
+    Ok((kind(doc, tool)? && live(doc, tool)?).then_some(tool))
 }
 
 fn domains(doc: &Document, [allowed, blocked, camel, snake]: [Option<usize>; 4]) -> Result<[Option<usize>; 2]> {

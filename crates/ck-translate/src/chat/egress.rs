@@ -114,6 +114,7 @@ impl Egress {
             | Kind::MediaTranscript
             | Kind::MediaEnd
             | Kind::BlockEnd
+            | Kind::Grounding
             | Kind::Annotation => self.deliver_projection(owner, kind, doc, x, &mut output)?,
             Kind::Opaque => self.deliver_opaque(owner, doc, x, &mut output)?,
             Kind::Done => self.deliver_done(owner, &doc, x, &mut output)?,

@@ -40,8 +40,12 @@ pub(super) fn write(view: RequestView<'_>, e: &mut Encoder<'_, '_>) -> Result<()
     })?;
     let native = super::request_schema::native(doc)?;
     config(doc, x, native, e)?;
-    tool_declarations(doc, x, &tools, e)?;
-    tool_config(doc, native, &tools, e)?;
+    if super::request_search::selected(doc, !tools.is_empty())? {
+        e.bytes(br#","tools":[{"googleSearch":{}}]"#)?;
+    } else {
+        tool_declarations(doc, x, &tools, e)?;
+        tool_config(doc, native, &tools, e)?;
+    }
     if !wrapper {
         originals(doc, root, None, e)?;
     }
@@ -395,7 +399,7 @@ fn write_parts(
     }
     if let Some(calls) = calls {
         for call in doc.children(calls)? {
-            if super::origin(doc, call, "part")?.is_some() {
+            if super::origin(doc, call, "part")?.is_some() || super::request_search::call(doc, call)? {
                 continue;
             }
             comma(first, e)?;

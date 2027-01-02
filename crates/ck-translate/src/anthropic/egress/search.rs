@@ -1,5 +1,6 @@
 use super::*;
 use ck_provider::codec::anthropic::search::{location, result};
+use ck_provider::codec::gemini::grounding::Grounding;
 
 pub(super) struct ServerTool {
     id: LocalId,
@@ -79,10 +80,80 @@ impl Egress {
         let item = local(doc, doc.required(x, "item_id")?)?;
         let ids = doc.required(doc.required(x, "source")?, "ids")?;
         let id = text_member(doc, ids, "id")?;
+        self.search_blocks(
+            owner,
+            item,
+            id.map(|id| (doc, id)),
+            search.query()?,
+            search.sources()?,
+            output,
+        )
+    }
+
+    pub(super) fn grounding(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        x: usize,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let Some(web) = Grounding::read(owner, doc, x)? else {
+            return Ok(());
+        };
+        // The metadata usually arrives before the last text block closes. Its citations
+        // belong to that block, but server tool blocks must not interrupt it.
+        self.grounding = Some(web.action(owner)?);
+        let Some(index) = self.blocks.iter().rposition(|b| b.text == Some("text") && b.started) else {
+            return Ok(());
+        };
+        for citation in web.citations.iter() {
+            let location = mapped(owner, |e| {
+                location(
+                    e,
+                    |e| write_text(doc, citation.text, e),
+                    |e| doc.write(citation.page.title, e),
+                    |e| doc.write(citation.page.url, e),
+                    Some(""),
+                )
+            })?;
+            self.citation(owner, &location, location.root(), index, None, output)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_grounding(
+        &mut self,
+        owner: &mut Writer,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(action) = self.grounding.take() {
+            let query = action.member(action.root(), "query")?.map(|q| (&action, q));
+            let sources = action.required(action.root(), "sources")?;
+            self.search_blocks(
+                owner,
+                LocalId::new("search")?,
+                None,
+                query,
+                Some((&action, sources)),
+                output,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn search_blocks(
+        &mut self,
+        owner: &mut Writer,
+        item: LocalId,
+        id: Option<(&Document, usize)>,
+        query: Option<(&Document, usize)>,
+        sources: Option<(&Document, usize)>,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
         let stream = self.identity.stream_id;
         let write_id = |e: &mut Encoder<'_, '_>| {
             e.bytes(b"\"srvtoolu_")?;
-            if let Some(id) = id {
+            if let Some((doc, id)) = id {
                 write_chars(doc, id, 0, u64::MAX, e)?;
             } else {
                 e.bytes(stream.as_str().as_bytes())?;
@@ -91,7 +162,6 @@ impl Egress {
             }
             e.bytes(b"\"")
         };
-        let query = search.query()?;
         let body = mapped(owner, |e| {
             e.bytes(b"{\"type\":\"server_tool_use\",\"id\":")?;
             write_id(e)?;
@@ -111,7 +181,6 @@ impl Egress {
             })?)?;
         }
         self.close_block(owner, index, None, output)?;
-        let sources = search.sources()?;
         let body = mapped(owner, |e| {
             e.bytes(b"{\"type\":\"web_search_tool_result\",\"tool_use_id\":")?;
             write_id(e)?;

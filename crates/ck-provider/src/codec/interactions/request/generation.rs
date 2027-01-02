@@ -83,7 +83,9 @@ pub(super) fn generation_config(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Resul
     if ctx.src == Source::Gemini {
         gemini_modalities(doc, root, &mut g, e)?;
     }
-    if let Some(tool_choice) = choice::read(doc, ctx.src)? {
+    if !ctx.search
+        && let Some(tool_choice) = choice::read(doc, ctx.src)?
+    {
         g.key("tool_choice", e)?;
         tool_choice.write(ctx, e)?;
     }

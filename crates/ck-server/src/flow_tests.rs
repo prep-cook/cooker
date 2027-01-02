@@ -248,6 +248,8 @@ mod early_failure;
 mod error_events;
 #[path = "flow_tests/gemini_compaction.rs"]
 mod gemini_compaction;
+#[path = "flow_tests/gemini_search.rs"]
+mod gemini_search;
 #[path = "flow_tests/image_prices.rs"]
 mod image_prices;
 #[path = "flow_tests/key_policy.rs"]

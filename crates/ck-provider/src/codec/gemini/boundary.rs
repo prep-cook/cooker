@@ -1,10 +1,12 @@
 //! Gemini generation and count boundaries over the canonical inference stream.
 
+pub mod grounding;
 pub mod request;
 pub mod request_content;
 mod request_encode;
 mod request_foreign;
 pub mod request_schema;
+pub(in crate::codec) mod request_search;
 
 pub mod response;
 

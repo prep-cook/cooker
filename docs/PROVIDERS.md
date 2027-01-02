@@ -95,6 +95,10 @@ An entry holds what its keys share. For a field marked "both", a key in `keys` c
 | `rebuild-mid-system-message` | `claude` key | `true` rewrites system messages in the middle of a conversation. |
 | `native-tool-search` | `claude` key | `true` declares that the upstream supports Anthropic tool search. |
 
+Gemini models that support [Google Search](https://ai.google.dev/gemini-api/docs/google-search) accept hosted web search from Responses, Chat and Messages clients. This works with Gemini API keys, Vertex and the AI Studio relay. cooker sends `googleSearch` to `generateContent` and `google_search` to the Gemini Interactions API.
+
+Google Search needs a paid Gemini plan: with a free key Google answers such a request with 429. It cannot enforce domain lists or cached-only search, so cooker omits search for those requests, and it leaves out location and search context size. A request that also declares functions keeps its functions and goes without search.
+
 For hosted web search on an Anthropic-compatible endpoint, set `native-tool-search: true` on the Claude key. The model must also support web search. DeepSeek's own address needs no setting. Claude models on Vertex use the Vertex Chat relay, which does not translate hosted web search.
 
 A `models` entry has these fields.

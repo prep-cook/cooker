@@ -8,6 +8,8 @@
 
 #[path = "interactions/response.rs"]
 mod response;
+#[path = "interactions/search.rs"]
+mod search;
 mod support;
 
 use ck_provider::codec::event::Direction;
@@ -15,9 +17,7 @@ use ck_provider::codec::interactions::request::{Egress, InteractionsCapability};
 use ck_provider::codec::{ClientCapability, Operation, RequestEgress, RequestIngress};
 use serde_json::{Value, json};
 use support::{Streams, identity};
-
 const LIMIT: u64 = 1 << 22;
-
 const FILES: &[(&str, &str)] = &[
     ("openai", include_str!("fixtures/pairs/openai-interactions.json")),
     ("claude", include_str!("fixtures/pairs/claude-interactions.json")),
