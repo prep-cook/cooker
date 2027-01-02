@@ -46,15 +46,18 @@ pub(crate) const ANTIGRAVITY: &str = "antigravity";
 /// never writes a client's own member of this name.
 pub const PROVEN: &str = "_ck_proven";
 
+/// Chat's hints a Responses client may send too, where `destination` ignores them.
+fn ignored(destination: &str) -> &'static [&'static str] {
+    match destination {
+        "xai" => &["seed", "stop", "presence_penalty", "frequency_penalty", "logit_bias"],
+        _ => &[],
+    }
+}
+
 /// Canonical, snake_case and camelCase names refused by the xAI Responses transport.
-/// Refused rather than dropped, so that translation cannot silently discard a constraint.
+/// They ask for an answer xAI does not give; the hints in `ignored` are left out.
 pub const XAI_REFUSED_CONTROLS: &[(&str, &str, &str)] = &[
     ("n", "candidate_count", "candidateCount"),
-    ("seed", "seed", "seed"),
-    ("stop", "stop_sequences", "stopSequences"),
-    ("presence_penalty", "presence_penalty", "presencePenalty"),
-    ("frequency_penalty", "frequency_penalty", "frequencyPenalty"),
-    ("logit_bias", "logit_bias", "logitBias"),
     ("logprobs", "response_logprobs", "responseLogprobs"),
     ("web_search_options", "web_search_options", "webSearchOptions"),
 ];

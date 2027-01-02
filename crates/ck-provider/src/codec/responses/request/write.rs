@@ -113,7 +113,7 @@ pub(super) fn write_request_with_delta(
     if let Some(x) = doc.member(root, "x_ck")? {
         write_extensions(doc, x, destination, e)?;
     }
-    originals(doc, root, e, &[])?;
+    originals(doc, root, e, super::ignored(destination))?;
     if destination == "meta" {
         super::meta::write_extensions(doc, e)?;
     }
