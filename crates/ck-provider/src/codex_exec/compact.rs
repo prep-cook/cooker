@@ -1,6 +1,5 @@
-//! The native compact of a Codex source. An API key compacts at `/responses/compact`. ChatGPT
-//! no longer serves that path to a sign-in, so there it is a `/responses` turn that ends with a
-//! `compaction_trigger`; the client gets the same buffered answer.
+//! API keys try `/responses/compact` first. Sign-ins and the API-key fallback send a
+//! `compaction_trigger` to `/responses`. Both paths return a buffered answer.
 
 use super::*;
 use crate::codex_json::set_bool_if_different;
@@ -27,16 +26,30 @@ impl CodexExecutor {
         } else {
             (Call::NonStream, Ingress::compact_stream(response, identity, limit))
         };
-        let ingress = ingress.map_err(encoding)?;
+        let mut ingress = ingress.map_err(encoding)?;
         let mut body = shaped.compact(upload, &view, &settings)?;
-        if !view.api_key {
+        let mut triggered = !view.api_key;
+        if triggered {
             body.text = trigger_compaction(body.text);
         }
-        let upstream = self
-            .post_shaped(&view, &settings, &mut body, call, request)
-            .await
-            .map_err(crate::codex::compact_error)?;
-        let restored = if !view.api_key {
+        // Sending takes the text; the second way needs it as the payload rules left it.
+        let text = view.api_key.then(|| body.text.clone());
+        let mut answer = self.post_shaped(&view, &settings, &mut body, call, request).await;
+        // Relays have no such endpoint, and OpenAI's own fails for some models.
+        if let Err(error) = &answer
+            && error.upstream
+            && matches!(error.status, 404 | 405 | 500 | 501)
+            && let Some(text) = text
+        {
+            ingress = Ingress::compact_stream(response, identity, limit).map_err(encoding)?;
+            triggered = true;
+            body.text = trigger_compaction(text);
+            answer = self
+                .post_shaped(&view, &settings, &mut body, Call::NonStream, request)
+                .await;
+        }
+        let upstream = answer.map_err(crate::codex::compact_error)?;
+        let restored = if triggered {
             let backend = Backend::Codex {
                 model_level_cooling: settings.model_level_cooling,
             };
@@ -82,7 +95,7 @@ impl<'r> Shape<'r> {
     }
 }
 
-/// The compact upload goes through the generation endpoint on a sign-in, with one trigger last.
+/// The generation endpoint needs one trigger after the conversation.
 fn trigger_compaction(body: String) -> String {
     const TRIGGER: &[u8] = br#"{"type":"compaction_trigger"}"#;
     let mut body = set_bool_if_different(set_bool_if_different(body, "stream", true), "store", false).into_bytes();

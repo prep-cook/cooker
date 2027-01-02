@@ -59,26 +59,109 @@ async fn compact_goes_to_the_native_compact() {
     assert!(out.contains("secret"), "{out}");
 }
 
-/// A compact refusal never cools the model: a missing endpoint stops the request, another
-/// failure moves on, and authentication and quota are the credential's.
+/// A relay has no compact endpoint and OpenAI's own fails for some models; the same key then
+/// compacts with a trigger.
 #[tokio::test]
-async fn a_compact_refusal_leaves_the_model_alone() {
-    let limit = r#"{"error":{"type":"usage_limit_reached"}}"#;
-    for (status, answer, scope) in [
-        (404, r#"{"error":{"message":"no"}}"#, FailureScope::Request),
-        (405, "{}", FailureScope::Request),
-        (501, "{}", FailureScope::Request),
-        (500, "boom", FailureScope::Transport),
-        (503, "busy", FailureScope::Transport),
-        (401, "{}", FailureScope::Credential),
-        (429, limit, FailureScope::Credential),
+async fn compact_falls_back_to_a_trigger() {
+    let compact = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"compaction\",\"id\":\"cmp_1\",\"encrypted_content\":\"secret\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"total_tokens\":4}}}\n\n",
+    );
+    for (status, error) in [
+        (404, r#"{"detail":"Not Found","usage":{"input_tokens":99}}"#),
+        (405, "{}"),
+        (500, r#"{"error":{"message":"failed to finish compaction parser"}}"#),
+        (501, "{}"),
     ] {
-        let upstream = StreamUpstream::start([Reply::status(status, "application/json", answer)]).await;
+        let upstream =
+            StreamUpstream::start([Reply::status(status, "application/json", error), Reply::sse(compact)]).await;
+        let (streams, exchange) = (Streams::new(), exchange(&upstream));
+        let body = br#"{"model":"client-model","input":[{"role":"user","content":"hi"}]}"#;
+        let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Compact, body, 64).await;
+        let (outcome, published, mut stream) = finish(&streams, started.unwrap(), id).await;
+        outcome.unwrap();
+        assert_eq!(published.terminal, Some(Terminal::Done));
+        let captured = upstream.captured();
+        let [first, second] = captured.as_slice() else {
+            panic!("expected two requests after {status}");
+        };
+        assert_eq!(first.path, "/responses/compact");
+        assert_eq!(second.path, "/responses");
+        assert_eq!(first.header("authorization"), second.header("authorization"));
+        let mut expected = json_body(first);
+        expected["stream"] = serde_json::json!(true);
+        expected["store"] = serde_json::json!(false);
+        expected["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"type":"compaction_trigger"}));
+        assert_eq!(json_body(second), expected);
+        let out = egress_for(
+            &streams,
+            "responses",
+            &mut stream,
+            id,
+            BodyMode::Buffered,
+            Operation::Compact,
+        )
+        .await;
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out["output"][0]["encrypted_content"], "secret");
+        assert_eq!(out["usage"]["input_tokens"], 3);
+    }
+}
+
+/// A compact refusal never cools the model, also when both ways fail.
+#[tokio::test]
+async fn compact_returns_the_trigger_refusal_without_model_cooldown() {
+    use ck_provider::classify::skips_cooldown;
+
+    let upstream = StreamUpstream::start([
+        Reply::status(404, "application/json", r#"{"detail":"Not Found"}"#),
+        Reply::status(500, "application/json", r#"{"error":{"message":"trigger refused"}}"#),
+    ])
+    .await;
+    let (streams, exchange) = (Streams::new(), exchange(&upstream));
+    let body = br#"{"model":"client-model","input":"hi"}"#;
+    let (started, _, _request) = run(&streams, &exchange, "responses", Operation::Compact, body, 64).await;
+    let error = started.err().expect("the attempt fails");
+    assert_eq!((error.status, error.scope), (500, FailureScope::Transport));
+    assert!(String::from_utf8_lossy(&error.body).contains("trigger refused"));
+    assert!(skips_cooldown(&error));
+    assert_eq!(upstream.requests(), 2);
+}
+
+/// A refused request stops, another failure moves on, and authentication and quota are the
+/// credential's; none of them asks a second time.
+#[tokio::test]
+async fn other_compact_failures_do_not_retry() {
+    let limit = r#"{"error":{"type":"usage_limit_reached"}}"#;
+    for (reply, status, scope) in [
+        (Reply::status(400, "application/json", "{}"), 400, FailureScope::Request),
+        (
+            Reply::status(401, "application/json", "{}"),
+            401,
+            FailureScope::Credential,
+        ),
+        (
+            Reply::status(429, "application/json", limit),
+            429,
+            FailureScope::Credential,
+        ),
+        (
+            Reply::status(503, "application/json", "busy"),
+            503,
+            FailureScope::Transport,
+        ),
+        (Reply::reset(), 502, FailureScope::Transport),
+    ] {
+        let upstream = StreamUpstream::start([reply]).await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let body = br#"{"model":"client-model","input":[{"role":"user","content":"hi"}]}"#;
         let (started, _, _request) = run(&streams, &exchange, "responses", Operation::Compact, body, 64).await;
         let error = started.err().expect("the attempt fails");
         assert_eq!((error.status, error.scope), (status, scope));
+        assert_eq!(upstream.requests(), 1);
     }
 }
 
