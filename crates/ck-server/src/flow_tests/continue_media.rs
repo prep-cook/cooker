@@ -101,6 +101,7 @@ impl Client {
             Self::Http(router) => {
                 let (status, text) = post(router, body).await;
                 assert_eq!(status, StatusCode::OK, "{text}");
+                search::public(&text);
                 text.lines()
                     .filter_map(|line| line.strip_prefix("data: "))
                     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -113,6 +114,7 @@ impl Client {
                 socket.send(Message::text(body.to_string())).await.unwrap();
                 loop {
                     let msg = socket.next().await.unwrap().unwrap();
+                    search::public(msg.to_text().unwrap());
                     let mut event: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
                     assert_ne!(event["type"], "error", "{event}");
                     if event["type"] == "response.completed" {
@@ -291,7 +293,12 @@ async fn compare_output(route: Route, socket: bool, reply: Reply, kind: &str) {
     assert_eq!(joined.path, full.path);
     let full = std::str::from_utf8(&full.body).unwrap();
     let joined = std::str::from_utf8(&joined.body).unwrap();
-    assert_eq!(joined, full);
+    if matches!(route, Route::Claude) {
+        assert!(!full.contains("server_tool_use"));
+        assert!(joined.contains("server_tool_use") && joined.contains("web_search_tool_result"));
+    } else {
+        assert_eq!(joined, full);
+    }
     if matches!(route, Route::Codex) {
         assert!(full.contains(kind), "{full}");
     }
@@ -316,7 +323,7 @@ async fn claude_continues_search() {
     compare_output(Route::Claude, false, claude_search(), "web_search_call").await;
 }
 
-/// A signature covers everything before its block. The thinking after a search goes with the search;
+/// Without a result we cannot replay the search. The thinking after it goes with it;
 /// the thinking before it and that of other answers stays.
 #[tokio::test]
 async fn claude_continues_search_between_thinking() {
@@ -326,7 +333,6 @@ async fn claude_continues_search_between_thinking() {
         claude_reply(&[
             thinking(1),
             json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}}),
-            json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}),
             thinking(2),
             json!({"type":"redacted_thinking","data":"hidden"}),
             text("found"),
@@ -399,3 +405,6 @@ async fn codex_continues_hosted_items() {
     ]));
     compare_output(Route::Codex, false, reply, "code_interpreter_call").await;
 }
+
+#[path = "continue_search.rs"]
+mod search;

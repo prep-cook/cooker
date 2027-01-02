@@ -1,5 +1,5 @@
-//! Replay signatures of thinking blocks bound for an Anthropic upstream.
-use super::At;
+//! Restore signed thinking and the search blocks its signatures cover.
+use super::{At, ClientTools, Encoder, RequestView, part_value, turns};
 use crate::boundary::is;
 use crate::codec::document::Value;
 use crate::codec::{Error, Result, document::Document};
@@ -68,7 +68,7 @@ pub(super) fn omit(doc: &Document, part: usize, at: At, block_index: u64) -> Res
     }
 }
 
-/// Whether `message` is a search, which a Messages request leaves out.
+/// Whether `message` holds a public search item without native blocks.
 pub(super) fn search(doc: &Document, message: usize) -> Result<bool> {
     let Some(content) = doc.member(message, "content")? else {
         return Ok(false);
@@ -105,4 +105,101 @@ pub(super) fn empty_assistant(doc: &Document, message: usize, at: At) -> Result<
     }
     Ok(doc.node(content)?.first.is_some()
         || is(doc, doc.required(doc.root(), "x_ck")?, "original_protocol", "responses")?)
+}
+
+/// Only a bound entry that survived producer admission can restore a search.
+pub(super) fn search_blocks(doc: &Document, message: usize) -> Result<Option<usize>> {
+    let replay = doc.member(doc.required(doc.root(), "x_ck")?, "replay")?;
+    for entry in doc.origins(message)? {
+        if replay.is_some()
+            && doc.node(entry)?.parent == replay
+            && is(doc, entry, "kind", "anthropic")?
+            && doc.member(entry, "producer")?.is_some()
+            && let Some(blocks) = doc.member(entry, "search_blocks")?
+        {
+            return Ok(Some(blocks));
+        }
+    }
+    Ok(None)
+}
+
+/// Responses splits a turn around each search. Rejoin the pieces in signed order,
+/// using the usual part and call encoders for everything the client can see.
+pub(super) fn search_turn(
+    view: RequestView<'_>,
+    mut message: usize,
+    mut blocks: usize,
+    mut at: At,
+    client: &ClientTools,
+    e: &mut Encoder<'_, '_>,
+) -> Result<u64> {
+    let doc = view.document;
+    e.bytes(br#"{"role":"assistant","content":["#)?;
+    let mut first = true;
+    let mut called = false;
+    loop {
+        let head = |name| -> Result<Option<usize>> {
+            match doc.member(message, name)? {
+                Some(list) => Ok(doc.node(list)?.first),
+                None => Ok(None),
+            }
+        };
+        let mut part = head("content")?;
+        let mut call = head("tool_calls")?;
+        called |= call.is_some();
+        for (index, attrs) in doc.children(blocks)?.enumerate() {
+            if !first {
+                e.bytes(b",")?;
+            }
+            first = false;
+            if is(doc, attrs, "type", "web_search_tool_result")? {
+                search_result(view, attrs, e)?;
+            } else if is(doc, attrs, "type", "server_tool_use")? {
+                doc.write(attrs, e)?;
+            } else if is(doc, attrs, "type", "tool_use")? {
+                let node = call.ok_or(Error::Schema)?;
+                turns::tool_call(doc, node, client, Some(attrs), e)?;
+                call = doc.node(node)?.next;
+            } else {
+                let node = part.ok_or(Error::Schema)?;
+                part_value(view, node, at, index as u64, Some(attrs), e)?;
+                part = doc.node(node)?.next;
+            }
+        }
+        let Some(next) = doc.node(message)?.next else { break };
+        let Some(next_blocks) = search_blocks(doc, next)? else {
+            break;
+        };
+        message = next;
+        blocks = next_blocks;
+        at.message += 1;
+    }
+    e.bytes(b"]}")?;
+    if called {
+        return turns::after_calls(view, message, at, e);
+    }
+    Ok(at.message + 1)
+}
+
+/// Only producer-bound search blocks carry a result encoded by the history projector.
+/// Decode that JSON text directly into the request without building a tree of hits.
+fn search_result(view: RequestView<'_>, attrs: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+    let doc = view.document;
+    let payload = doc.required(attrs, "content")?;
+    e.bytes(b"{")?;
+    for (index, field) in doc.children(attrs)?.enumerate() {
+        if index > 0 {
+            e.bytes(b",")?;
+        }
+        doc.write_name(doc.node(field)?.name.ok_or(Error::Schema)?, e)?;
+        e.bytes(b":")?;
+        if field != payload {
+            doc.write(field, e)?;
+        } else if let Value::String(text) = doc.node(field)?.value {
+            crate::codec::json::Decoded::new(doc.source(text)?, text.span)?.text(|s| e.bytes(s.as_bytes()))?;
+        } else {
+            view.media.raw_bytes(doc, field, |bytes| e.bytes(bytes))?;
+        }
+    }
+    e.bytes(b"}")
 }

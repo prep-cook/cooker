@@ -6,7 +6,7 @@ use crate::codec::anthropic::content::document_group;
 pub(super) fn block(view: RequestView<'_>, part: usize, at: At, index: u64, e: &mut Encoder<'_, '_>) -> Result<u64> {
     let doc = view.document;
     let Some(entry) = document_group(doc, part)? else {
-        part_value(view, part, at, index, e)?;
+        part_value(view, part, at, index, None, e)?;
         return Ok(0);
     };
     let count = doc.unsigned(doc.required(entry, "blocks")?)?;
@@ -37,7 +37,7 @@ pub(super) fn block(view: RequestView<'_>, part: usize, at: At, index: u64, e: &
             if offset != headers {
                 e.bytes(b",")?;
             }
-            part_value(view, take()?, at, index + offset, e)?;
+            part_value(view, take()?, at, index + offset, None, e)?;
         }
         e.bytes(b"]")?;
     }
@@ -46,7 +46,7 @@ pub(super) fn block(view: RequestView<'_>, part: usize, at: At, index: u64, e: &
     Ok(count - 1)
 }
 
-fn members(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn members(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     for field in doc.children(node)? {
         let name = doc.node(field)?.name.ok_or(Error::Schema)?;
         if !doc.name_is(name, "type")? {

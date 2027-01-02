@@ -102,7 +102,18 @@ impl Reduction {
     /// Every replay entry, in the order parts and calls name them.
     fn entries(&self, owner: &mut Writer, messages: &[Message]) -> Result<Table<Entry>> {
         let mut entries = Table::new(owner)?;
+        let native_search = self.native_search()?;
         for (message, m) in messages.iter().enumerate() {
+            if native_search {
+                entries.push(Entry {
+                    message,
+                    slot: Slot::SearchBlocks,
+                    whole: true,
+                    carrier: None,
+                    kind: "anthropic",
+                    signature: None,
+                })?;
+            }
             for (part_index, (block, part)) in self.parts(m.group).enumerate() {
                 let slot = Slot::Part(part_index);
                 let entry = match (part, block.signature) {
@@ -270,6 +281,7 @@ impl Reduction {
         e.unsigned(message)?;
         e.bytes(b",\"block_index\":")?;
         e.unsigned(match entry.slot {
+            Slot::SearchBlocks => 0,
             Slot::Part(index) => index as u64,
             Slot::Call(index) => parts + index as u64,
         })?;
@@ -286,6 +298,9 @@ impl Reduction {
         if let Some(signature) = entry.signature {
             e.bytes(b",\"signature\":")?;
             self.staging.write(signature, e)?;
+        }
+        if entry.slot == Slot::SearchBlocks {
+            self.write_blocks(messages[entry.message].group, e)?;
         }
         if messages[entry.message].compaction {
             e.bytes(b",\"compaction\":true")?;
@@ -304,13 +319,11 @@ impl Reduction {
     ) -> Result<()> {
         for (entry, node) in entries.iter().zip(moved.entries.iter()) {
             let message = moved.messages[entry.message];
-            let target = if entry.whole {
-                message
-            } else {
-                match entry.slot {
-                    Slot::Part(index) => nth(doc, doc.required(message, "content")?, index)?,
-                    Slot::Call(index) => nth(doc, doc.required(message, "tool_calls")?, index)?,
-                }
+            let target = match entry.slot {
+                Slot::SearchBlocks => message,
+                Slot::Part(_) if entry.whole => message,
+                Slot::Part(index) => nth(doc, doc.required(message, "content")?, index)?,
+                Slot::Call(index) => nth(doc, doc.required(message, "tool_calls")?, index)?,
             };
             doc.bind_origin(*node, target, entry.carrier)?;
         }
@@ -323,13 +336,7 @@ impl Reduction {
                 if call.custom || self.staging.node(call.arguments)?.first.is_none() {
                     continue;
                 }
-                let lease = encode::scratch(owner, |e| {
-                    let mut chars = self.staging.chars(call.arguments)?;
-                    while let Some(c) = chars.next_scalar()? {
-                        e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-                    }
-                    Ok(())
-                })?;
+                let lease = super::hosted::arguments(owner, &self.staging, call.arguments)?;
                 let arguments = doc.import_json(owner, lease)?;
                 doc.rename(arguments, "arguments")?;
                 let target = nth(doc, doc.required(moved.messages[index], "tool_calls")?, call_index)?;
