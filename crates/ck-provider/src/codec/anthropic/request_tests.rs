@@ -188,6 +188,29 @@ fn omit_foreign_reasoning_without_dropping_calls_or_their_results() {
     assert!(matches!(encode(unmatched, Budget::Unknown), Err(Error::Schema)));
 }
 
+/// The thinking after a left-out search goes too, and does not hide the result behind an instruction.
+#[test]
+fn omit_thinking_after_a_search_and_keep_the_result_first() {
+    let out = encode(json!({"model":"alias","messages":[{"role":"user","content":"Question"},
+        {"role":"assistant","content":[{"type":"reasoning","text":"before"}],
+            "tool_calls":[{"id":"a","type":"function","arguments_format":"json","function":{"name":"read","arguments":{}}}]},
+        {"role":"assistant","content":[{"type":"opaque","protocol":"responses","value":{"type":"web_search_call","status":"completed"}}]},
+        {"role":"assistant","content":[{"type":"reasoning","text":"after"}]},
+        {"role":"developer","content":"be brief"},
+        {"role":"tool","tool_call_id":"a","content":"done"}],
+        "x_ck":{"original_protocol":"responses","replay":[
+            {"message_index":1,"block_index":0,"kind":"anthropic","signature":"one"},
+            {"message_index":3,"block_index":0,"kind":"anthropic","signature":"two"}]}}), Budget::Unknown).unwrap();
+    assert_eq!(
+        out["messages"],
+        json!([{"role":"user","content":"Question"},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"before","signature":"one"},
+            {"type":"tool_use","name":"read","id":"a","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"done"},
+            {"type":"text","text":"be brief"}]}])
+    );
+}
+
 #[test]
 fn forced_tools_must_exist_and_cannot_force_manual_thinking() {
     let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],

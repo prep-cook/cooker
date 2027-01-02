@@ -167,6 +167,7 @@ fn messages(view: RequestView<'_>, client: &ClientTools, e: &mut Encoder<'_, '_>
                 At {
                     message: 0,
                     unbound_replay,
+                    searched: false,
                 },
                 e,
             )?;
@@ -177,11 +178,14 @@ fn messages(view: RequestView<'_>, client: &ClientTools, e: &mut Encoder<'_, '_>
     }
     e.bytes(b"\"messages\":[")?;
     let mut first_message = true;
+    let mut searched = false;
     let mut resume = super::compaction::replay_from(doc)?.unwrap_or(0);
     for (message_index, message) in doc.children(messages)?.enumerate().skip(leading) {
+        searched = super::is(doc, message, "role", "assistant")? && (searched || replay::search(doc, message)?);
         let at = At {
             message: message_index as u64,
             unbound_replay,
+            searched,
         };
         if at.message < resume || replay::empty_assistant(doc, message, at)? {
             continue;
@@ -282,11 +286,13 @@ pub(super) fn has_tools(doc: &Document, tools: Option<usize>) -> Result<bool> {
         .transpose()?
         .is_some_and(|array| array.first.is_some()))
 }
-/// A message's position, and whether any replay entry is matched by position rather than binding.
+/// A message's position, whether any replay entry is matched by position rather than binding, and
+/// whether a search of the same answer was left out before it.
 #[derive(Clone, Copy)]
 struct At {
     message: u64,
     unbound_replay: bool,
+    searched: bool,
 }
 fn message_value(
     view: RequestView<'_>,
