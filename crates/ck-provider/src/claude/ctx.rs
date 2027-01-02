@@ -80,7 +80,7 @@ pub(super) struct Prepared {
     pub(super) body: String,
     pub(super) headers: Vec<(String, String)>,
     pub(super) order: Vec<String>,
-    /// Proxy-owned drop_block permits one client-side recovery, never a caller-owned one.
+    /// One retry for proxy-owned binding or translated history sent without a policy.
     pub(super) thinking_recovery: bool,
     /// The second attempt finished; body and headers hold its final wire data.
     pub(super) recovered: bool,
@@ -260,8 +260,8 @@ impl<'a> Ctx<'a> {
     /// Whether the content normalizers run: for a request the cloak, the Claude Code identity or
     /// thinking replay shapes. Any other request goes upstream as the fence accepted it, and
     /// the official API judges the rest: no forced-tool or sampling rewrite, no signature
-    /// sanitizing, no proxy-owned prefix recovery and no Kimi attribution stripping. The cache
-    /// rewrites, which change only the caller's cost, run on both.
+    /// sanitizing and no Kimi attribution stripping. Only translated clients get proxy-owned
+    /// prefix recovery on this path. The cache rewrites, which change only the caller's cost, run on both.
     pub(crate) fn legacy_body(&self) -> bool {
         !self.contract
     }

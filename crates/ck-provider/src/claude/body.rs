@@ -171,24 +171,33 @@ fn drop_empty_domains(tool: &rawjson::Value) -> Option<String> {
     edited
 }
 
-/// Opts preserved-thinking Messages into upstream prefix recovery. The bool records
-/// proxy ownership, so a later client-side retry never rewrites an explicit caller policy.
-pub(super) fn enable_prefix_drop(mut body: String, base_model: &str) -> (String, bool) {
-    if betas::progress_display(base_model)
-        && rawjson::string(&body, "thinking.type")
-            .trim()
-            .eq_ignore_ascii_case("adaptive")
-        && !rawjson::get(&body, "thinking.block_binding").exists()
-        && rawjson::get(&body, "messages").items().iter().any(|message| {
+/// Anthropic takes a binding policy only beside an explicit adaptive mode.
+pub(super) fn adaptive(body: &str) -> bool {
+    rawjson::string(body, "thinking.type")
+        .trim()
+        .eq_ignore_ascii_case("adaptive")
+}
+
+/// Thinking is sent back and nobody chose what happens when its conversation changed.
+pub(super) fn unbound_thinking(body: &str) -> bool {
+    !rawjson::get(body, "thinking.block_binding").exists()
+        && rawjson::get(body, "messages").items().iter().any(|message| {
             message
                 .get("content")
                 .items()
                 .iter()
                 .any(|part| matches!(part.get("type").str(), "thinking" | "redacted_thinking"))
         })
-    {
-        body = rawjson::set_str(&body, "thinking.block_binding.prefix_mismatch_behavior", "drop_block");
-        return (body, true);
+}
+
+pub(super) fn with_prefix_drop(body: &str) -> String {
+    rawjson::set_str(body, "thinking.block_binding.prefix_mismatch_behavior", "drop_block")
+}
+
+/// A shaped request may retry only when the proxy supplied the binding policy.
+pub(super) fn enable_prefix_drop(body: String, base_model: &str) -> (String, bool) {
+    if betas::progress_display(base_model) && adaptive(&body) && unbound_thinking(&body) {
+        return (with_prefix_drop(&body), true);
     }
     (body, false)
 }
@@ -205,14 +214,11 @@ pub(super) fn history_rejection(error: &ExecError) -> bool {
 
 /// Removes thinking only from completed assistant turns after the upstream rejected
 /// preserved history. The trailing assistant tool_use -> user tool_result cycle stays
-/// intact. Returns `None` unless the request opted into drop_block and a block was removed.
+/// intact. Returns `None` if no block was removed.
 pub(super) fn drop_completed_thinking(body: &[u8], cch: bool) -> Option<Vec<u8>> {
     use crate::json;
     use std::borrow::Cow;
 
-    if &*json::get(body, "thinking.block_binding.prefix_mismatch_behavior").bytes() != b"drop_block" {
-        return None;
-    }
     let messages = json::get(body, "messages");
     if !messages.is_array() {
         return None;

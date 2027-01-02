@@ -303,7 +303,7 @@ impl<'a> Ctx<'a> {
         } else {
             self.count_body(req, translated, baseline)?
         };
-        let body = self.join_turns(body);
+        let (body, _) = self.translated_history(req, self.join_turns(body));
         let (mut extra_betas, body) = extract_betas(body, confirmed);
         // count_tokens is generally available: a caller-preserving contract request adds no
         // beta for it.

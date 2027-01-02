@@ -232,6 +232,8 @@ pub(super) fn observe_result(reported: bool, outcome: &Selected) {
 mod chat_rejection;
 #[path = "flow_tests/claude_parameters.rs"]
 mod claude_parameters;
+#[path = "flow_tests/claude_prefix_drop.rs"]
+mod claude_prefix_drop;
 #[path = "flow_tests/client_delivery.rs"]
 mod client_delivery;
 #[path = "flow_tests/client_leaves.rs"]
