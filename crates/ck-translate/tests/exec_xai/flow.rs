@@ -24,27 +24,14 @@ async fn request_controls_are_preserved_or_refused_before_send() {
                     true,
                 ),
                 (json!({"n":2}), false),
-                (json!({"seed":42}), false),
-                (json!({"stop":["END"]}), false),
                 (json!({"web_search_options":{"search_context_size":"high"}}), false),
-                (json!({"presence_penalty":0.5}), false),
-                (json!({"frequency_penalty":0.5}), false),
-                (json!({"logit_bias":{"42":1}}), false),
                 (json!({"logprobs":true}), false),
             ],
-            Client::Anthropic => &[(json!({"stop_sequences":["END"]}), false)],
+            Client::Anthropic => &[],
             Client::Gemini => &[
-                (json!({"generationConfig":{"stopSequences":["END"]}}), false),
-                (json!({"generationConfig":{"seed":42}}), false),
                 (json!({"generationConfig":{"candidateCount":2}}), false),
                 (json!({"generation_config":{"candidate_count":2}}), false),
-                (json!({"generation_config":{"seed":3}}), false),
-                (json!({"generation_config":{"stop_sequences":["END"]}}), false),
-                (json!({"generationConfig":{"presencePenalty":0.5}}), false),
-                (json!({"generationConfig":{"frequencyPenalty":0.5}}), false),
                 (json!({"generationConfig":{"responseLogprobs":true}}), false),
-                (json!({"generation_config":{"presence_penalty":0.5}}), false),
-                (json!({"generation_config":{"frequency_penalty":0.5}}), false),
                 (json!({"generation_config":{"response_logprobs":true}}), false),
             ],
         };
@@ -82,6 +69,40 @@ async fn request_controls_are_preserved_or_refused_before_send() {
                 assert!(upstream.captured().is_empty(), "{client:?}: {control}");
             }
         }
+    }
+}
+
+/// xAI answers 200 to these and ignores them, so a client that always sends them gets its answer.
+#[tokio::test]
+async fn hints_xai_ignores_are_left_out() {
+    let openai = json!({"seed":42,"stop":["END"],"presence_penalty":0.5,"frequency_penalty":0.5,"logit_bias":{"42":1}});
+    for (client, request, hints) in [
+        (Client::Chat, CHAT, openai.clone()),
+        (Client::Responses, RESPONSES, openai),
+        (Client::Anthropic, ANTHROPIC, json!({"stop_sequences":["END"]})),
+        (
+            Client::Gemini,
+            GEMINI,
+            json!({"generationConfig":{"seed":42,"stopSequences":["END"],"presencePenalty":0.5,"frequencyPenalty":0.5}}),
+        ),
+        (
+            Client::Gemini,
+            GEMINI,
+            json!({"generation_config":{"seed":42,"stop_sequences":["END"],"presence_penalty":0.5,"frequency_penalty":0.5}}),
+        ),
+    ] {
+        let mut sent = Vec::new();
+        for hints in [json!({}), hints] {
+            let mut body: Value = serde_json::from_str(request).unwrap();
+            body.as_object_mut().unwrap().extend(hints.as_object().unwrap().clone());
+            let streams = Streams::new();
+            let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+            let run = run(&streams, &upstream, client, &body.to_string(), 7).await;
+            let started = run.started.unwrap_or_else(|error| panic!("{client:?}: {error:?}"));
+            produce(&streams, started).await.0.unwrap();
+            sent.push(json_body(&upstream.captured()[0]));
+        }
+        assert_eq!(sent[0], sent[1], "{client:?}");
     }
 }
 
