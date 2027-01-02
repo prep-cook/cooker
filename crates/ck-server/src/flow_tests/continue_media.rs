@@ -220,12 +220,15 @@ fn web_answer() -> Reply {
 }
 
 fn claude_search() -> Reply {
-    let blocks = [
+    claude_reply(&[
         json!({"type":"text","text":"before"}),
         json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}}),
         json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}),
         json!({"type":"text","text":"after"}),
-    ];
+    ])
+}
+
+fn claude_reply(blocks: &[Value]) -> Reply {
     let mut events = vec![
         json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"relay-model","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}),
     ];
@@ -311,6 +314,46 @@ async fn codex_continues_search() {
 #[tokio::test]
 async fn claude_continues_search() {
     compare_output(Route::Claude, false, claude_search(), "web_search_call").await;
+}
+
+/// A signature covers everything before its block. The thinking after a search goes with the search;
+/// the thinking before it and that of other answers stays.
+#[tokio::test]
+async fn claude_continues_search_between_thinking() {
+    let thinking = |n: u8| json!({"type":"thinking","thinking":format!("plan {n}"),"signature":format!("sig-{n}")});
+    let text = |text: &str| json!({"type":"text","text":text});
+    let upstream = StreamUpstream::start([
+        claude_reply(&[
+            thinking(1),
+            json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}}),
+            json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}),
+            thinking(2),
+            json!({"type":"redacted_thinking","data":"hidden"}),
+            text("found"),
+        ]),
+        claude_reply(&[thinking(3), text("again")]),
+        Route::Claude.answer(),
+    ])
+    .await;
+    let (rt, _, server) = serving(&Route::Claude.config(&upstream)).await;
+    let mut client = Client::Http(crate::router(rt.clone()));
+    let user = |text: &str| [json!({"role":"user","content":text})];
+    let first = client.turn(&user("first"), None).await;
+    let second = client.turn(&user("second"), Some(&first["id"])).await;
+    client.turn(&user("third"), Some(&second["id"])).await;
+    let sent: Value = serde_json::from_slice(&upstream.captured()[2].body).unwrap();
+    let blocks: Vec<_> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "assistant")
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .map(|block| block.get("signature").or(block.get("text")).unwrap_or(block).clone())
+        .collect();
+    assert_eq!(blocks, ["sig-1", "found", "sig-3", "again"], "{sent}");
+    server.abort();
+    let _ = server.await;
+    rt.finish_shutdown().await.unwrap();
 }
 
 #[tokio::test]

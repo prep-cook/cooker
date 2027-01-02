@@ -54,6 +54,11 @@ pub(super) fn omit(doc: &Document, part: usize, at: At, block_index: u64) -> Res
     if is(doc, part, "type", "reasoning_summary")? || is(doc, part, "type", "encrypted")? {
         return Ok(true);
     }
+    // A signature covers everything before its block, so the thinking after a search is refused
+    // without that search.
+    if at.searched && (is(doc, part, "type", "reasoning")? || is(doc, part, "type", "redacted")?) {
+        return Ok(true);
+    }
     if !is(doc, part, "type", "reasoning")? {
         return Ok(false);
     }
@@ -61,6 +66,25 @@ pub(super) fn omit(doc: &Document, part: usize, at: At, block_index: u64) -> Res
         Some(signature) => doc.string_is(signature, ""),
         None => Ok(true),
     }
+}
+
+/// Whether `message` is a search, which a Messages request leaves out.
+pub(super) fn search(doc: &Document, message: usize) -> Result<bool> {
+    let Some(content) = doc.member(message, "content")? else {
+        return Ok(false);
+    };
+    if !matches!(doc.node(content)?.value, Value::Array) {
+        return Ok(false);
+    }
+    for part in doc.children(content)? {
+        if is(doc, part, "type", "opaque")?
+            && is(doc, part, "protocol", "responses")?
+            && is(doc, doc.required(part, "value")?, "type", "web_search_call")?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Responses can carry a separate reasoning item with only an empty summary.

@@ -21,6 +21,7 @@ pub(super) fn system_blocks(
         let at = At {
             message: index as u64,
             unbound_replay,
+            searched: false,
         };
         blocks(view, message, at, &mut first, e)?;
     }
@@ -111,7 +112,7 @@ fn result(doc: &Document, message: usize) -> Result<bool> {
 }
 
 /// Stop at the last available result, even for a partial reply. Leave trailing reminders alone.
-pub(super) fn after_calls(view: RequestView<'_>, call: usize, at: At, e: &mut Encoder<'_, '_>) -> Result<u64> {
+pub(super) fn after_calls(view: RequestView<'_>, call: usize, mut at: At, e: &mut Encoder<'_, '_>) -> Result<u64> {
     let doc = view.document;
     let mut next = doc.node(call)?.next;
     let mut reminder = false;
@@ -119,6 +120,7 @@ pub(super) fn after_calls(view: RequestView<'_>, call: usize, at: At, e: &mut En
     let mut end = at.message;
     while let Some(message) = next {
         index += 1;
+        at.searched |= super::replay::search(doc, message)?;
         if system(doc, message)? {
             reminder = true;
         } else if result(doc, message)? {
