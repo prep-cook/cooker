@@ -6,6 +6,21 @@ User-visible changes of cooker, newest first. An alpha version may change the AP
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-alpha.15] - 2027-01-02
+
+### Changed
+
+- The dashboard is gnocchi 0.1.0-alpha.21. It shows an account's plan in full, edits a payload rule in its place, names the setting that the server refused, and proposes a model that fits the tool on the setup page.
+
+### Fixed
+
+- A very small `server.max-request-body-bytes` no longer locks you out of the setting: for the management API the limit is never below 1 MiB, so the dashboard can raise it again. (#250)
+- A model that no usable key or account offers any more is answered with 404 and the provider's message on every request. After the first one cooker answered 503 with a retry time of hours. (#253)
+- With a Claude or Gemini API key, the model lists give the context window and output limit that the provider reports for your key. Built-in numbers hid them: `claude-sonnet-4-6` was listed with 200,000 input tokens instead of 1,000,000. (#252)
+- The model lists say that `gpt-image-2.5` and the `gpt-image-2.6` models write pictures, and that `grok-stt` reads audio. Clients that leave out models without text output no longer offer the picture models for chat. (#249)
+- A refused configuration write names the field for every setting that the server checks itself: upstream timeouts, trusted proxies, Realtime limits, the Codex live relay, model files, the model catalog and load balancers. Before, the answer said only that the configuration is invalid. (#254)
+- Kimi and other models that are not from OpenAI answer requests with a system prompt when they are reached through a relay under a Codex API key. cooker sent them the role `developer`, which they refuse. (#248)
+
 ## [0.1.0-alpha.14] - 2027-01-02
 
 ### Changed
@@ -243,7 +258,8 @@ The first release. It is tested against simulated providers, not yet with real a
 - With a limited client key, a Realtime session does not answer speech by itself. The client sends `response.create` for each reply.
 - cooker needs Linux 5.14 or newer.
 
-[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.14...HEAD
+[Unreleased]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.15...HEAD
+[0.1.0-alpha.15]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.14...v0.1.0-alpha.15
 [0.1.0-alpha.14]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
 [0.1.0-alpha.12]: https://github.com/prep-cook/cooker/compare/v0.1.0-alpha.11...v0.1.0-alpha.12
