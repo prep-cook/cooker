@@ -56,7 +56,6 @@ pub const XAI_REFUSED_CONTROLS: &[(&str, &str, &str)] = &[
     ("frequency_penalty", "frequency_penalty", "frequencyPenalty"),
     ("logit_bias", "logit_bias", "logitBias"),
     ("logprobs", "response_logprobs", "responseLogprobs"),
-    ("response_format", "response_format", "responseFormat"),
     ("web_search_options", "web_search_options", "webSearchOptions"),
 ];
 
@@ -67,7 +66,6 @@ fn xai_control(doc: &Document, field: &str, node: usize) -> Result<()> {
     let refused = match field {
         "n" => doc.unsigned(node)? != 1,
         "logprobs" => !matches!(doc.node(node)?.value, Value::Bool(false)),
-        "response_format" => super::is(doc, node, "type", "json_object")?,
         _ => true,
     };
     if refused { Err(Error::Unsupported) } else { Ok(()) }
