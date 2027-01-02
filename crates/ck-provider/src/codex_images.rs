@@ -92,7 +92,7 @@ pub const MODELS: [(&str, &str); 7] = [
 /// Names what each of [`MODELS`] among `models` reads and writes, unless its row does.
 pub(crate) fn name_types(models: &mut [crate::registry::dynamic::Spec]) {
     for model in models {
-        if model.supported_output_modalities.is_empty() && is_model(&model.id) {
+        if model.supported_output_modalities.is_empty() && is_model(&image_base_model(&model.id)) {
             model.supported_input_modalities = vec!["text".into(), "image".into()];
             model.supported_output_modalities = vec!["image".into()];
         }
@@ -306,6 +306,23 @@ mod tests {
     fn retired_image_model_is_not_a_builtin_or_a_direct_model() {
         assert!(!is_model("gpt-image-1.5"));
         assert!(direct_model("openai/GPT-IMAGE-1.5").is_none());
+    }
+
+    #[test]
+    fn a_configured_image_model_with_a_provider_prefix_names_its_types() {
+        let cfg = ck_config::Config::parse(
+            "api-keys:\n  codex:\n  - base-url: http://127.0.0.1:9/v1\n    keys: [{api-key: mock}]\n    models: [{name: codex/gpt-image-2.6}, {name: codex/gpt-6.3-astra}]\n",
+        )
+        .unwrap();
+        let creds: Vec<_> = crate::credentials::from_config(&cfg)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
+        let registry = crate::registry::dynamic::Registry::build(&cfg, &creds);
+        for (model, image) in [("codex/gpt-image-2.6", true), ("codex/gpt-6.3-astra", false)] {
+            let spec = registry.client_model(&creds[0].id, model).unwrap();
+            assert_eq!(spec.supported_output_modalities == ["image"], image, "{model}");
+        }
     }
 
     #[test]
