@@ -31,7 +31,6 @@ async fn request_controls_are_preserved_or_refused_before_send() {
                 (json!({"frequency_penalty":0.5}), false),
                 (json!({"logit_bias":{"42":1}}), false),
                 (json!({"logprobs":true}), false),
-                (json!({"response_format":{"type":"json_object"}}), false),
             ],
             Client::Anthropic => &[(json!({"stop_sequences":["END"]}), false)],
             Client::Gemini => &[
@@ -83,6 +82,35 @@ async fn request_controls_are_preserved_or_refused_before_send() {
                 assert!(upstream.captured().is_empty(), "{client:?}: {control}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn json_mode_reaches_xai_as_text_format() {
+    for (client, request, control) in [
+        (Client::Chat, CHAT, json!({"response_format":{"type":"json_object"}})),
+        (
+            Client::Responses,
+            RESPONSES,
+            json!({"text":{"format":{"type":"json_object"}}}),
+        ),
+        (
+            Client::Gemini,
+            GEMINI,
+            json!({"generationConfig":{"responseMimeType":"application/json"}}),
+        ),
+    ] {
+        let mut body: Value = serde_json::from_str(request).unwrap();
+        body.as_object_mut()
+            .unwrap()
+            .extend(control.as_object().unwrap().clone());
+        let streams = Streams::new();
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+        let run = run(&streams, &upstream, client, &body.to_string(), 7).await;
+        let started = run.started.unwrap_or_else(|error| panic!("{client:?}: {error:?}"));
+        produce(&streams, started).await.0.unwrap();
+        let sent = json_body(&upstream.captured()[0]);
+        assert_eq!(sent["text"]["format"], json!({"type":"json_object"}), "{client:?}");
     }
 }
 
