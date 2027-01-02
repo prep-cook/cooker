@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant, SystemTime};
 
-use super::CoolingRules;
+use super::{CoolingRules, HoldReason};
 
 pub(crate) struct Cooldown {
     pub deadline: Instant,
@@ -40,6 +40,18 @@ pub(crate) struct QuotaKind {
 }
 
 impl Cooldown {
+    pub(crate) fn hold_reason(&self, now: Instant) -> Option<HoldReason> {
+        // A provider can also use 402 to report exhausted quota.
+        if self.deadline <= now || self.trust.probe.is_some_and(|end| end > now) || self.quota_block(now).is_some() {
+            return None;
+        }
+        if self.status == 402 {
+            Some(HoldReason::Billing)
+        } else {
+            self.model_unsupported.then_some(HoldReason::ModelNotFound)
+        }
+    }
+
     /// The live quota block this entry is or carries.
     pub(crate) fn quota_block(&self, now: Instant) -> Option<(Instant, QuotaKind)> {
         let block = if self.quota {

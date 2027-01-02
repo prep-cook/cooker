@@ -149,13 +149,19 @@ pub struct Acquired {
     pub seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldReason {
+    ModelNotFound,
+    Billing,
+}
+
 /// Why no eligible member is ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unavailable {
     /// Every eligible member is in a quota cooldown: answer like a model cooldown.
     pub cooldown: bool,
-    /// Every eligible member is blocked only because the upstream does not offer its model.
-    pub model_unsupported: bool,
+    /// Every eligible member is blocked solely for this reason.
+    pub held: Option<HoldReason>,
     /// The shortest wait among them.
     pub wait: Option<Duration>,
     /// The failure that blocks longest, else the one whose cooldown ended last.
@@ -215,11 +221,14 @@ impl Upstream {
     pub fn unavailable(&self, eligible: &[&dyn Member], now: Instant) -> Unavailable {
         let inner = self.lock();
         let s = &inner.state;
+        let cause = s.cause(eligible, now);
         Unavailable {
             cooldown: !eligible.is_empty() && eligible.iter().all(|m| s.quota_cooling(m.id(), m.model(), now)),
-            model_unsupported: !eligible.is_empty() && eligible.iter().all(|m| s.held_for_model_only(*m, now)),
+            held: cause
+                .and_then(|c| c.hold_reason(now))
+                .filter(|&reason| eligible.iter().all(|m| s.held_for_only(*m, now, reason))),
             wait: eligible.iter().filter_map(|m| s.wait(m.id(), m.model(), now)).min(),
-            cause: s.cause(eligible, now).map(|c| c.error.clone()),
+            cause: cause.map(|c| c.error.clone()),
         }
     }
 

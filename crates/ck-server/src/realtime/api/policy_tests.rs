@@ -244,17 +244,45 @@ async fn cooldown_reports_rate_limit_and_retry_after() {
 }
 
 #[tokio::test]
-async fn held_realtime_model_reports_not_found_without_retry() {
-    let message = "This model is no longer available";
-    let upstream = serde_json::json!({"error": {"code": "model_not_found", "message": message}});
-    for text in [message.to_owned(), upstream.to_string()] {
-        let rejection = super::selection_error(super::AcquireError::ModelNotFound(text), "codex");
+async fn held_realtime_refusals_keep_status_and_message_without_retry() {
+    use ck_quota::upstream::HoldReason;
+    use serde_json::{Value, json};
+
+    let unavailable = "This model is no longer available";
+    let billing = "Billing verification failed";
+    let cases = [
+        (
+            HoldReason::ModelNotFound,
+            404,
+            unavailable.into(),
+            unavailable,
+            json!("model_not_found"),
+        ),
+        (
+            HoldReason::ModelNotFound,
+            404,
+            json!({"error": {"code": "model_not_found", "message": unavailable}}).to_string(),
+            unavailable,
+            json!("model_not_found"),
+        ),
+        (HoldReason::Billing, 402, billing.into(), billing, Value::Null),
+        (
+            HoldReason::Billing,
+            402,
+            json!({"error": {"message": "Billing verification failed. Authorization: Bearer example-secret"}})
+                .to_string(),
+            "Billing verification failed. Authorization: [REDACTED]",
+            Value::Null,
+        ),
+    ];
+    for (reason, status, cause, message, code) in cases {
+        let rejection = super::selection_error(super::AcquireError::Held { reason, cause }, "codex");
         let response = rejection.render();
-        assert_eq!(response.status(), 404);
+        assert_eq!(response.status(), status);
         assert!(!response.headers().contains_key("retry-after"));
         let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["error"]["code"], "model_not_found");
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"]["code"], code);
         assert_eq!(value["error"]["message"], message);
     }
 }
