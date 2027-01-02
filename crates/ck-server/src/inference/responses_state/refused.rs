@@ -12,7 +12,7 @@ pub enum Refused {
     Background,
     /// `generate: false` over HTTP, which has no connection to prepare.
     WarmUp,
-    /// The stored turn holds what a continuation cannot carry back, such as media.
+    /// The stored turn cannot be projected into the new request.
     Unsupported,
     TooLarge,
     Storage,
@@ -61,7 +61,7 @@ impl Refused {
                 "The previous response cannot be continued; send the full conversation input without previous_response_id.",
                 "invalid_request_error",
                 "previous_response_id",
-                "unsupported_value",
+                "previous_response_not_found",
             ),
             Self::TooLarge => return protocol.storage(errors::TOO_LARGE),
             Self::StoreFull => return protocol.storage(errors::BUSY),

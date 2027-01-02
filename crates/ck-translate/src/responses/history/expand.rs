@@ -10,15 +10,15 @@
 //! The records are trusted canonical records, so `codec::chat::request::read_request` rebuilds
 //! the same document, provenance tags and bindings included, for every attempt and for resume.
 use ck_provider::codec::{
-    Error, OwnedRequest, RequestView, Result,
+    Error, Operation, OwnedRequest, Result,
     document::{Document, Value},
     encode,
-    event::{Identity, LocalId},
-    media::{Encoding, Registry},
+    event::{Emitter, Identity, LocalId},
+    media::{Encoding, Publisher, Registry},
     provenance::{self, Producer},
     table::Table,
 };
-use ck_stream::{Reader, Writer};
+use ck_stream::{Reader, ScratchLease, Writer};
 
 /// A stored turn: stream handles and readers from the start of its request and response
 /// streams, and the account that produced the response.
@@ -31,47 +31,45 @@ pub struct Stored<'a> {
 
 /// Publishes the expansion of `new` over `stored` into `target`, a fresh request stream, as
 /// request records ending with `done`. `identity` is the exchange's request identity.
-///
-/// Binary payloads cannot cross streams. Text is copied through the canonical document.
 pub fn expand(target: &mut Writer, identity: Identity, new: OwnedRequest, stored: Stored<'_>) -> Result<()> {
-    let operation = new.operation;
-    let (mut doc, earlier) = documents(target, new, stored.request)?;
+    let (mut joined, earlier, emitter) = documents(target, identity, new, stored.request)?;
+    let doc = &mut joined.document;
     let root = doc.root();
     let x = doc.required(root, "x_ck")?;
     let earlier_x = doc.required(earlier, "x_ck")?;
-    provenance::restore_bindings(&mut doc)?;
-    provenance::restore_bindings_from(&mut doc, earlier, earlier_x)?;
+    provenance::restore_bindings(doc)?;
+    provenance::restore_bindings_from(doc, earlier, earlier_x)?;
 
     let messages = doc.required(root, "messages")?;
     // Each turn numbers its replay entries in its own list; name them by node before the lists
     // merge, then number them again in the final message order.
     let mut named = Table::new(target)?;
-    replayed(target, &doc, doc.children(messages)?, x, &mut named)?;
+    replayed(target, doc, doc.children(messages)?, x, &mut named)?;
     let stored_messages = doc.children(doc.required(earlier, "messages")?)?;
-    replayed(target, &doc, stored_messages, earlier_x, &mut named)?;
+    replayed(target, doc, stored_messages, earlier_x, &mut named)?;
     let original = doc.member(x, "original")?;
     let mut input = Table::new(target)?;
     for _ in 0..doc.children(messages)?.count() {
         let message = doc.node(messages)?.first.ok_or(Error::Schema)?;
         doc.detach(messages, message)?;
-        if matches!(original, Some(list) if marked(&doc, list, message)?) {
+        if matches!(original, Some(list) if marked(doc, list, message)?) {
             doc.append(messages, message)?;
         } else {
             input.push(message)?;
         }
     }
-    adopt(&mut doc, earlier, earlier_x, x, messages)?;
+    adopt(doc, earlier, earlier_x, x, messages)?;
     let before = doc.children(messages)?.count();
     let (response, reader) = stored.response;
     let mut decoder = response.decoder_for(target)?;
-    super::project(target, &mut doc, &mut decoder, reader, stored.producer, stored.answer)?;
-    replayed(target, &doc, doc.children(messages)?.skip(before), x, &mut named)?;
+    super::project(target, doc, &mut decoder, reader, stored.producer, stored.answer)?;
+    replayed(target, doc, doc.children(messages)?.skip(before), x, &mut named)?;
     let first_new = input.first().copied();
     for &message in input.iter() {
         doc.append(messages, message)?;
     }
     drop(input);
-    renumber(target, &mut doc, x, messages, &named)?;
+    renumber(target, doc, x, messages, &named)?;
     drop(named);
 
     doc.remove(x, "session")?;
@@ -81,24 +79,21 @@ pub fn expand(target: &mut Writer, identity: Identity, new: OwnedRequest, stored
             doc.set(root, "store", Value::Bool(false))?;
         }
     }
-    super::truncate(target, &mut doc)?;
+    super::truncate(target, doc)?;
     doc.remove(x, "native_input_start")?;
     if let Some(first) = first_new
         && let Some(position) = doc.children(messages)?.position(|item| item == first)
     {
         doc.set(x, "native_input_start", Value::Unsigned(position as u64))?;
     }
-    refresh_bindings(target, &mut doc, x)?;
-    let media = Registry::new(target)?;
-    crate::request_records::publish(
-        target,
-        identity,
-        RequestView {
-            document: &doc,
-            media: &media,
-            operation,
-        },
-    )
+    refresh_bindings(target, doc, x)?;
+    if let Some(mut emitter) = emitter {
+        // Moving the messages changed the ancestry of their registered references.
+        joined.media.relocate_ingress(doc, 0)?;
+        crate::request_records::publish_document(target, &mut emitter, joined.view())
+    } else {
+        crate::request_records::publish(target, identity, joined.view())
+    }
 }
 
 fn refresh_bindings(target: &mut Writer, doc: &mut Document, x: usize) -> Result<()> {
@@ -197,28 +192,116 @@ fn renumber(owner: &mut Writer, doc: &mut Document, x: usize, messages: usize, n
     Ok(())
 }
 
-/// Rebuild the two inputs in the new exchange. Release each source document before
-/// decoding the next so they cannot compete for the shared budget across exchanges.
+enum Copied {
+    Text(ScratchLease),
+    Imported(usize),
+}
+
+impl Copied {
+    fn import(self, target: &mut Writer, doc: &mut Document) -> Result<usize> {
+        match self {
+            Self::Text(lease) => doc.import_json(target, lease),
+            Self::Imported(root) => Ok(root),
+        }
+    }
+}
+
+/// Binary payloads go straight from their source records to the new stream. Only their
+/// references pass through JSON. Text-only requests need no stream records until publication.
+struct Joined {
+    request: OwnedRequest,
+    emitter: Emitter,
+}
+
+impl Joined {
+    fn start(target: &mut Writer, identity: Identity, operation: Operation) -> Result<Self> {
+        let request = empty(target, operation)?;
+        let mut emitter = Emitter::new(identity);
+        emitter.request_start(target, request.view())?;
+        Ok(Self { request, emitter })
+    }
+
+    /// Walk the original and its JSON copy together. Trust only registered nodes, never a
+    /// literal object with the same fields. Fragments and text payloads became single strings.
+    fn transfer(
+        &mut self,
+        target: &mut Writer,
+        source: &Document,
+        registry: &Registry,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        if let Some(payload) = registry.get(source, from)? {
+            if matches!(payload.encoding, Encoding::Utf8) {
+                return Ok(());
+            }
+            // Record decoding keeps the MIME on the content part, not the registry entry.
+            let container = self.request.document.node(to)?.parent.ok_or(Error::Schema)?;
+            let part = self.request.document.node(container)?.parent.ok_or(Error::Schema)?;
+            let mime = self.request.document.member(part, "mime")?;
+            let reference = self
+                .request
+                .media
+                .register_binary(&mut self.request.document, to, payload.kind, mime)?;
+            let mut publisher = Publisher::begin(&self.request.document, reference, &mut self.emitter, target)?;
+            publisher.collect(&mut self.emitter, target, |emit| registry.raw_bytes(source, from, emit))?;
+            return publisher.end(&mut self.emitter, target);
+        }
+        if matches!(source.node(from)?.value, Value::Object | Value::Array) {
+            let mut next = self.request.document.node(to)?.first;
+            for child in source.children(from)? {
+                let copy = next.ok_or(Error::Schema)?;
+                next = self.request.document.node(copy)?.next;
+                self.transfer(target, source, registry, child, copy)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn empty(target: &mut Writer, operation: Operation) -> Result<OwnedRequest> {
+    Ok(OwnedRequest {
+        document: Document::streaming(target)?,
+        media: Registry::new(target)?,
+        operation,
+    })
+}
+
+/// Release the upload before decoding the stored request. For text, defer both imports until
+/// the source documents have released their metadata.
 fn documents(
     target: &mut Writer,
+    identity: Identity,
     new: OwnedRequest,
     (request, records): (&Writer, &mut Reader),
-) -> Result<(Document, usize)> {
-    let copy = |owner: &mut Writer, doc: Document, media: Registry| {
-        if media.entries().any(|entry| !matches!(entry.encoding, Encoding::Utf8)) {
-            return Err(Error::Unsupported);
+) -> Result<(OwnedRequest, usize, Option<Emitter>)> {
+    let mut joined = None;
+    let mut copy = |target: &mut Writer, doc: Document, media: Registry| -> Result<_> {
+        let json = encode::scratch(target, |e| doc.write(doc.root(), e))?;
+        if !media.entries().any(|entry| !matches!(entry.encoding, Encoding::Utf8)) {
+            return Ok(Copied::Text(json));
         }
-        encode::scratch(owner, |e| doc.write(doc.root(), e))
+        let joined = match &mut joined {
+            Some(joined) => joined,
+            None => joined.insert(Joined::start(target, identity, new.operation)?),
+        };
+        let root = joined.request.document.import_json(target, json)?;
+        joined.transfer(target, &doc, &media, doc.root(), root)?;
+        Ok(Copied::Imported(root))
     };
     let current = copy(target, new.document, new.media)?;
     let mut decoder = request.decoder_for(target)?;
     let (previous, media) = ck_provider::codec::chat::request::read_request(&mut decoder, records)?;
     let previous = copy(target, previous, media)?;
-    let mut doc = Document::streaming(target)?;
-    let root = doc.import_json(target, current)?;
+    let (mut joined, emitter) = match joined {
+        Some(joined) => (joined.request, Some(joined.emitter)),
+        None => (empty(target, new.operation)?, None),
+    };
+    let doc = &mut joined.document;
+    let root = current.import(target, doc)?;
     doc.transplant(doc.root(), root)?;
-    let earlier = doc.import_json(target, previous)?;
-    Ok((doc, earlier))
+    let earlier = previous.import(target, doc)?;
+    Ok((joined, earlier, emitter))
 }
 
 /// Whether the developer message `message` carries the Responses `instructions`, as the

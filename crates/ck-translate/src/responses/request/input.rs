@@ -171,13 +171,13 @@ impl Input {
                 && let Some(parent_name) = doc.node(parent)?.name
                 && doc.name_is(parent_name, "input_audio")?
                 && let Some(part) = doc.node(parent)?.parent
-                && input_part(doc, part)?
+                && let location @ (Part::Media | Part::Pending) = input_part(doc, part)?
             {
                 let Some(kind) = doc.member(part, "type")? else {
                     return Ok(None);
                 };
                 if doc.string_is(kind, "input_audio")? {
-                    return Ok(Some((Encoding::Base64, "audio", None)));
+                    return Ok(matches!(location, Part::Media).then_some((Encoding::Base64, "audio", None)));
                 }
             }
             let image = doc.name_is(name, "image_url")?;
@@ -196,10 +196,12 @@ impl Input {
                 ) {
                     return Ok(None);
                 }
-                if ((image && doc.string_is(kind, "input_image")?) || (file && doc.string_is(kind, "input_file")?))
-                    && input_part(doc, parent)?
-                {
-                    binary = Some((if image { "image" } else { "document" }, file));
+                if (image && doc.string_is(kind, "input_image")?) || (file && doc.string_is(kind, "input_file")?) {
+                    match input_part(doc, parent)? {
+                        Part::Media => binary = Some((if image { "image" } else { "document" }, file)),
+                        Part::Pending => return Ok(None),
+                        Part::Other => {}
+                    }
                 }
             }
         }
@@ -303,24 +305,41 @@ impl Input {
     }
 }
 
-/// True when `part` is a content part of an item in the root `input` array.
-fn input_part(doc: &Document, part: usize) -> Result<bool> {
+enum Part {
+    Media,
+    Pending,
+    Other,
+}
+
+/// An output array is a media carrier only for tool results. If the item type comes last,
+/// leave the bytes for normalization rather than committing them as text.
+fn input_part(doc: &Document, part: usize) -> Result<Part> {
     let Some(content) = doc.node(part)?.parent else {
-        return Ok(false);
+        return Ok(Part::Other);
     };
     let node = doc.node(content)?;
-    let named = |name: Option<Name>, value| name.map_or(Ok(false), |name| doc.name_is(name, value));
-    if !matches!(node.value, Value::Array) || !named(node.name, "content")? {
-        return Ok(false);
-    }
-    let Some(input) = node
-        .parent
-        .map(|item| doc.node(item))
-        .transpose()?
-        .and_then(|item| item.parent)
-    else {
-        return Ok(false);
+    let (Value::Array, Some(name), Some(item)) = (node.value, node.name, node.parent) else {
+        return Ok(Part::Other);
+    };
+    let Some(input) = doc.node(item)?.parent else {
+        return Ok(Part::Other);
     };
     let input = doc.node(input)?;
-    Ok(input.parent == Some(doc.root()) && named(input.name, "input")?)
+    if input.parent != Some(doc.root()) || !input.name.map_or(Ok(false), |name| doc.name_is(name, "input"))? {
+        return Ok(Part::Other);
+    }
+    if doc.name_is(name, "content")? {
+        return Ok(Part::Media);
+    }
+    if !doc.name_is(name, "output")? {
+        return Ok(Part::Other);
+    }
+    let Some(kind) = doc.member(item, "type")? else {
+        return Ok(Part::Pending);
+    };
+    if doc.string_is(kind, "function_call_output")? || doc.string_is(kind, "custom_tool_call_output")? {
+        Ok(Part::Media)
+    } else {
+        Ok(Part::Other)
+    }
 }
