@@ -361,7 +361,7 @@ async fn check_live_listings(server: &Served) {
         ),
         ("/v1/models", "data", "id", "gpt-next"),
         ("/v1beta/models", "models", "name", "models/gpt-next"),
-        ("/v1/models?client_version=0.154.0", "models", "slug", "gpt-next"),
+        ("/v1/models?client_version=0.180.0", "models", "slug", "gpt-next"),
     ] {
         let (status, _, page) = send(server, ("GET", path), &[], "").await;
         assert_eq!(status, 200, "{path}");

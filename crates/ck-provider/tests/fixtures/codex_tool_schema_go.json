@@ -2,7 +2,7 @@
   "integers": [
     {
       "name": "source/test_sync_tool",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"test_sync_tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"barrier\":{\"properties\":{\"participants\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"test_sync_tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"barrier\":{\"properties\":{\"participants\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
@@ -17,7 +17,7 @@
     },
     {
       "name": "source/test_sync_tool",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"test_sync_tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"barrier\":{\"properties\":{\"participants\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"test_sync_tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"barrier\":{\"properties\":{\"participants\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
@@ -32,361 +32,361 @@
     },
     {
       "name": "source/create_goal",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/create_goal",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/get_channels",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/get_channels",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/list_threads",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/list_threads",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/search_posts",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/search_posts",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/read_thread",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/read_thread",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__list",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__list\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__list\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__list",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__list\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__list\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__read",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"line_offset\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_lines\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"line_offset\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_lines\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__read",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"line_offset\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_lines\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"line_offset\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_lines\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__search",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"context_lines\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_results\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"context_lines\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_results\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/memories__search",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"context_lines\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_results\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"memories__search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"context_lines\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_results\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__list_windows",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_windows\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_windows\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__list_windows",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_windows\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_windows\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__list_items",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_items\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_item\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_items\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_item\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__list_items",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_items\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_item\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__list_items\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_item\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__read_item",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__read_item\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__read_item\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__read_item",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__read_item\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__read_item\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__search_contents",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/history__search_contents",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"history__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__list_files_by_prefix",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__list_files_by_prefix\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__list_files_by_prefix\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__list_files_by_prefix",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__list_files_by_prefix\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__list_files_by_prefix\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_results\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__read_file",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__read_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"start_line\":{\"anyOf\":[{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"stop_line\":{\"anyOf\":[{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__read_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"start_line\":{\"anyOf\":[{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"stop_line\":{\"anyOf\":[{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__read_file",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__read_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"start_line\":{\"anyOf\":[{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"stop_line\":{\"anyOf\":[{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__read_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"start_line\":{\"anyOf\":[{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"stop_line\":{\"anyOf\":[{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},{\"type\":\"null\"}]},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__search_contents",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_files\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_matches_per_file\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_files\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_matches_per_file\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/notes__search_contents",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_files\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_matches_per_file\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"notes__search_contents\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_files\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_matches_per_file\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/image_gen__imagegen",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"image_gen__imagegen\",\"parameters\":{\"type\":\"object\",\"properties\":{\"num_last_images_to_include\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"image_gen__imagegen\",\"parameters\":{\"type\":\"object\",\"properties\":{\"num_last_images_to_include\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/image_gen__imagegen",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"image_gen__imagegen\",\"parameters\":{\"type\":\"object\",\"properties\":{\"num_last_images_to_include\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"image_gen__imagegen\",\"parameters\":{\"type\":\"object\",\"properties\":{\"num_last_images_to_include\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/web__run",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"web__run\",\"parameters\":{\"type\":\"object\",\"properties\":{\"click\":{\"items\":{\"properties\":{\"id\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"image_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"open\":{\"items\":{\"properties\":{\"lineno\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"screenshot\":{\"items\":{\"properties\":{\"pageno\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"search_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"sports\":{\"items\":{\"properties\":{\"num_games\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"weather\":{\"items\":{\"properties\":{\"duration\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"web__run\",\"parameters\":{\"type\":\"object\",\"properties\":{\"click\":{\"items\":{\"properties\":{\"id\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"image_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"open\":{\"items\":{\"properties\":{\"lineno\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"screenshot\":{\"items\":{\"properties\":{\"pageno\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"search_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"sports\":{\"items\":{\"properties\":{\"num_games\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"weather\":{\"items\":{\"properties\":{\"duration\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/web__run",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"web__run\",\"parameters\":{\"type\":\"object\",\"properties\":{\"click\":{\"items\":{\"properties\":{\"id\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"image_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"open\":{\"items\":{\"properties\":{\"lineno\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"screenshot\":{\"items\":{\"properties\":{\"pageno\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"search_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"sports\":{\"items\":{\"properties\":{\"num_games\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"weather\":{\"items\":{\"properties\":{\"duration\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"web__run\",\"parameters\":{\"type\":\"object\",\"properties\":{\"click\":{\"items\":{\"properties\":{\"id\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"image_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"open\":{\"items\":{\"properties\":{\"lineno\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"screenshot\":{\"items\":{\"properties\":{\"pageno\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"search_query\":{\"items\":{\"properties\":{\"recency\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"sports\":{\"items\":{\"properties\":{\"num_games\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"weather\":{\"items\":{\"properties\":{\"duration\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}}}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__wait_agent",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__wait_agent",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/multi_agent_v1__wait_agent",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"multi_agent_v1__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"multi_agent_v1__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/multi_agent_v1__wait_agent",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"multi_agent_v1__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"multi_agent_v1__wait_agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/functions__create_goal",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/functions__create_goal",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__create_goal\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token_budget\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collab__read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collab__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collab__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collab__read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collab__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collab__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__get_channels",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__get_channels",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__get_channels\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__list_threads",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__list_threads",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__list_threads\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__search_posts",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__search_posts",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__search_posts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__read_thread",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__read_thread",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_thread\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"max_chars_per_post\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/collaboration__read_post",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"collaboration__read_post\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"offset_chars\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/exec_command",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"exec_command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_output_tokens\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"yield_time_ms\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"exec_command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_output_tokens\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"yield_time_ms\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/exec_command",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"exec_command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_output_tokens\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"yield_time_ms\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"exec_command\",\"parameters\":{\"type\":\"object\",\"properties\":{\"max_output_tokens\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"timeout_ms\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"},\"yield_time_ms\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/functions__write_stdin",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__write_stdin\",\"parameters\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__write_stdin\",\"parameters\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/functions__write_stdin",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__write_stdin\",\"parameters\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"functions__write_stdin\",\"parameters\":{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/tool_search",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"tool_search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"number\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"tool_search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },
     {
       "name": "source/tool_search",
-      "ua": "codex-tui/0.154.0",
+      "ua": "codex-tui/0.180.0",
       "in": "{\"tools\":[{\"type\":\"function\",\"name\":\"tool_search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"number\",\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}",
       "out": "{\"tools\":[{\"type\":\"function\",\"name\":\"tool_search\",\"parameters\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":[\"integer\",\"null\"],\"description\":\"Keep metadata\",\"minimum\":0,\"default\":1},\"unrelated\":{\"default\":1.5,\"type\":\"number\"}}},\"output_schema\":{\"properties\":{\"wall_time_seconds\":{\"type\":\"number\"}}}}],\"input\":[{\"type\":\"function_call\",\"arguments\":\"{\\\"limit\\\":1.5}\"}]}"
     },

@@ -2,7 +2,7 @@
   {
     "fn": "orphan",
     "headers": {
-      "User-Agent": "codex-tui/0.154.0",
+      "User-Agent": "codex-tui/0.180.0",
       "X-Openai-Subagent": "collab_spawn"
     },
     "in": "{\"input\":[{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"output\":\"paired\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"output\":\"second \u003cone\u003e\"},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"name\":\"send_message_to_thread\",\"namespace\":\"codex_app\",\"output\":{\"ok\":true, \"n\": 1.50}},{\"type\":\"function_call_output\",\"call_id\":\"c3\",\"name\":\"create_thread\",\"namespace\":\"other\",\"output\":\"kept\"},{\"type\":\"function_call_output\",\"name\":\"send_message_to_thread\",\"namespace\":\"codex_app\"},{\"type\":\"function_call_output\",\"call_id\":\"c4\",\"name\":\"unknown\",\"namespace\":\"codex_app\",\"output\":\"kept\"}]}",
@@ -12,7 +12,7 @@
   {
     "fn": "orphan",
     "headers": {
-      "User-Agent": "codex-tui/0.154.0",
+      "User-Agent": "codex-tui/0.180.0",
       "X-Openai-Subagent": "collab_spawn"
     },
     "in": "{\"input\":[{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"output\":\"paired\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"name\":\"create_thread\",\"namespace\":\"codex_app\",\"output\":\"second \u003cone\u003e\"},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"name\":\"send_message_to_thread\",\"namespace\":\"codex_app\",\"output\":{\"ok\":true, \"n\": 1.50}},{\"type\":\"function_call_output\",\"call_id\":\"c3\",\"name\":\"create_thread\",\"namespace\":\"other\",\"output\":\"kept\"},{\"type\":\"function_call_output\",\"name\":\"send_message_to_thread\",\"namespace\":\"codex_app\"},{\"type\":\"function_call_output\",\"call_id\":\"c4\",\"name\":\"unknown\",\"namespace\":\"codex_app\",\"output\":\"kept\"}]}",
@@ -39,7 +39,7 @@
   {
     "fn": "orphan",
     "headers": {
-      "User-Agent": "codex-tui/0.154.0",
+      "User-Agent": "codex-tui/0.180.0",
       "X-Openai-Subagent": "collab_spawn"
     },
     "in": "{\"input\":\"text\"}",
@@ -49,7 +49,7 @@
   {
     "fn": "orphan",
     "headers": {
-      "User-Agent": "codex-tui/0.154.0",
+      "User-Agent": "codex-tui/0.180.0",
       "X-Openai-Subagent": "collab_spawn"
     },
     "flag": true,

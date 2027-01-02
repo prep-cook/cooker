@@ -89,7 +89,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "version": [
             "0.150.0"
@@ -171,7 +171,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -297,7 +297,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -361,7 +361,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -424,7 +424,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -491,7 +491,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -561,7 +561,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -623,7 +623,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -688,7 +688,7 @@
             "28865bb8-7d56-59d8-8e90-4a420b800588"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -756,7 +756,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -829,7 +829,7 @@
             "abe4fab2-43e0-4fb6-932e-0c7e7182e4ed"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.6-luna"
@@ -897,7 +897,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -959,7 +959,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-combo": [
             "s=codex:sess-FAKE;x"
@@ -1026,7 +1026,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-fixed": [
             "v"
@@ -1094,7 +1094,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1157,7 +1157,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1228,7 +1228,7 @@
             "http://127.0.0.1:39119/responses"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1266,7 +1266,7 @@
               "codex-tui"
             ],
             "user-agent": [
-              "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+              "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
             ],
             "x-codex-routing-hint": [
               "model=gpt-5.4"
@@ -1306,7 +1306,7 @@
               "http://127.0.0.1:39119/responses"
             ],
             "user-agent": [
-              "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+              "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
             ],
             "x-codex-routing-hint": [
               "model=gpt-5.4"
@@ -1367,7 +1367,7 @@
             "http://127.0.0.1:36859/responses"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": ""
@@ -1399,7 +1399,7 @@
               "codex-tui"
             ],
             "user-agent": [
-              "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+              "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
             ]
           },
           "body": "{\"model\":\"gpt-5.4\",\"input\":[],\"stream\":true,\"instructions\":\"\"}"
@@ -1427,7 +1427,7 @@
               "http://127.0.0.1:36859/responses"
             ],
             "user-agent": [
-              "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+              "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
             ]
           },
           "body": ""
@@ -1478,7 +1478,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"reasoning\",\"summary\":[],\"content\":null},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\"},\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]}"
@@ -1532,7 +1532,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"model\":\"gpt-5.4\",\"instructions\":\"\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"go\"}]}],\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\"},\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]}"
@@ -1587,7 +1587,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"model\":\"gpt-5.4\",\"input\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"content\":[{\"type\":\"reasoning_text\",\"text\":\"plan\"}]},{\"type\":\"reasoning\",\"id\":\"rs_2\"},{\"type\":\"message\",\"role\":\"user\",\"content\":\"go\"}],\"stream\":true,\"store\":false,\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"],\"instructions\":\"\",\"tools\":[{\"type\":\"image_generation\",\"output_format\":\"png\"}]}"
@@ -1652,7 +1652,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1717,7 +1717,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1788,7 +1788,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1859,7 +1859,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -1928,7 +1928,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-routing-hint": [
             "model=gpt-5.4"
@@ -2002,7 +2002,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2055,7 +2055,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"instructions\":\"\",\"stream\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"],\"model\":\"gpt-5.4-mini\",\"store\":false,\"tool_choice\":{\"type\":\"image_generation\"},\"tools\":[{\"type\":\"image_generation\",\"action\":\"generate\",\"model\":\"route-model\"}],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"p\"}]}]}"
@@ -2116,7 +2116,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2184,7 +2184,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2249,7 +2249,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2312,7 +2312,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"instructions\":\"\",\"stream\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"],\"model\":\"gpt-5.4-mini\",\"store\":false,\"tool_choice\":{\"type\":\"image_generation\"},\"tools\":[{\"type\":\"image_generation\",\"action\":\"generate\",\"model\":\"gpt-5.4\"}],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"p\"}]}]}"
@@ -2372,7 +2372,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"instructions\":\"\",\"stream\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"],\"model\":\"gpt-5.4-mini\",\"store\":false,\"tool_choice\":{\"type\":\"image_generation\"},\"tools\":[{\"type\":\"image_generation\",\"action\":\"generate\",\"model\":\"gpt-5.4\"}],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"p\"}]}]}"
@@ -2432,7 +2432,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"instructions\":\"\",\"stream\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"],\"model\":\"gpt-5.4-mini\",\"store\":false,\"tool_choice\":{\"type\":\"image_generation\"},\"tools\":[{\"type\":\"image_generation\",\"action\":\"generate\",\"model\":\"gpt-5.4\"}],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"p\"}]}]}"
@@ -2522,7 +2522,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2580,7 +2580,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2647,7 +2647,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2708,7 +2708,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"model\":\"gpt-image-2.6-flare\",\"prompt\":\"edit\",\"images\":[{\"image_url\":\"data:image/png;base64,QUJD\"}]}"
@@ -2833,7 +2833,7 @@
             "my_app"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ],
           "x-codex-turn-metadata": [
             "{\"turn\":1}"
@@ -2892,7 +2892,7 @@
             "codex-tui"
           ],
           "user-agent": [
-            "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+            "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)"
           ]
         },
         "body": "{\"prompt\":\"x\",\"model\":\"gpt-image-2\"}"
