@@ -30,12 +30,11 @@ impl AntigravityExecutor {
         summary.source_format = Format::OpenAIResponse;
         summary.response_format = Format::OpenAIResponse;
         let stream = req.stream;
-        let answer = Box::pin(self.execute_reported(credential, summary, cfg)).await?;
+        let answer = Box::pin(self.execute_inner(credential, summary, cfg, true)).await?;
         let ResponseBody::Buffered(payload) = answer.body else {
             return Err(gemini::bad_gateway());
         };
-        let text =
-            compaction::summary_text(&payload).map_err(|e| compaction::statusless(format!("extract summary: {e}")))?;
+        let text = compaction::summary_text(&payload).map_err(|_| invalid_summary())?;
         let capsule = compaction::seal(&text, &model)
             .map_err(|e| compaction::statusless(format!("seal compaction capsule: {e}")))?;
         let usage = Some(compaction::summary_usage(&payload));
@@ -152,4 +151,40 @@ impl AntigravityExecutor {
         let ctx = crate::xlate::RequestCtx { model };
         crate::xlate::translate_antigravity_count(&ctx, &req.body).map_err(|e| gemini::status_err(400, e.to_string()))
     }
+}
+
+fn invalid_summary() -> ExecError {
+    ExecError::local(502, crate::exec::FailureScope::Request, "Invalid boundary input")
+}
+
+/// Check the native answer before translation hides why the turn stopped.
+pub(super) fn check_summary(data: &[u8]) -> Result<(), ExecError> {
+    let root = gj::parse(data);
+    let wrapped = root.get("response");
+    let response = if wrapped.exists() { wrapped } else { root };
+    let block = response.get("promptFeedback.blockReason");
+    if block.exists() && block.bytes().as_ref() != b"BLOCK_REASON_UNSPECIFIED" {
+        return Err(invalid_summary());
+    }
+    let mut visible_text = false;
+    for (index, candidate) in response.get("candidates").array().iter().enumerate() {
+        let finish = candidate.get("finishReason");
+        if finish.kind != gj::Kind::String || finish.bytes().as_ref() != b"STOP" {
+            return Err(invalid_summary());
+        }
+        for part in candidate.get("content.parts").array() {
+            if ["functionCall", "executableCode", "toolCall"]
+                .iter()
+                .any(|key| part.get(key).exists())
+            {
+                return Err(invalid_summary());
+            }
+            let text = part.get("text");
+            visible_text |= index == 0
+                && part.get("thought").kind != gj::Kind::True
+                && text.kind == gj::Kind::String
+                && !text.str().trim().is_empty();
+        }
+    }
+    visible_text.then_some(()).ok_or_else(invalid_summary)
 }

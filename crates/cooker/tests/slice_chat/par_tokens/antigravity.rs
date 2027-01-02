@@ -99,9 +99,8 @@ fn antigravity_compaction_without_a_total_is_charged() {
         path: COMPACT,
         stream: false,
         reply: antigravity_reply(&usage, false),
-        // The summary's usage carries zero details, whatever the upstream reported.
-        tokens: json!({"input_tokens":100,"output_tokens":70,"reasoning_tokens":0,
-            "cache_read_tokens":0,"cache_read_tokens_present":true,"total_tokens":170}),
+        tokens: json!({"input_tokens":100,"output_tokens":70,"reasoning_tokens":20,
+            "cache_read_tokens_present":false,"total_tokens":170}),
         debit: 170,
         told: json!({"input_tokens":100,"output_tokens":70,"total_tokens":170}),
     }]);
