@@ -74,7 +74,9 @@ pub(crate) fn publish(target: &mut Writer, identity: Identity, view: RequestView
 /// Publish the fields after any registered media have been written to the same stream.
 pub(crate) fn publish_document(target: &mut Writer, emitter: &mut Emitter, view: RequestView<'_>) -> Result<()> {
     let mut path = Vec::new();
-    fields(target, emitter, view, view.document.root(), &mut path, &mut 0)?;
+    // Oversized text fields follow the IDs of any binary payloads already published.
+    let mut next_media = view.media.len() as u64;
+    fields(target, emitter, view, view.document.root(), &mut path, &mut next_media)?;
     let ready = RequestFence::default().end(view, &ClientCapability)?;
     emitter.request_end(target, &ready)?;
     emitter.emit(target, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;

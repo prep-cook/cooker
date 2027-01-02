@@ -23,11 +23,15 @@ impl Rig {
 
     /// `bytes` for the shared frames, and as much for one exchange's metadata.
     pub(super) fn sized(bytes: usize) -> Self {
+        Self::limits(bytes, bytes)
+    }
+
+    pub(super) fn limits(bytes: usize, metadata: usize) -> Self {
         let directory = std::env::temp_dir().join(format!("ck-history-{}", uuid::Uuid::new_v4()));
         let mut config = Config::new(directory.clone());
         config.pool_bytes = Some(bytes);
         config.max_event_bytes = 16 * ck_stream::FRAME_BYTES;
-        config.max_metadata_bytes = bytes;
+        config.max_metadata_bytes = metadata;
         config.header_slots = 16;
         config.workers = 1;
         let store = Store::with_clock(config, Arc::new(ManualClock::default())).unwrap();
@@ -91,7 +95,7 @@ impl Rig {
             &self.store,
             identity(Direction::Request),
             Operation::Generate,
-            1 << 20,
+            self.store.capacity_frames() as u64 * ck_stream::FRAME_BYTES as u64,
         )
         .unwrap();
         ingress
@@ -119,25 +123,40 @@ impl Rig {
         response: &Writer,
         producer: Producer<'_>,
     ) -> (Writer, Document, Registry) {
+        self.try_expand(body, request, response, producer).unwrap()
+    }
+
+    pub(super) fn try_expand(
+        &self,
+        body: Value,
+        request: &Writer,
+        response: &Writer,
+        producer: Producer<'_>,
+    ) -> ck_provider::codec::Result<(Writer, Document, Registry)> {
         let mut client = self.request(body);
-        let (doc, media) = self.read(&mut client);
+        let (document, media) = self.read(&mut client);
         let new = OwnedRequest {
-            document: doc,
+            document,
             media,
             operation: Operation::Generate,
         };
-        let mut target = self.store.create().unwrap();
-        let mut request_records = self.store.reader(request.id(), 0).unwrap();
-        let mut response_records = self.store.reader(response.id(), 0).unwrap();
-        let stored = Stored {
-            request: (request, &mut request_records),
-            response: (response, &mut response_records),
-            answer: LocalId::new("resp_test").unwrap(),
-            producer,
-        };
-        expand(&mut target, identity(Direction::Request), new, stored).unwrap();
+        let mut target = self.store.create()?;
+        let result = target.expand_from(&client, request, response, |target, requests, responses| {
+            let stored = Stored {
+                request: (request, requests),
+                response: (response, responses),
+                answer: LocalId::new("resp_test").unwrap(),
+                producer,
+            };
+            expand(target, identity(Direction::Request), new, stored)
+        });
+        client.finish(ck_stream::Terminal::Gone);
+        if let Err(error) = result {
+            target.finish(ck_stream::Terminal::Gone);
+            return Err(error);
+        }
         let (doc, media) = self.read(&mut target);
-        (target, doc, media)
+        Ok((target, doc, media))
     }
 
     /// A Responses client's canonical request, rebuilt from its request records as the server
@@ -532,34 +551,20 @@ pub(super) fn history(out: &Value, to: To) -> Value {
 }
 
 #[test]
-fn continuation_still_refuses_binary_payloads_in_either_turn() {
+fn continuation_keeps_binary_payloads_in_both_turns() {
     let rig = Rig::new();
-    let image = json!({"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAEC"}]}]});
-    let text = json!({"model":"m","input":"plain"});
-    for (old, new) in [(&image, &text), (&text, &image)] {
-        let request = rig.request(old.clone());
-        let response = rig.stored(Source::AnthropicText, 1024);
-        let mut client = rig.request(new.clone());
-        let (document, media) = rig.read(&mut client);
-        let mut target = rig.store.create().unwrap();
-        let mut requests = rig.store.reader(request.id(), 0).unwrap();
-        let mut responses = rig.store.reader(response.id(), 0).unwrap();
-        let stored = Stored {
-            request: (&request, &mut requests),
-            response: (&response, &mut responses),
-            answer: LocalId::new("resp_test").unwrap(),
-            producer: CLAUDE_A,
-        };
-        let new = OwnedRequest {
-            document,
-            media,
-            operation: Operation::Generate,
-        };
-        assert!(matches!(
-            expand(&mut target, identity(Direction::Request), new, stored),
-            Err(ck_provider::codec::Error::Unsupported)
-        ));
-    }
+    let picture = json!({"type":"input_image","image_url":"data:image/png;base64,AAEC"});
+    let file = json!({"type":"input_file","filename":"f.pdf","file_data":"data:application/pdf;base64,BAU="});
+    let plain = json!({"type":"input_file","filename":"a.txt","file_data":"YQ=="});
+    let audio = json!({"type":"input_audio","input_audio":{"data":"AQIDBA==","format":"wav"}});
+    let old = json!({"role":"user","content":[picture,file]});
+    let new = json!({"role":"user","content":[plain,audio]});
+    let request = rig.request(json!({"model":"m","input":[old]}));
+    let response = rig.stored(Source::Chat, 1024);
+    let (mut owner, mut doc, media) = rig.expand(json!({"model":"m","input":[new]}), &request, &response, CODEX_A);
+    let out = attempt(&mut owner, &mut doc, &media, CODEX_A, To::Responses).unwrap();
+    assert_eq!(out["input"][0]["content"], old["content"]);
+    assert_eq!(out["input"][3]["content"], new["content"]);
 }
 
 #[test]

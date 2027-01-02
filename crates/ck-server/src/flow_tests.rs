@@ -8,6 +8,8 @@ use super::*;
 mod candidate_tests;
 #[path = "flow_tests/codex_count.rs"]
 mod codex_count;
+#[path = "flow_tests/continue_media.rs"]
+mod continue_media;
 #[path = "flow/credits_tests.rs"]
 mod credit_tests;
 #[path = "flow/router/tests.rs"]

@@ -124,3 +124,115 @@ fn continuation_republishes_oversized_text_in_both_turns() {
         assert!(doc.string_is(content, &expected).unwrap());
     }
 }
+
+#[test]
+fn continuation_releases_large_media_after_three_more_turns() {
+    let rig = Rig::limits(64 << 20, 4 << 20);
+    let used = || (rig.store.used_frames(), rig.store.used_metadata_bytes());
+    let before = used();
+    {
+        let uri = format!("data:image/png;base64,{}", "AAEC".repeat(5 << 20));
+        let mut previous = rig.request(json!({"model":"m","input":[{"role":"user","content":[
+            {"type":"input_image","image_url":uri}
+        ]}]}));
+        let mut response = rig.stored(Source::Chat, 1024);
+        for _ in 0..3 {
+            let (next, doc, media) = rig.expand(json!({"model":"m","input":"again"}), &previous, &response, CODEX_A);
+            let image = media.entries().next().unwrap();
+            let mut n = 0;
+            media
+                .raw_bytes(&doc, image.node, |bytes| {
+                    for &byte in bytes {
+                        assert_eq!(byte, (n % 3) as u8);
+                        n += 1;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(n, 15 << 20);
+            previous.finish(ck_stream::Terminal::Gone);
+            previous = next;
+        }
+        previous.finish(ck_stream::Terminal::Gone);
+        response.finish(ck_stream::Terminal::Gone);
+    }
+    assert_eq!(used(), before);
+}
+
+#[test]
+fn oversized_text_and_tool_media_have_distinct_ids_after_a_call() {
+    let rig = Rig::new();
+    let text = "x".repeat(270_000);
+    let request = rig.request(json!({"model":"m","input":text}));
+    let response = rig.stored(Source::LateCall, 1024);
+    let result = json!({"type":"function_call_output","call_id":"call_native","output":[
+        {"type":"input_image","image_url":format!("data:image/jpeg;base64,{}", "AQID".repeat(4000))},
+        {"type":"input_file","file_data":format!("data:application/pdf;base64,{}", "AQUH".repeat(4000)),"filename":"a.pdf"},
+        {"type":"input_audio","input_audio":{"data":"Cw0P".repeat(4000),"format":"mp3"}}
+    ]});
+    let (next, _, _) = rig.expand(
+        json!({"model":"m","previous_response_id":"resp_test","input":[result]}),
+        &request,
+        &response,
+        CODEX_A,
+    );
+    let answer = rig.stored(Source::Chat, 1024);
+    let (mut owner, mut doc, media) = rig.expand(json!({"model":"m","input":"again"}), &next, &answer, CODEX_A);
+    let out = attempt(&mut owner, &mut doc, &media, CODEX_A, To::Responses).unwrap();
+    assert_eq!(out["input"][0]["content"].as_str().unwrap().len(), text.len());
+    assert_eq!(out["input"][2]["output"], result["output"]);
+
+    // Output may arrive before the item type identifies it as a tool result.
+    let late = json!({"output":result["output"],"type":"function_call_output","call_id":"call_native"});
+    let (mut owner, mut doc, media) = rig.expand(
+        json!({"model":"m","previous_response_id":"resp_test","input":[late]}),
+        &request,
+        &response,
+        CODEX_A,
+    );
+    let out = attempt(&mut owner, &mut doc, &media, CODEX_A, To::Responses).unwrap();
+    assert_eq!(out["input"][2]["output"], result["output"]);
+}
+
+#[test]
+fn compaction_drops_the_old_picture_but_keeps_the_new_one() {
+    let rig = Rig::new();
+    let picture = |data: &str| {
+        json!({"model":"m","input":[{"role":"user","content":[
+            {"type":"input_image","image_url":format!("data:image/png;base64,{data}")}
+        ]}]})
+    };
+    let request = rig.request(picture("AAEC"));
+    let response = rig.stored(Source::Compaction, 1024);
+    let (mut owner, mut doc, media) = rig.expand(picture("BAU="), &request, &response, CODEX_A);
+    assert_eq!(media.entries().count(), 1);
+    let out = attempt(&mut owner, &mut doc, &media, CODEX_A, To::Responses).unwrap();
+    assert_eq!(out["input"][0]["type"], "compaction");
+    assert_eq!(out["input"][1], picture("BAU=")["input"][0]);
+}
+
+#[test]
+fn a_full_store_releases_the_partial_media_copy() {
+    let rig = Rig::limits(2 << 20, 4 << 20);
+    let picture = format!("data:image/png;base64,{}", "AQID".repeat(160_000));
+    let request = rig.request(json!({"model":"m","input":[{"role":"user","content":[
+        {"type":"input_image","image_url":picture}
+    ]}]}));
+    let response = rig.stored(Source::Chat, 1024);
+    let mut other = rig.store.create().unwrap();
+    let held = other.begin_scratch(1 << 20).unwrap();
+    let used = || (rig.store.used_frames(), rig.store.used_metadata_bytes());
+    let before = used();
+    let next = json!({"model":"m","input":"again"});
+    let error = rig
+        .try_expand(next.clone(), &request, &response, CODEX_A)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, ck_provider::codec::Error::Storage(ck_stream::Error::StoreFull)),
+        "{error:?}"
+    );
+    assert_eq!(used(), before);
+    drop(held);
+    rig.expand(next, &request, &response, CODEX_A);
+}
