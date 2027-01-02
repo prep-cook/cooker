@@ -19,6 +19,9 @@ use crate::Runtime;
 /// Go `http.MaxBytesError.Error()`.
 pub(crate) const MESSAGE: &str = "http: request body too large";
 
+/// The lowest limit for the management API, so that a limit set too low can be raised there.
+pub(crate) const ADMIN_FLOOR: u64 = 1 << 20;
+
 /// A body read stopped at the configured limit.
 #[derive(Clone, Debug)]
 pub(crate) struct TooLarge;
@@ -72,7 +75,10 @@ pub fn layer(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
 
 async fn limit(State(rt): State<Arc<Runtime>>, mut request: Request, next: Next) -> Response {
     let configured = rt.config().max_request_body_bytes();
-    let max = if super::errors::anthropic_body_path(request.uri().path()) {
+    let admin = crate::observability::api::is_admin_path(request.uri().path());
+    let max = if admin {
+        configured.map(|limit| limit.max(ADMIN_FLOOR))
+    } else if super::errors::anthropic_body_path(request.uri().path()) {
         Some(
             configured
                 .unwrap_or(u64::MAX)
@@ -88,7 +94,7 @@ async fn limit(State(rt): State<Arc<Runtime>>, mut request: Request, next: Next)
         .then(|| super::errors::renderer(request.uri(), request.headers()));
     // Capture and handlers share this bound; a reload cannot change an in-flight read.
     let response = if request.body().size_hint().lower() > max {
-        if crate::observability::api::is_admin_path(request.uri().path()) {
+        if admin {
             return crate::management::api::admin::body_too_large();
         }
         too_large()
@@ -229,18 +235,25 @@ mod tests {
     #[tokio::test]
     async fn a_declared_length_over_the_limit_answers_admin_in_its_format() {
         let rt = crate::testing::runtime("server: {max-request-body-bytes: 4}\n").await;
-        let app = layer(&rt, axum::Router::new().fallback(|| async { "reached" }));
+        let app = layer(&rt, axum::Router::new().fallback(|_: Bytes| async { "read" }));
         let mut app = crate::observability::api::router(&rt, app);
-        let mut refused = async |path: &str| {
-            let request = Request::post(path).body(Body::from("12345")).unwrap();
-            let response = tower_service::Service::call(&mut app, request).await.unwrap();
+        let mut post = async |path: &str, length: usize| {
+            let request = Request::post(path).body(Body::from(vec![b' '; length])).unwrap();
+            tower_service::Service::call(&mut app, request).await.unwrap()
+        };
+        let floor = 1 << 20;
+        for path in ["/admin/v0/server/latest-version", "/admin/v0/config/apply"] {
+            assert_eq!(post(path, floor).await.status(), 200, "{path}");
+        }
+        let mut refused = async |path: &str, length: usize| {
+            let response = post(path, length).await;
             assert_eq!(response.status(), 413, "{path}");
             let id = response.headers().get("x-request-id").cloned();
             let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
             (id, serde_json::from_slice::<serde_json::Value>(&body).unwrap())
         };
         for path in ["/admin/v0/server/latest-version", "/admin/v0/config/apply"] {
-            let (id, admin) = refused(path).await;
+            let (id, admin) = refused(path, floor + 1).await;
             let id = id.expect("an id").to_str().unwrap().to_owned();
             assert!(uuid::Uuid::parse_str(&id).is_ok(), "{id}");
             assert_eq!(admin["errors"][0]["request_id"], id.as_str(), "{admin}");
@@ -251,6 +264,6 @@ mod tests {
             assert_eq!(admin["errors"][0]["code"], "body_too_large", "{admin}");
             assert_eq!(admin["errors"][0]["status"], 413, "{admin}");
         }
-        assert_eq!(refused("/management.html").await.1["error"], MESSAGE);
+        assert_eq!(refused("/management.html", 5).await.1["error"], MESSAGE);
     }
 }

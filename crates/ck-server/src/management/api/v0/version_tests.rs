@@ -94,7 +94,8 @@ async fn a_body_over_the_limit_names_the_version() {
     let rt = crate::testing::runtime("server: {max-request-body-bytes: 4}\n").await;
     let app = crate::http::body_limit::layer(&rt, Router::new());
     let app = crate::observability::api::router(&rt, app);
-    let request = Request::post(LATEST).body(Body::from("12345")).unwrap();
+    let body = vec![b' '; crate::http::body_limit::ADMIN_FLOOR as usize + 1];
+    let request = Request::post(LATEST).body(Body::from(body)).unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(named(response.headers()), [API_VERSION]);

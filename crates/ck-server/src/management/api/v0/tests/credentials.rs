@@ -525,9 +525,9 @@ async fn multipart_limit_refuses_even_a_complete_form_prefix() {
         r#"{"type":"claude","access_token":"fake-new"}"#,
         "\r\n--b--\r\n"
     );
-    let config = format!("server: {{max-request-body-bytes: {}}}\n", form.len());
+    let rest = " ".repeat(1 << 20);
     let served = served_with(
-        &config,
+        "server: {max-request-body-bytes: 1}\n",
         Options {
             management_password: Some(KEY.into()),
             ..Options::default()
@@ -543,7 +543,7 @@ async fn multipart_limit_refuses_even_a_complete_form_prefix() {
             .header("if-none-match", "*")
             .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 1))))
             .body(Body::from_stream(futures_util::stream::iter(
-                [form, "overflow"].map(Ok::<_, std::io::Error>),
+                [form.to_owned(), rest.clone()].map(Ok::<_, std::io::Error>),
             )))
             .unwrap();
         let answer = app.clone().oneshot(request).await.unwrap();

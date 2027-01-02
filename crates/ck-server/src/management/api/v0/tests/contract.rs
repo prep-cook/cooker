@@ -257,7 +257,8 @@ where
         }
         if lists("413") {
             let limited = limited((case.setup)().await).await;
-            let case = Case { body: "{}", ..*case };
+            static LARGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| " ".repeat((1 << 20) + 1));
+            let case = Case { body: &LARGE, ..*case };
             answers.push(answer(limited, method, &case, Some(KEY), 413).await);
         }
     }
