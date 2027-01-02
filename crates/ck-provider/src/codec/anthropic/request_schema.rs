@@ -233,6 +233,9 @@ fn tool_call(doc: &Document, call: usize) -> Result<()> {
     if let Some(namespace) = doc.member(call, "namespace")? {
         super::string(doc, namespace)?;
     }
+    if super::is(doc, call, "arguments_format", "invalid_json")? {
+        return super::string(doc, doc.required(function, "arguments")?);
+    }
     if !super::is(doc, call, "arguments_format", "json")? {
         return Err(Error::Unsupported);
     }

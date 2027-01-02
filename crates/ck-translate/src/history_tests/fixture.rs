@@ -190,7 +190,7 @@ impl Rig {
             let mut allocator = stored.allocator();
             let mut reader = self.store.reader(stored.id(), 0).unwrap();
             let answer = LocalId::new("resp_test").unwrap();
-            project(&mut owner, &mut doc, &mut allocator, &mut reader, producer, answer).unwrap();
+            project(&mut owner, &mut doc, &mut allocator, &mut reader, producer, answer, &[]).unwrap();
         }
         (owner, doc, media)
     }

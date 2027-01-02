@@ -137,6 +137,8 @@ fn malformed_truncated_and_contradictory_responses_never_complete() {
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n".to_owned(),
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}".to_owned(),
         [json!({"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"message","role":"assistant","content":[]}}),json!({"type":"response.output_text.delta","output_index":0,"item_id":"i","content_index":0,"delta":"prefix"}),json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[{"id":"i","type":"message","content":[{"type":"output_text","text":"changed"}]}]}})].iter().map(|v|format!("data: {v}\n\n")).collect(),
+        // Broken arguments need an answer that did not complete, whatever the call says.
+        format!("data: {}\n\n", json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[{"id":"i","type":"function_call","call_id":"c","name":"f","arguments":"{\"x\":","status":"incomplete"}]}})),
     ];
     for wire in cases {
         let mut m = Mapped::new();

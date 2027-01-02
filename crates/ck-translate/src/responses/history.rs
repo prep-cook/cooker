@@ -73,6 +73,7 @@ struct Call {
     name: usize,
     namespace: Option<usize>,
     custom: bool,
+    incomplete: bool,
     arguments: usize,
 }
 
@@ -108,6 +109,7 @@ pub fn project(
     reader: &mut Reader,
     producer: Producer<'_>,
     answer: LocalId,
+    input: &[usize],
 ) -> Result<()> {
     let mut reduction = Reduction {
         answer,
@@ -126,7 +128,7 @@ pub fn project(
             _ => reduction.record(stored, kind, event)?,
         }
     }
-    reduction.splice(owner, doc, stored, producer)
+    reduction.splice(owner, doc, stored, producer, input)
 }
 
 /// Drops every message before the last compaction item except system and developer messages:
@@ -235,6 +237,11 @@ impl Reduction {
             Kind::ToolStart => self.tool(event, x),
             Kind::Annotation => self.annotation(event, x),
             Kind::ItemEnd => self.finished_item(event, x),
+            Kind::ToolEnd if super::is(event, event.root(), "status", "incomplete")? => {
+                let call = self.find_call(event, x)?;
+                self.calls[call].incomplete = true;
+                Ok(())
+            }
             Kind::Compact => self.compact(event),
             // Lifecycle, accounting and metadata records carry nothing a request sends back.
             Kind::ResponseStart
@@ -423,6 +430,7 @@ impl Reduction {
             name,
             namespace,
             custom,
+            incomplete: false,
             arguments,
         })?;
         Ok(())
@@ -544,6 +552,7 @@ impl Reduction {
     }
 }
 
+mod cut_calls;
 mod hosted;
 mod splice;
 

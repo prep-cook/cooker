@@ -27,7 +27,9 @@ fn answer(id: &str) -> Vec<Value> {
     ]
 }
 
+/// A call at the end is cut by the output limit, so its block never closes.
 fn streamed(blocks: &[Value]) -> Reply {
+    let cut = blocks.last().is_some_and(|block| block["type"] == "tool_use");
     let mut events = vec![
         json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant",
         "model":"relay-model","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}),
@@ -64,9 +66,14 @@ fn streamed(blocks: &[Value]) -> Reply {
         for delta in deltas {
             events.push(json!({"type":"content_block_delta","index":index,"delta":delta}));
         }
-        events.push(json!({"type":"content_block_stop","index":index}));
+        if cut && index + 1 == blocks.len() {
+            events.pop();
+        } else {
+            events.push(json!({"type":"content_block_stop","index":index}));
+        }
     }
-    events.push(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}));
+    let reason = if cut { "max_tokens" } else { "end_turn" };
+    events.push(json!({"type":"message_delta","delta":{"stop_reason":reason},"usage":{"output_tokens":2}}));
     events.push(json!({"type":"message_stop"}));
     let body: String = events
         .iter()
@@ -173,6 +180,29 @@ async fn buffered_failed_search() {
     let body: Value = serde_json::from_slice(&upstream.captured()[1].body).unwrap();
     assert_eq!(body["messages"][1]["content"], json!(blocks));
     rt.finish_shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_call_cut_after_a_search_is_left_out() {
+    for kept in [answer("cut"), answer("cut")[..3].to_vec()] {
+        let call = json!({"type":"tool_use","id":"toolu_1","name":"write_file","input":{"path":"story.txt"}});
+        let blocks = [kept.clone(), vec![call]].concat();
+        let upstream = StreamUpstream::start([streamed(&blocks), Route::Claude.answer()]).await;
+        let rt = crate::testing::runtime(&Route::Claude.config(&upstream)).await;
+        let router = crate::router(rt.clone());
+        let body = json!({"model":"fast","input":"news","store":true,"stream":false,"tools":[{"type":"web_search"},
+            {"type":"function","name":"write_file","parameters":{"type":"object"}}]});
+        let (status, text) = post(&router, body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["status"], "incomplete", "{text}");
+        Client::Http(router)
+            .turn(&[json!({"role":"user","content":"again"})], Some(&response["id"]))
+            .await;
+        let body: Value = serde_json::from_slice(&upstream.captured()[1].body).unwrap();
+        assert_eq!(body["messages"][1]["content"], json!(kept));
+        rt.finish_shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

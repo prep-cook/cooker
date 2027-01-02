@@ -4,6 +4,7 @@
 //! this crate calls; ck-provider never depends on this crate.
 mod alias;
 pub mod anthropic;
+mod arguments;
 pub mod audio;
 mod boundary;
 pub mod chat;

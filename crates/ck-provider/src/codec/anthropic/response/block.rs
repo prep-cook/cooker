@@ -473,28 +473,40 @@ impl State {
         )?;
         Ok(())
     }
-    pub(super) fn block_stop(&mut self, owner: &mut Writer, index: u64, origin: Origin<'_>) -> Result<()> {
+    pub(super) fn block_stop(&mut self, owner: &mut Writer, index: u64, cut: bool, origin: Origin<'_>) -> Result<()> {
         let position = self.open(index)?;
         if !self.blocks[position].fragments
             && let Some(initial) = self.blocks[position].initial.take()
+            && !(cut && empty_object(&initial)?)
         {
             self.arguments(owner, index, &initial, initial.root(), false, None)?;
         }
         let block = &mut self.blocks[position];
         if let Some((source, parser)) = &mut block.arguments {
-            if block.fragments {
-                parser.finish(source)?;
-                // Native tool input is an object, as request validation also requires.
-                if !matches!(parser.pending_node(source, 0)?.kind, json::Kind::Object) {
-                    return Err(Error::Schema);
+            let invalid = if block.fragments {
+                match parser.finish(source) {
+                    Ok(()) if parser.pending_node(source, 0)?.kind == json::Kind::Object => None,
+                    Ok(()) => return Err(Error::Schema),
+                    // Only the stop reason can confirm that the last tool was cut short.
+                    Err(error @ Error::Truncated) if block.web_search => Some(error),
+                    Err(error @ (Error::Truncated | Error::Json)) if block.kind == "function" => Some(error),
+                    Err(error) => return Err(error),
                 }
-            }
+            } else {
+                None
+            };
+            let truncated = invalid.is_some() || (cut && !block.fragments);
+            self.truncated_tool = invalid;
             self.emitter.emit(
                 owner,
                 Kind::ToolEnd,
                 block.scope,
                 |e| {
-                    e.bytes(if block.fragments && block.input.is_none() {
+                    e.bytes(if truncated {
+                        b",\"status\":\"incomplete\",\"valid_json\":false"
+                    } else if cut {
+                        b",\"status\":\"incomplete\""
+                    } else if block.fragments && block.input.is_none() {
                         b",\"status\":\"completed\",\"valid_json\":true"
                     } else {
                         b",\"status\":\"completed\""
@@ -502,7 +514,9 @@ impl State {
                 },
                 |e| {
                     // Reuse the parsed arguments so clients need not join and parse the deltas again.
-                    if block.web_search
+                    if !cut
+                        && !truncated
+                        && block.web_search
                         && block.fragments
                         && let Some(query) = parser.member(source, 0, "query")?
                         && let node = parser.pending_node(source, query)?

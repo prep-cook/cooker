@@ -203,27 +203,14 @@ fn normalize_message(
             } else {
                 doc.required(c, "function")?
             };
-            let mut format = if custom { "text" } else { "json" };
+            let mut format = Value::Text(if custom { "text" } else { "json" });
             if let Some(arguments) = doc.member(function, "arguments")? {
                 require_string(doc, arguments)?;
                 if !custom {
-                    let lease = encode::scratch(owner, |e| {
-                        let mut decoded = doc.chars(arguments)?;
-                        while let Some(c) = decoded.next_scalar()? {
-                            e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-                        }
-                        Ok(())
-                    })?;
-                    // Official arguments are the model's string and may not be JSON; such a
-                    // string stays as sent, and only destinations taking a string accept it.
-                    match doc.import_json(owner, lease) {
-                        Ok(parsed) => doc.transplant(arguments, parsed)?,
-                        Err(error) if ck_provider::codec::json::not_json(&error) => format = "invalid_json",
-                        Err(error) => return Err(error),
-                    }
+                    format = crate::arguments::parse(owner, doc, arguments)?;
                 }
             }
-            doc.set(c, "arguments_format", Value::Text(format))?;
+            doc.set(c, "arguments_format", format)?;
         }
     }
     Ok(())

@@ -6,7 +6,6 @@ use ck_provider::codec::chat::{
 use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
     document::{Document, Name, Value},
-    encode,
     event::{Emitter, Identity, Kind, Scope},
     json,
     media::{self, Registry},

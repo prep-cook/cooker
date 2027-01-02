@@ -527,3 +527,12 @@ async fn claude_continues_after_a_foreign_search() {
     assert!(parts[2].get("citations").is_none());
     server.abort();
 }
+
+#[path = "claude_cut_search.rs"]
+mod claude_cut_search;
+
+#[path = "cut_call.rs"]
+mod cut_call;
+
+#[path = "replayed_cut_call.rs"]
+mod replayed_cut_call;

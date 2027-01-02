@@ -26,6 +26,9 @@ impl State {
         if let Some(name) = event.name(source)? {
             names_type(&doc, kind, source, name)?;
         }
+        if self.truncated_tool.is_some() && !doc.string_is(kind, "message_delta")? && !doc.string_is(kind, "ping")? {
+            return Err(self.truncated_tool.take().ok_or(Error::Schema)?);
+        }
         if doc.string_is(kind, "error")? {
             return self.upstream_error(owner, &doc);
         }
@@ -64,6 +67,7 @@ impl State {
             self.block_stop(
                 owner,
                 doc.unsigned(doc.required(root, "index")?)?,
+                false,
                 Some((&doc, source, event)),
             )?;
         } else if doc.string_is(kind, "message_delta")? {
@@ -197,7 +201,7 @@ impl State {
             }
             for (index, block) in doc.children(content)?.enumerate() {
                 self.block_start(owner, doc, block, index as u64, true, None)?;
-                self.block_stop(owner, index as u64, None)?;
+                self.block_stop(owner, index as u64, false, None)?;
             }
         }
         self.update_usage(owner, doc, message)
@@ -208,9 +212,20 @@ impl State {
             return Err(Error::Schema);
         }
         let root = doc.root();
+        let ending = doc
+            .required(root, "delta")
+            .and_then(|delta| Ok((delta, doc.member(delta, "stop_reason")?)));
+        let capped = match ending {
+            Ok((_, Some(reason))) if matches!(doc.node(reason)?.value, Value::String(_)) => token_limit(doc, reason)?,
+            _ => false,
+        };
+        // Anthropic sends no content_block_stop for a tool block that the limit cut.
+        if capped && let Some(index) = self.open_cut_tool() {
+            self.block_stop(owner, index, true, None)?;
+        }
         self.update_usage(owner, doc, root)?;
-        let delta = doc.required(root, "delta")?;
-        if let Some(reason) = doc.member(delta, "stop_reason")?
+        let (delta, reason) = ending?;
+        if let Some(reason) = reason
             && !matches!(doc.node(reason)?.value, Value::Null)
         {
             return self.finish_choice(owner, doc, delta, Some(origin));
@@ -244,13 +259,22 @@ impl State {
         )?;
         Ok(())
     }
-    pub(super) fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
-        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
-            self.finish_unstated(owner)?;
+    fn open_cut_tool(&self) -> Option<u64> {
+        let (last, earlier) = self.blocks.split_last()?;
+        (last.open && (last.kind == "function" || last.web_search) && !earlier.iter().any(|b| b.open))
+            .then_some(last.index)
+    }
+    pub(super) fn update_usage(&mut self, owner: &mut Writer, doc: &Document, parent: usize) -> Result<()> {
+        if let Some(usage) = doc.member(parent, "usage")? {
+            self.usage.update(owner, doc, usage)?;
+            // Hold usage reported after the invalid input until the stop reason confirms a cut.
+            if self.truncated_tool.is_none() {
+                self.publish_usage(owner, false)?;
+            }
         }
-        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
-            return Err(Error::Truncated);
-        }
+        Ok(())
+    }
+    pub(super) fn publish_usage(&mut self, owner: &mut Writer, final_snapshot: bool) -> Result<()> {
         if self.usage.seen() {
             self.emitter.emit(
                 owner,
@@ -258,11 +282,21 @@ impl State {
                 Scope::default(),
                 |e| {
                     e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, true)
+                    self.usage.write(e, final_snapshot)
                 },
                 |_| Ok(()),
             )?;
         }
+        Ok(())
+    }
+    pub(super) fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
+        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
+            self.finish_unstated(owner)?;
+        }
+        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
+            return Err(Error::Truncated);
+        }
+        self.publish_usage(owner, true)?;
         self.emitter.emit(
             owner,
             Kind::Done,

@@ -4,7 +4,6 @@ use super::{Diagnostic, Egress, Table, block::Block, local, mapped, native};
 use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
-    encode,
     event::{Kind, LocalId},
     pieces::Pieces,
 };
@@ -249,19 +248,19 @@ impl Egress {
     }
     /// Parses the collected argument fragments into the call's `args` object, and ends the
     /// part of a call outside any block: it fills its buffered placeholder, or is written with
-    /// the streamed parts queued behind it.
+    /// the streamed parts queued behind it. A cut call without an object is left out.
     pub(super) fn tool_end(
         &mut self,
         owner: &mut Writer,
         event: &Document,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        self.tool_args(owner, event)?;
+        let block = self.block(event)?;
+        let keep = self.blocks[block].tool_args(owner, event)?;
         let x = event.required(event.root(), "x_ck")?;
         if event.member(x, "block_index")?.is_some() {
             return Ok(());
         }
-        let block = self.block(event)?;
         let Block {
             item,
             choice,
@@ -271,12 +270,21 @@ impl Egress {
         } = self.blocks.swap_remove(block);
         if let Some(slot) = slot {
             let body = self.body.as_mut().ok_or(Error::Schema)?;
+            if !keep {
+                return body.detach(body.node(slot)?.parent.ok_or(Error::Schema)?, slot);
+            }
             let part = body.absorb(document)?;
             return body.transplant(slot, part);
         }
         let parked = self.parked.iter().position(|p| p.call == Some(item));
-        let parked = &mut self.parked[parked.ok_or(Error::Schema)?];
-        (parked.call, parked.part) = (None, Some(document));
+        let parked = parked.ok_or(Error::Schema)?;
+        if keep {
+            self.parked[parked].call = None;
+            self.parked[parked].part = Some(document);
+        } else {
+            self.parked[parked..].rotate_left(1);
+            self.parked.swap_remove(self.parked.len() - 1);
+        }
         while let Some(next) = self.parked.iter().position(|p| p.choice == choice) {
             if self.parked[next].part.is_none() {
                 break;
@@ -316,28 +324,6 @@ impl Egress {
             }
         }
         Ok(())
-    }
-    fn tool_args(&mut self, owner: &mut Writer, event: &Document) -> Result<()> {
-        let block = self.block(event)?;
-        let entry = &mut self.blocks[block];
-        let arguments = entry.arguments.take().ok_or(Error::Schema)?;
-        entry.complete(owner)?;
-        let doc = &mut entry.document;
-        if doc.node(arguments)?.first.is_none() {
-            return Ok(());
-        }
-        let raw = encode::scratch(owner, |e| {
-            let mut chars = doc.chars(arguments)?;
-            while let Some(c) = chars.next_scalar()? {
-                e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-            }
-            Ok(())
-        })?;
-        let value = doc.import_json(owner, raw)?;
-        super::super::object(doc, value)?;
-        let call = doc.required(doc.root(), "functionCall")?;
-        doc.rename(value, "args")?;
-        doc.append(call, value)
     }
     /// Sets a native part member from a record's payload: a function response, executable
     /// code or its result, or an audio transcription.
@@ -519,7 +505,7 @@ fn blank(part: &Document) -> Result<bool> {
     let Some(first) = first else { return Ok(true) };
     Ok(part.member(part.root(), "thought")? == Some(first) && part.node(first)?.next.is_none())
 }
-fn empty_part(owner: &mut Writer, thought: bool) -> Result<Document> {
+pub(super) fn empty_part(owner: &mut Writer, thought: bool) -> Result<Document> {
     mapped(owner, |e| e.bytes(if thought { b"{\"thought\":true}" } else { b"{}" }))
 }
 /// Absorbs a record into `doc` and returns the offset of its node indexes there. Records stay

@@ -62,7 +62,15 @@ pub fn expand(target: &mut Writer, identity: Identity, new: OwnedRequest, stored
     let before = doc.children(messages)?.count();
     let (response, reader) = stored.response;
     let mut decoder = response.decoder_for(target)?;
-    super::project(target, doc, &mut decoder, reader, stored.producer, stored.answer)?;
+    super::project(
+        target,
+        doc,
+        &mut decoder,
+        reader,
+        stored.producer,
+        stored.answer,
+        &input,
+    )?;
     replayed(target, doc, doc.children(messages)?.skip(before), x, &mut named)?;
     let first_new = input.first().copied();
     for &message in input.iter() {

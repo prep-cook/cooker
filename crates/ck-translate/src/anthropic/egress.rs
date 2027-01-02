@@ -1,6 +1,7 @@
 use super::{Table, index::Index, is, mapped, member, object, string};
 
 mod block;
+mod cut_input;
 mod envelope;
 mod reasoning;
 mod search;

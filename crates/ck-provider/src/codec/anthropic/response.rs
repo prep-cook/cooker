@@ -57,6 +57,7 @@ struct State {
     tools: ClientTools,
     usage: Usage,
     message_started: bool,
+    truncated_tool: Option<Error>,
     finished: bool,
     refusal: Option<event::Refusal>,
     terminal: bool,
@@ -102,6 +103,7 @@ impl Ingress {
                 tools: ClientTools::default(),
                 usage: Usage::default(),
                 message_started: false,
+                truncated_tool: None,
                 finished: false,
                 refusal: None,
                 terminal: false,
@@ -358,9 +360,14 @@ impl State {
                 },
                 |_| Ok(()),
             )?;
+            let capped = match doc.member(root, "stop_reason")? {
+                Some(reason) if matches!(doc.node(reason)?.value, Value::String(_)) => token_limit(doc, reason)?,
+                _ => false,
+            };
             for (index, block) in doc.children(content)?.enumerate() {
                 self.block_start(owner, doc, block, index as u64, true, None)?;
-                self.block_stop(owner, index as u64, None)?;
+                let cut = capped && doc.node(block)?.next.is_none() && is(doc, block, "type", "tool_use")?;
+                self.block_stop(owner, index as u64, cut, None)?;
             }
             self.update_usage(owner, doc, root)?;
             self.finish_choice(owner, doc, root, None)?;
@@ -392,22 +399,6 @@ impl State {
         self.terminal = true;
         Ok(())
     }
-    fn update_usage(&mut self, owner: &mut Writer, doc: &Document, parent: usize) -> Result<()> {
-        if let Some(usage) = doc.member(parent, "usage")? {
-            self.usage.update(owner, doc, usage)?;
-            self.emitter.emit(
-                owner,
-                Kind::Usage,
-                Scope::default(),
-                |e| {
-                    e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, false)
-                },
-                |_| Ok(()),
-            )?;
-        }
-        Ok(())
-    }
     fn finish_choice(&mut self, owner: &mut Writer, doc: &Document, parent: usize, origin: Origin<'_>) -> Result<()> {
         self.require_active()?;
         if self.blocks.iter().any(|b| b.open) {
@@ -415,17 +406,23 @@ impl State {
         }
         let reason = doc.required(parent, "stop_reason")?;
         string(doc, reason)?;
-        let mapped =
-            if doc.string_is(reason, "max_tokens")? || doc.string_is(reason, "model_context_window_exceeded")? {
-                "length"
-            } else if doc.string_is(reason, "tool_use")? {
-                "tool_calls"
-            } else if doc.string_is(reason, "refusal")? {
-                self.refusal = event::Refusal::read(doc, parent)?;
-                "content_filter"
-            } else {
-                "stop"
-            };
+        let capped = token_limit(doc, reason)?;
+        if let Some(error) = self.truncated_tool.take() {
+            if !capped {
+                return Err(error);
+            }
+            self.publish_usage(owner, false)?;
+        }
+        let mapped = if capped {
+            "length"
+        } else if doc.string_is(reason, "tool_use")? {
+            "tool_calls"
+        } else if doc.string_is(reason, "refusal")? {
+            self.refusal = event::Refusal::read(doc, parent)?;
+            "content_filter"
+        } else {
+            "stop"
+        };
         self.emitter.emit(
             owner,
             Kind::ItemEnd,
@@ -506,6 +503,9 @@ impl State {
         Ok(())
     }
 }
+fn token_limit(doc: &Document, reason: usize) -> Result<bool> {
+    Ok(doc.string_is(reason, "max_tokens")? || doc.string_is(reason, "model_context_window_exceeded")?)
+}
 fn string_or(doc: &Document, parent: usize, key: &str, default: &str, e: &mut Encoder<'_, '_>) -> Result<()> {
     if let Some(node) = doc.member(parent, key)? {
         string(doc, node)?;
@@ -583,4 +583,9 @@ fn event_origin(origin: Origin<'_>, kind: &str, known: &[&str], e: &mut Encoder<
     } else {
         e.bytes(b",\"source\":{\"protocol\":\"anthropic\"}")
     }
+}
+
+fn empty_object(doc: &Document) -> Result<bool> {
+    let root = doc.root();
+    Ok(matches!(doc.node(root)?.value, Value::Object) && doc.children(root)?.next().is_none())
 }

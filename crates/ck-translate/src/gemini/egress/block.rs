@@ -1,9 +1,13 @@
 //! An open part and the strings it collects.
 
-use super::{Egress, part::move_absorbed};
+use super::{
+    Egress,
+    part::{empty_part, move_absorbed},
+};
 use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
+    encode,
     event::LocalId,
     pieces::Pieces,
 };
@@ -61,6 +65,39 @@ impl Block {
     /// Completes the collected strings, before the part's document leaves the block.
     pub(super) fn complete(&mut self, owner: &mut Writer) -> Result<()> {
         self.strings.complete(owner, &mut self.document)
+    }
+    pub(super) fn tool_args(&mut self, owner: &mut Writer, event: &Document) -> Result<bool> {
+        let arguments = self.arguments.take().ok_or(Error::Schema)?;
+        self.complete(owner)?;
+        let doc = &mut self.document;
+        let incomplete = super::super::is(event, event.root(), "status", "incomplete")?;
+        if doc.node(arguments)?.first.is_none() && !incomplete {
+            return Ok(true);
+        }
+        let raw = encode::scratch(owner, |e| {
+            let mut chars = doc.chars(arguments)?;
+            while let Some(c) = chars.next_scalar()? {
+                e.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?;
+            }
+            Ok(())
+        })?;
+        let parsed = doc
+            .import_json(owner, raw)
+            .and_then(|value| super::super::object(doc, value).map(|()| value));
+        let value = match parsed {
+            Err(error)
+                if incomplete && (matches!(error, Error::Schema) || ck_provider::codec::json::not_json(&error)) =>
+            {
+                self.document = empty_part(owner, false)?;
+                self.split = true;
+                return Ok(false);
+            }
+            result => result?,
+        };
+        let call = doc.required(doc.root(), "functionCall")?;
+        doc.rename(value, "args")?;
+        doc.append(call, value)?;
+        Ok(true)
     }
 }
 

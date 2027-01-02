@@ -130,8 +130,8 @@ pub(super) fn function_call(ctx: &Ctx<'_>, call: usize, function: usize, e: &mut
             doc.write(arguments, e)?;
             e.bytes(b"}")?;
         }
-        Some(arguments) => doc.write(arguments, e)?,
-        None => e.bytes(b"{}")?,
+        Some(arguments) if !is(doc, call, "arguments_format", "invalid_json")? => doc.write(arguments, e)?,
+        _ => e.bytes(b"{}")?,
     }
     if let Some(id) = doc.member(call, "id")?
         && string_like(doc, id)?
