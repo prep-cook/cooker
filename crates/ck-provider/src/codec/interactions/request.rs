@@ -11,6 +11,7 @@
 
 use super::tools::{self as declarations, Identities};
 use crate::boundary::is;
+use crate::codec::gemini::request_search;
 use crate::codec::{
     self, Capability, Error, Operation, RequestView, Result, ValidatedRequest,
     chat::request::gemini,
@@ -66,7 +67,7 @@ impl Egress<'_> {
         &self,
         request: &ValidatedRequest<'_>,
         owner: &mut Writer,
-        fill_missing_call_signatures: bool,
+        gemini_upstream: bool,
     ) -> Result<(ScratchLease, Identities)> {
         let view = request.for_destination(DESTINATION)?;
         view.document.check_owner(owner)?;
@@ -81,9 +82,7 @@ impl Egress<'_> {
             Some(tools) => declarations::identities(tools, self.antigravity())?,
             None => Identities::new(),
         };
-        let lease = encode::scratch(owner, |e| {
-            write(view, self, tools.as_deref(), fill_missing_call_signatures, e)
-        })?;
+        let lease = encode::scratch(owner, |e| write(view, self, tools.as_deref(), gemini_upstream, e))?;
         Ok((lease, identities))
     }
 }
@@ -254,27 +253,33 @@ struct Ctx<'v> {
     /// get one more `external_`, and the token limit moves to `agent_config`.
     antigravity: bool,
     history: History<'v>,
-    fill_missing_call_signatures: bool,
+    gemini_upstream: bool,
+    search: bool,
 }
 
 fn write(
     view: RequestView<'_>,
     egress: &Egress<'_>,
     native_tools: Option<&[crate::xlate::responses_tools::Descriptor<'_>]>,
-    fill_missing_call_signatures: bool,
+    gemini_upstream: bool,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
     let src = source(doc)?;
+    let antigravity = egress.antigravity();
+    let search = gemini_upstream
+        && !antigravity
+        && request_search::selected(doc, native_tools.is_some_and(|tools| !tools.is_empty()))?;
     doc.with_table(|table| {
         let ctx = Ctx {
             view,
             doc,
             src,
             responses: native_tools.is_some(),
-            antigravity: egress.antigravity(),
+            antigravity,
             history: History::read(doc, table)?,
-            fill_missing_call_signatures,
+            gemini_upstream,
+            search,
         };
         body(&ctx, egress, native_tools, e)
     })?;
@@ -321,7 +326,7 @@ fn body(
         }
     }
     if let Some(raw) = native_tools {
-        declarations::write(raw, ctx.antigravity, e)
+        declarations::write(raw, ctx.antigravity, ctx.search, e)
     } else {
         tools(ctx, e)
     }

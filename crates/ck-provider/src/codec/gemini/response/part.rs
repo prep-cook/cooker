@@ -90,7 +90,14 @@ fn item_scope(choice: u64, item: u64) -> Result<Scope> {
 }
 
 impl State {
-    pub(super) fn part(&mut self, owner: &mut Writer, doc: &Document, part: usize, slot: usize) -> Result<()> {
+    pub(super) fn part(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        part: usize,
+        slot: usize,
+        grounding: Option<usize>,
+    ) -> Result<()> {
         super::super::object(doc, part)?;
         let reasoning = match doc.member(part, "thought")? {
             Some(n) => match doc.node(n)?.value {
@@ -145,6 +152,9 @@ impl State {
             self.signature(owner, doc, signature, scope, end)?;
         }
         self.payload(owner, doc, part, scope, (slot, item), (reasoning, text_end))?;
+        if let Some(metadata) = grounding {
+            self.grounding(owner, doc, metadata, slot)?;
+        }
         if let Some(signature) = signature.filter(|_| !early) {
             self.signature(owner, doc, signature, scope, end)?;
         }

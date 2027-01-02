@@ -8,6 +8,7 @@
 
 use ck_stream::{ScratchLease, Writer};
 
+pub(in crate::codec) mod request;
 pub mod response;
 pub use response::Ingress;
 

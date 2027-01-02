@@ -69,7 +69,9 @@ fn turns(view: RequestView<'_>, messages: usize, index: &Strings<'_>) -> Result<
         if let Some(calls) = doc.member(message, "tool_calls")? {
             super::array(doc, calls)?;
             for call in doc.children(calls)? {
-                history_call(doc, call)?;
+                if !super::request_search::call(doc, call)? {
+                    history_call(doc, call)?;
+                }
             }
         }
         let joins = match (previous, turn) {
@@ -197,7 +199,9 @@ pub(super) fn index_calls(doc: &Document, messages: usize, index: &mut Strings<'
         turn = Some(own);
         if let Some(calls) = doc.member(message, "tool_calls")? {
             for call in doc.children(calls)? {
-                if let Some(id) = doc.member(call, "id")? {
+                if !super::request_search::call(doc, call)?
+                    && let Some(id) = doc.member(call, "id")?
+                {
                     index.push(doc, id, own.start, call)?;
                 }
             }

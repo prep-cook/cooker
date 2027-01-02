@@ -316,25 +316,12 @@ impl State {
         if self.choices[slot].finished {
             return Err(Error::Schema);
         }
-        if let Some(content) = doc.member(candidate, "content")? {
-            if let Some(role) = doc.member(content, "role")?
-                && !doc.string_is(role, "model")?
-            {
-                return Err(Error::Schema);
-            }
-            if let Some(parts) = doc.member(content, "parts")? {
-                super::super::array(doc, parts)?;
-                for part in doc.children(parts)? {
-                    self.part(owner, doc, part, slot)?;
-                }
-            }
-        }
+        self.content(owner, doc, candidate, slot)?;
         let scope = Scope {
             choice_index: Some(index),
             ..Scope::default()
         };
         for (field, kind) in [
-            ("groundingMetadata", Kind::Grounding),
             ("citationMetadata", Kind::Annotation),
             ("safetyRatings", Kind::Annotation),
             ("urlContextMetadata", Kind::UrlContext),
@@ -375,6 +362,37 @@ impl State {
             self.finish(owner, doc, candidate, finish, slot)?;
         }
         Ok(false)
+    }
+    fn content(&mut self, owner: &mut Writer, doc: &Document, candidate: usize, slot: usize) -> Result<()> {
+        let mut grounding = doc.member(candidate, "groundingMetadata")?;
+        if let Some(content) = doc.member(candidate, "content")? {
+            if let Some(role) = doc.member(content, "role")?
+                && !doc.string_is(role, "model")?
+            {
+                return Err(Error::Schema);
+            }
+            if let Some(parts) = doc.member(content, "parts")? {
+                super::super::array(doc, parts)?;
+                for part in doc.children(parts)? {
+                    // A signed text closes its block immediately. Other clients need the
+                    // citations before that close, rather than after the whole candidate.
+                    let last = self.foreign && grounding.is_some() && doc.node(part)?.next.is_none();
+                    self.part(owner, doc, part, slot, if last { grounding.take() } else { None })?;
+                }
+            }
+        }
+        if let Some(metadata) = grounding {
+            self.grounding(owner, doc, metadata, slot)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn grounding(&mut self, owner: &mut Writer, doc: &Document, metadata: usize, slot: usize) -> Result<()> {
+        let scope = Scope {
+            choice_index: Some(self.choices[slot].index),
+            ..Scope::default()
+        };
+        self.named(owner, doc, metadata, Kind::Grounding, scope, "groundingMetadata")
     }
     /// Publishes the finish chunk: the Chat reason, the exact native reason and the native
     /// `finishMessage`, which belongs to the finish rather than to the candidate's extras.

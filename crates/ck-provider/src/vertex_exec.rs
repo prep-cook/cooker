@@ -235,7 +235,7 @@ impl VertexExecutor {
         };
         let ingress = GeminiIngress::new(streams.response, attempt.identity, operation, mode, MAX_LINE as u64)
             .map_err(encoding)?
-            .with_tools(ClientTools::of(doc).map_err(encoding)?);
+            .with_tools(ClientTools::of(doc).map_err(encoding)?, call.foreign());
         let native_imagen = imagen
             && crate::boundary::is(
                 doc,

@@ -98,7 +98,7 @@ impl Execute for AiStudioExecutor {
             .ingress
             .for_anthropic_client(anthropic)
             .preserve_candidate_index_presence()
-            .with_tools(tools);
+            .with_tools(tools, call.foreign());
         Ok(upstream)
     }
 

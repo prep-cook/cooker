@@ -198,7 +198,7 @@ impl Steps {
 pub(super) fn input(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     let messages = doc.required(doc.root(), "messages")?;
-    let fill_missing = ctx.fill_missing_call_signatures && matches!(ctx.src, Source::Chat | Source::Anthropic);
+    let fill_missing = ctx.gemini_upstream && matches!(ctx.src, Source::Chat | Source::Anthropic);
     let mut steps = Steps {
         first: true,
         open: false,
@@ -381,6 +381,9 @@ fn content_part(
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = ctx.doc;
+    if ctx.gemini_upstream && ctx.src == Source::Anthropic && crate::codec::gemini::request_search::result(doc, part)? {
+        return Ok(());
+    }
     match part_kind(doc, part)? {
         Part::Text => {
             let text = doc.required(part, "text")?;

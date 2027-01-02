@@ -1,5 +1,10 @@
-//! Hosted search calls and citations from Messages.
+//! Hosted search calls and citations from other protocols.
 use super::*;
+use ck_provider::codec::{
+    gemini::grounding::{Grounding, Offsets},
+    identity::answer_id,
+    media::local_id,
+};
 
 pub(in crate::responses) fn start(doc: &Document, node: usize, x: usize) -> Result<bool> {
     Ok(is(doc, node, "kind", "server")?
@@ -56,9 +61,86 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let id = ids::scoped_id(doc, at.x, "tool_call_id", self.id, "ws_")?;
         let (item, index) = item::call_item(doc, at, id, self.pending)?;
         initialize(doc, item)?;
+        self.search_progress(owner, (item, index), output)
+    }
+
+    fn search_progress(
+        &mut self,
+        owner: &mut Writer,
+        (item, index): (usize, u64),
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
         self.emit_item(owner, (item, index), "response.output_item.added", output)?;
         self.progress(owner, (item, index), "response.web_search_call.in_progress", output)?;
         self.progress(owner, (item, index), "response.web_search_call.searching", output)
+    }
+
+    pub(super) fn grounding(
+        &mut self,
+        owner: &mut Writer,
+        incoming: &Document,
+        x: usize,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let Some(web) = Grounding::read(owner, incoming, x)? else {
+            return self.unsupported(owner, output);
+        };
+        self.created(owner, output)?;
+        self.strings.complete(owner, &mut self.document)?;
+        self.grounded_text(owner, &web, output)?;
+        let doc = &mut self.document;
+        let list = doc.required(doc.root(), "output")?;
+        let index = doc.children(list)?.count() as u64;
+        let id = answer_id("ws_", self.id, local_id(b'w', index)?)?;
+        let item = doc.add(None, Value::Object)?;
+        doc.append(list, item)?;
+        doc.set_id(item, "id", id)?;
+        doc.set(item, "type", Value::Text("web_search_call"))?;
+        doc.set(item, "status", Value::Text("in_progress"))?;
+        let action = doc.absorb(web.action(owner)?)?;
+        doc.rename(action, "action")?;
+        doc.append(item, action)?;
+        self.search_progress(owner, (item, index), output)?;
+        self.search_end(owner, (item, index), false, output)
+    }
+
+    fn grounded_text(
+        &mut self,
+        owner: &mut Writer,
+        web: &Grounding<'_>,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        if web.citations.is_empty() {
+            return Ok(());
+        }
+        // Consecutive answer fragments share one output text part, even across SSE events.
+        let doc = &self.document;
+        let mut last = None;
+        for (index, item) in doc.children(doc.required(doc.root(), "output")?)?.enumerate() {
+            if let Some(content) = doc.member(item, "content")? {
+                for (block, part) in doc.children(content)?.enumerate() {
+                    if is(doc, part, "type", "output_text")?
+                        && let Some(text) = doc.member(part, "text")?
+                    {
+                        last = Some(((item, index as u64), block as u64, part, text));
+                    }
+                }
+            }
+        }
+        let Some((item, block, part, text)) = last else {
+            return Ok(());
+        };
+        let mut offsets = Offsets::default();
+        offsets.count(owner, doc, text)?;
+        let list = doc.required(part, "annotations")?;
+        let start = doc.children(list)?.count();
+        for (i, citation) in web.citations.iter().enumerate() {
+            let annotation = super::super::mapped(owner, |e| web.annotation(citation, &offsets, false, e))?;
+            let value = self.document.absorb(annotation)?;
+            self.document.append(list, value)?;
+            self.publish_annotation(owner, item, (block, start + i, value), output)?;
+        }
+        Ok(())
     }
 
     pub(super) fn search_event(
@@ -180,7 +262,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return doc.bind_origin(value, annotations, None);
         }
         let position = doc.children(annotations)?.count() - 1;
-        self.publish_annotation(owner, at, (block, position, value), output)
+        self.publish_annotation(owner, (at.item, at.index), (block, position, value), output)
     }
 
     /// A streamed citation can precede its text. The whole text block is the cited span.
@@ -214,7 +296,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 if carrier == Some("web_citation") {
                     doc.set(value, "end_index", Value::Unsigned(length))?;
                 }
-                self.publish_annotation(owner, at, (block, position, value), output)?;
+                self.publish_annotation(owner, (at.item, at.index), (block, position, value), output)?;
             }
             position += 1;
         }
@@ -224,13 +306,13 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     fn publish_annotation(
         &mut self,
         owner: &mut Writer,
-        at: At,
+        (item, index): (usize, u64),
         (block, position, value): (u64, usize, usize),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let doc = &self.document;
         let payload = encode::scratch(owner, |e| {
-            item_fields(doc, at.item, at.index, e)?;
+            item_fields(doc, item, index, e)?;
             e.bytes(b",\"content_index\":")?;
             e.unsigned(block)?;
             e.bytes(b",\"annotation_index\":")?;

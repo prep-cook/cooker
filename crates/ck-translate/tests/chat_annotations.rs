@@ -170,8 +170,8 @@ fn claude_web_citations_arrive_and_document_citations_are_left_out() {
     }
 }
 
-/// A page without a block reference covers the text so far. Safety ratings, prompt
-/// feedback and grounding have no Chat form.
+/// A citation without a block reference covers the text so far. Grounding supports
+/// specify their own spans, and a page without support adds no citation.
 #[test]
 fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
     let ratings = json!([{"category":"HARM_CATEGORY_HARASSMENT","probability":"NEGLIGIBLE"}]);
@@ -183,7 +183,8 @@ fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
                 {"startIndex":0,"endIndex":5,"uri":"https://e.example/a","title":"A"},
                 {"startIndex":0,"endIndex":5,"license":"mit"}
             ]},
-            "groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://e.example/g","title":"g"}}]},
+            "groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://e.example/g","title":"g"}}, {"web":{"uri":"https://e.example/unused"}}],
+                "groundingSupports":[{"segment":{"startIndex":3,"endIndex":5,"text":"é"},"groundingChunkIndices":[0]}]},
             "safetyRatings":ratings,
             "finishReason":"STOP"
         },{
@@ -206,6 +207,7 @@ fn gemini_cited_pages_arrive_and_other_metadata_is_left_out() {
                 assert_eq!(
                     json!(annotations),
                     json!([
+                        {"type":"url_citation","url_citation":{"start_index":3,"end_index":4,"url":"https://e.example/g","title":"g"}},
                         {"type":"url_citation","url_citation":{"start_index":0,"end_index":4,"url":"https://e.example/a","title":"A"}},
                         {"type":"url_citation","url_citation":{"start_index":0,"end_index":2,"url":"https://e.example/b","title":"B"}}
                     ])

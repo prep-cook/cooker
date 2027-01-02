@@ -24,7 +24,7 @@ const SSE: &str = concat!(
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Client {
+pub(super) enum Client {
     Chat,
     Responses,
     Gemini,
@@ -56,7 +56,7 @@ impl Client {
         body
     }
 
-    async fn post(self, addr: SocketAddr, model: &str, stream: bool, extra: &Value) -> (u16, String) {
+    pub(super) async fn post(self, addr: SocketAddr, model: &str, stream: bool, extra: &Value) -> (u16, String) {
         self.post_body(addr, model, stream, &self.body(model, stream, extra))
             .await
     }

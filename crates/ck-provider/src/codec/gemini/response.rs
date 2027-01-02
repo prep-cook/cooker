@@ -97,6 +97,7 @@ struct State {
     next_item: u64,
     blocked: bool,
     anthropic_client: bool,
+    foreign: bool,
     preserve_candidate_index_presence: bool,
     native_imagen: Option<Imagen>,
     /// The client's tools behind the function names sent.
@@ -202,6 +203,7 @@ impl Ingress {
                 next_item: 0,
                 blocked: false,
                 anthropic_client: false,
+                foreign: false,
                 preserve_candidate_index_presence: false,
                 native_imagen: None,
                 tools: ClientTools::default(),
@@ -229,7 +231,8 @@ impl Ingress {
     }
 
     /// Turns calls of the functions that stand for `tools` back into the client's calls.
-    pub(crate) fn with_tools(mut self, tools: ClientTools) -> Self {
+    pub(crate) fn with_tools(mut self, tools: ClientTools, foreign: bool) -> Self {
+        self.state.foreign = foreign;
         self.state.tools = tools;
         self
     }

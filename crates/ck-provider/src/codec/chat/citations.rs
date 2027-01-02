@@ -1,5 +1,6 @@
 //! Web citations of another protocol as Chat `url_citation` annotations.
 use super::*;
+use crate::codec::gemini::grounding::{Grounding, Offsets};
 use std::ops::Range;
 
 type Part = (LocalId, u64);
@@ -12,7 +13,7 @@ struct Citations {
 /// Chat joins text blocks, but citations refer to the characters of one block.
 pub(super) struct TextParts {
     ranges: Table<(Part, Range<u64>)>,
-    lengths: Table<(u64, u64)>,
+    lengths: Table<(u64, u64, Offsets)>,
     messages: bool,
     pending: Table<(Part, Table<Citations>)>,
 }
@@ -35,7 +36,7 @@ impl TextParts {
         Ok(())
     }
 
-    pub(super) fn count(&mut self, doc: &Document, x: usize) -> Result<()> {
+    pub(super) fn count(&mut self, owner: &mut Writer, doc: &Document, x: usize) -> Result<()> {
         let scoped = if self.messages {
             true
         } else {
@@ -56,17 +57,21 @@ impl TextParts {
             return Ok(());
         };
         let index = doc.unsigned(doc.required(choice, "index")?)?;
-        let slot = match self.lengths.iter().position(|&(i, _)| i == index) {
+        let slot = match self.lengths.iter().position(|&(i, ..)| i == index) {
             Some(slot) => slot,
-            None => self.lengths.push((index, 0))?,
+            None => self.lengths.push((index, 0, Offsets::default()))?,
         };
-        let length = &mut self.lengths[slot].1;
+        let (_, length, offsets) = &mut self.lengths[slot];
+        if !scoped {
+            *length = offsets.count(owner, doc, content)?;
+            return Ok(());
+        }
         let start = *length;
         let mut chars = doc.chars(content)?;
         while chars.next_scalar()?.is_some() {
             *length += 1;
         }
-        if scoped && let Some(key) = part(doc, x)? {
+        if let Some(key) = part(doc, x)? {
             if let Some((_, range)) = self.ranges.iter_mut().rev().find(|(id, _)| *id == key) {
                 range.end = *length;
             } else {
@@ -84,7 +89,7 @@ impl TextParts {
         0..self
             .lengths
             .iter()
-            .find(|(i, _)| *i == choice)
+            .find(|(i, ..)| *i == choice)
             .map_or(0, |entry| entry.1)
     }
 }
@@ -150,12 +155,7 @@ impl Reduction {
         citations: &[Citations],
     ) -> Result<Document> {
         let span = self.parts.span(choice, key);
-        mapped_document(owner, |e| {
-            e.bytes(b"{")?;
-            chunk_base(self.document.as_ref().ok_or(Error::Schema)?, e)?;
-            e.bytes(br#","choices":[{"index":"#)?;
-            e.unsigned(choice)?;
-            e.bytes(br#","delta":{"annotations":["#)?;
+        self.annotations(owner, choice, |e| {
             let mut first = true;
             for Citations { doc, pages } in citations {
                 for &(citation, url) in pages.iter() {
@@ -166,6 +166,46 @@ impl Reduction {
                     write_citation(doc, citation, url, &span, e)?;
                 }
             }
+            Ok(())
+        })
+    }
+
+    pub(super) fn project_grounding(&self, owner: &mut Writer, doc: &Document, x: usize) -> Result<Option<Document>> {
+        let Some(web) = Grounding::read(owner, doc, x)? else {
+            return Ok(None);
+        };
+        let choice = doc.unsigned(doc.required(x, "choice_index")?)?;
+        let Some((_, _, offsets)) = self.parts.lengths.iter().find(|(i, ..)| *i == choice) else {
+            return Ok(None);
+        };
+        if web.citations.is_empty() {
+            return Ok(None);
+        }
+        self.annotations(owner, choice, |e| {
+            for (i, citation) in web.citations.iter().enumerate() {
+                if i != 0 {
+                    e.bytes(b",")?;
+                }
+                web.annotation(citation, offsets, true, e)?;
+            }
+            Ok(())
+        })
+        .map(Some)
+    }
+
+    fn annotations(
+        &self,
+        owner: &mut Writer,
+        choice: u64,
+        write: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
+    ) -> Result<Document> {
+        mapped_document(owner, |e| {
+            e.bytes(b"{")?;
+            chunk_base(self.document.as_ref().ok_or(Error::Schema)?, e)?;
+            e.bytes(br#","choices":[{"index":"#)?;
+            e.unsigned(choice)?;
+            e.bytes(br#","delta":{"annotations":["#)?;
+            write(e)?;
             e.bytes(br#"]},"finish_reason":null}]}"#)
         })
     }
