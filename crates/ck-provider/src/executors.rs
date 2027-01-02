@@ -148,6 +148,7 @@ impl Executors {
         owner: &mut ck_stream::Writer,
         request: &mut crate::codec::OwnedRequest,
         credential: &crate::credential::Credential,
+        model: &str,
     ) -> crate::codec::Result<bool> {
         use crate::responses_compaction::request::{self as compaction, Route};
 
@@ -169,6 +170,8 @@ impl Executors {
                     native_items: !openai_compat::deepseek_host(self.claude.base_url_for(credential)),
                 }
             }
+            "claude" if claude::ClaudeExecutor::supports_compaction(model) => Route::Claude,
+            "claude" => Route::Summary { native_items: true },
             // There is no preflight signal for relay compaction. Only a known unsupported host
             // bypasses the native request.
             provider

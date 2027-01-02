@@ -2,6 +2,11 @@ use super::*;
 use crate::codec::{RequestFence, RequestView};
 
 impl ClaudeExecutor {
+    // The catalog has no compaction flag. Only releases before 4.6 need a summary instead.
+    pub(crate) fn supports_compaction(model: &str) -> bool {
+        version(crate::thinking::split_suffix(model).0.trim()).is_none_or(|v| v >= (4, 6))
+    }
+
     pub(crate) fn refence<'a>(
         &self,
         attempt: &Attempt<'_>,
@@ -84,7 +89,8 @@ fn apply(policy: &mut AnthropicCapability, model: &str, resolved: Option<&crate:
 }
 
 fn version(model: &str) -> Option<(u16, u16)> {
-    let mut parts = model.strip_prefix("claude-")?.split('-');
+    // A name can end in a variant, as in `claude-sonnet-4-6[1m]`.
+    let mut parts = model.split('[').next()?.strip_prefix("claude-")?.split('-');
     let first = parts.next()?;
     if let Ok(major) = first.parse() {
         return Some((major, parts.next().and_then(|n| n.parse().ok()).unwrap_or(0)));
@@ -96,4 +102,25 @@ fn version(model: &str) -> Option<(u16, u16)> {
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
     Some((major, minor))
+}
+
+#[test]
+fn native_compaction_starts_at_4_6() {
+    for model in [
+        "claude-3-7-sonnet-20250219",
+        "claude-opus-4-20250514",
+        "claude-opus-4-5-20251101",
+        "claude-haiku-4-5",
+    ] {
+        assert!(!ClaudeExecutor::supports_compaction(model), "{model}");
+    }
+    for model in [
+        "claude-sonnet-4-6(high)",
+        "claude-sonnet-4-6[1m]",
+        "claude-opus-5",
+        "claude-haiku-5-5",
+        "claude-opus-6",
+    ] {
+        assert!(ClaudeExecutor::supports_compaction(model), "{model}");
+    }
 }

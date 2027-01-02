@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "relays/claude.rs"]
+mod claude;
+
 const COMPACT: &str = "/v1/responses/compact";
 const COUNT: &str = "/v1/responses/input_tokens";
 const ALIAS: &str = "summary-test";
@@ -166,6 +169,23 @@ fn check_summary(result: Value, object: &str) -> Value {
     item.clone()
 }
 
+fn check_stream(body: &str) -> Value {
+    let frames = events(body);
+    assert_eq!(
+        frames.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        [
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.output_item.done",
+            "response.completed"
+        ]
+    );
+    let item = check_summary(frames[4]["response"].clone(), "response");
+    assert_eq!(frames[3]["item"], item);
+    item
+}
+
 #[tokio::test]
 async fn triggers_and_compact_return_one_sealed_item_with_usage() {
     for route in SUMMARY_ROUTES {
@@ -183,19 +203,7 @@ async fn triggers_and_compact_return_one_sealed_item_with_usage() {
             let (status, body) = post(&rt, path, request).await;
             assert_eq!(status, StatusCode::OK, "{path}: {body}");
             if stream {
-                let frames = events(&body);
-                assert_eq!(
-                    frames.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(),
-                    [
-                        "response.created",
-                        "response.in_progress",
-                        "response.output_item.added",
-                        "response.output_item.done",
-                        "response.completed"
-                    ]
-                );
-                let item = check_summary(frames[4]["response"].clone(), "response");
-                assert_eq!(frames[3]["item"], item);
+                check_stream(&body);
             } else {
                 check_summary(serde_json::from_str(&body).unwrap(), "response.compaction");
             }

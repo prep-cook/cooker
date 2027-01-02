@@ -330,11 +330,17 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     /// Appends one compact output item. An Anthropic compaction block becomes a native
     /// `compaction` item whose `encrypted_content` carries the block unchanged (Settled 71),
     /// so the client can send it back; any other protocol's opaque item is refused.
-    pub(super) fn compact(&mut self, owner: &mut Writer, node: usize) -> Result<()> {
+    pub(super) fn compact(
+        &mut self,
+        owner: &mut Writer,
+        node: usize,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
         let doc = &mut self.document;
         let output_node = doc.required(doc.root(), "output")?;
         let mut item = doc.required(node, "item")?;
-        if is(doc, item, "type", "opaque")? {
+        let opaque = is(doc, item, "type", "opaque")?;
+        if opaque {
             let block = doc.required(item, "value")?;
             if !is(doc, item, "protocol", "anthropic")? || !is(doc, block, "type", "compaction")? {
                 return Err(Error::Unsupported);
@@ -361,6 +367,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             }
         }
         doc.append(output_node, item)?;
+        // The upstream returns its only block whole, even for a streamed trigger.
+        if opaque && self.mode == BodyMode::Streaming {
+            self.emit_item(owner, (item, 0), "response.output_item.added", output)?;
+            self.emit_item(owner, (item, 0), "response.output_item.done", output)?;
+        }
         Ok(())
     }
 }

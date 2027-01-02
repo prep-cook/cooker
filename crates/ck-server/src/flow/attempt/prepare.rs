@@ -93,7 +93,7 @@ impl Run<'_> {
         if self.call.protocol.format() == Format::OpenAIResponse {
             rewritten = rt
                 .executors
-                .prepare_compaction(&mut self.upload.0.allocator(), &mut owned, credential)
+                .prepare_compaction(&mut self.upload.0.allocator(), &mut owned, credential, upstream)
                 .map_err(|error| match error {
                     codec::Error::Storage(_) => Unsent::Stop(codec_stop(error)),
                     _ => Unsent::Skip(skip(&error)),
