@@ -64,9 +64,12 @@ pub(super) fn qualify(builtins: Vec<Spec>, answer: &ProbedModels, excluded: &[St
         });
         if answer.available.contains(&m.id) || row.is_some_and(|m| !excluded_id(excluded, &m.id)) {
             let mut m = m.clone();
-            if let Some(row) = row.filter(|_| gemini) {
-                m.supported_generation_methods
-                    .clone_from(&row.supported_generation_methods);
+            if let Some(row) = row {
+                take_limits(&mut m, row, gemini);
+                if gemini {
+                    m.supported_generation_methods
+                        .clone_from(&row.supported_generation_methods);
+                }
             }
             models.push(m);
         }
@@ -99,6 +102,26 @@ pub(super) fn qualify(builtins: Vec<Spec>, answer: &ProbedModels, excluded: &[St
         models.extend(aliases);
     }
     apply_excluded(models, excluded)
+}
+
+/// The provider's own limits win over the built-in ones. Google's answer fills the native pair,
+/// which its own list shows; the built-in rows have only the general pair.
+fn take_limits(model: &mut Spec, row: &Spec, gemini: bool) {
+    let (input, output) = if gemini {
+        (row.input_token_limit, row.output_token_limit)
+    } else {
+        (row.context_length, row.max_completion_tokens)
+    };
+    if input > 0 {
+        model.context_length = input;
+    }
+    if output > 0 {
+        model.max_completion_tokens = output;
+    }
+    if gemini {
+        model.input_token_limit = input;
+        model.output_token_limit = output;
+    }
 }
 
 fn family(id: &str) -> Option<&str> {
@@ -150,6 +173,51 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gemini-flash-latest");
         assert_eq!(models[0].supported_generation_methods, ["generateContent"]);
+    }
+
+    #[test]
+    fn the_providers_own_limits_win_over_the_built_in_ones() {
+        let model = |id: &str, limits: [i64; 4]| Spec {
+            id: id.into(),
+            context_length: limits[0],
+            max_completion_tokens: limits[1],
+            input_token_limit: limits[2],
+            output_token_limit: limits[3],
+            ..Default::default()
+        };
+        let limits = |m: &Spec| {
+            [
+                m.context_length,
+                m.max_completion_tokens,
+                m.input_token_limit,
+                m.output_token_limit,
+            ]
+        };
+        let claude = ("claude", [1_000_000, 128_000, 0, 0]);
+        let gemini = ("gemini", [0, 0, 1_048_576, 32_768]);
+        let silent = ("claude", [0; 4]);
+        for ((provider, row), built_in, want) in [
+            (claude, [200_000, 64_000, 0, 0], [1_000_000, 128_000, 0, 0]),
+            (
+                gemini,
+                [1_048_576, 65_536, 0, 0],
+                [1_048_576, 32_768, 1_048_576, 32_768],
+            ),
+            (silent, [200_000, 64_000, 0, 0], [200_000, 64_000, 0, 0]),
+            (claude, [0; 4], [1_000_000, 128_000, 0, 0]),
+        ] {
+            let answer = ProbedModels {
+                provider,
+                listed: vec![model("m", row)],
+                ..Default::default()
+            };
+            let models = qualify(vec![model("m", built_in)], &answer, &[]);
+            assert_eq!(
+                models.iter().map(limits).collect::<Vec<_>>(),
+                [want],
+                "{provider} {built_in:?}"
+            );
+        }
     }
 
     #[test]

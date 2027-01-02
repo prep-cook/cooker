@@ -220,6 +220,10 @@ async fn claude_pages_qualify_each_key_and_keep_dated_and_undated_names() {
     }
     assert!(registry.client_supports(&first.id, "claude-sonnet-4-6"));
     assert!(registry.client_supports(&first.id, "claude-sonnet-4-6-20260217"));
+    // The limits of the list win over the built-in ones.
+    let listed = registry.client_model(&second.id, "claude-sonnet-4-6").unwrap();
+    assert_eq!(listed.context_length, 1_000_000);
+    assert_eq!(listed.max_completion_tokens, 128_000);
     for id in [
         "claude-test",
         "claude-preview-20260101",
@@ -311,6 +315,7 @@ async fn gemini_pages_use_only_models_with_served_methods() {
             .iter()
             .any(|m| m == "createCachedContent")
     );
+    assert_eq!((flash.input_token_limit, flash.output_token_limit), (1_048_576, 65_536));
     let spec = registry.client_model(&creds[0].id, "gemini-9-pro").unwrap();
     assert_eq!(spec.input_token_limit, 123000);
     assert_eq!(spec.output_token_limit, 8000);
