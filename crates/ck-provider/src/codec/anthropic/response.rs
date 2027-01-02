@@ -57,6 +57,7 @@ struct State {
     tools: ClientTools,
     usage: Usage,
     message_started: bool,
+    truncated_search: bool,
     finished: bool,
     refusal: Option<event::Refusal>,
     terminal: bool,
@@ -102,6 +103,7 @@ impl Ingress {
                 tools: ClientTools::default(),
                 usage: Usage::default(),
                 message_started: false,
+                truncated_search: false,
                 finished: false,
                 refusal: None,
                 terminal: false,
@@ -392,22 +394,6 @@ impl State {
         self.terminal = true;
         Ok(())
     }
-    fn update_usage(&mut self, owner: &mut Writer, doc: &Document, parent: usize) -> Result<()> {
-        if let Some(usage) = doc.member(parent, "usage")? {
-            self.usage.update(owner, doc, usage)?;
-            self.emitter.emit(
-                owner,
-                Kind::Usage,
-                Scope::default(),
-                |e| {
-                    e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, false)
-                },
-                |_| Ok(()),
-            )?;
-        }
-        Ok(())
-    }
     fn finish_choice(&mut self, owner: &mut Writer, doc: &Document, parent: usize, origin: Origin<'_>) -> Result<()> {
         self.require_active()?;
         if self.blocks.iter().any(|b| b.open) {
@@ -415,17 +401,24 @@ impl State {
         }
         let reason = doc.required(parent, "stop_reason")?;
         string(doc, reason)?;
-        let mapped =
-            if doc.string_is(reason, "max_tokens")? || doc.string_is(reason, "model_context_window_exceeded")? {
-                "length"
-            } else if doc.string_is(reason, "tool_use")? {
-                "tool_calls"
-            } else if doc.string_is(reason, "refusal")? {
-                self.refusal = event::Refusal::read(doc, parent)?;
-                "content_filter"
-            } else {
-                "stop"
-            };
+        let capped = doc.string_is(reason, "max_tokens")? || doc.string_is(reason, "model_context_window_exceeded")?;
+        if self.truncated_search {
+            if !capped {
+                return Err(Error::Truncated);
+            }
+            self.truncated_search = false;
+            self.publish_usage(owner, false)?;
+        }
+        let mapped = if capped {
+            "length"
+        } else if doc.string_is(reason, "tool_use")? {
+            "tool_calls"
+        } else if doc.string_is(reason, "refusal")? {
+            self.refusal = event::Refusal::read(doc, parent)?;
+            "content_filter"
+        } else {
+            "stop"
+        };
         self.emitter.emit(
             owner,
             Kind::ItemEnd,

@@ -239,7 +239,13 @@ impl Egress {
             ..
         } = &mut self.blocks[index];
         strings.complete(owner, body)?;
-        if let Some(fragments) = body.remove(body.root(), "partial_json")? {
+        // The streamed deltas are already on the wire. A cut search keeps the empty input
+        // in a buffered answer rather than pretending the fragments make a query.
+        if let Some(fragments) = body.remove(body.root(), "partial_json")?
+            && !(is(&doc, root, "status", "incomplete")?
+                && is(body, body.root(), "type", "server_tool_use")?
+                && is(body, body.root(), "name", "web_search")?)
+        {
             let raw = encode::scratch(owner, |e| {
                 for fragment in body.children(fragments)? {
                     let mut chars = body.chars(fragment)?;

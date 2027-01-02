@@ -482,19 +482,27 @@ impl State {
         }
         let block = &mut self.blocks[position];
         if let Some((source, parser)) = &mut block.arguments {
-            if block.fragments {
-                parser.finish(source)?;
-                // Native tool input is an object, as request validation also requires.
-                if !matches!(parser.pending_node(source, 0)?.kind, json::Kind::Object) {
-                    return Err(Error::Schema);
+            let truncated = if block.fragments {
+                match parser.finish(source) {
+                    Ok(()) if matches!(parser.pending_node(source, 0)?.kind, json::Kind::Object) => false,
+                    Ok(()) => return Err(Error::Schema),
+                    // The stop reason arrives after the block closes. Only a token limit can
+                    // confirm that this last search was cut short.
+                    Err(Error::Truncated) if block.web_search => true,
+                    Err(error) => return Err(error),
                 }
-            }
+            } else {
+                false
+            };
+            self.truncated_search |= truncated;
             self.emitter.emit(
                 owner,
                 Kind::ToolEnd,
                 block.scope,
                 |e| {
-                    e.bytes(if block.fragments && block.input.is_none() {
+                    e.bytes(if truncated {
+                        b",\"status\":\"incomplete\",\"valid_json\":false"
+                    } else if block.fragments && block.input.is_none() {
                         b",\"status\":\"completed\",\"valid_json\":true"
                     } else {
                         b",\"status\":\"completed\""
@@ -502,7 +510,8 @@ impl State {
                 },
                 |e| {
                     // Reuse the parsed arguments so clients need not join and parse the deltas again.
-                    if block.web_search
+                    if !truncated
+                        && block.web_search
                         && block.fragments
                         && let Some(query) = parser.member(source, 0, "query")?
                         && let node = parser.pending_node(source, query)?

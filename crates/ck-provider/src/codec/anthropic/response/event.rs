@@ -26,6 +26,9 @@ impl State {
         if let Some(name) = event.name(source)? {
             names_type(&doc, kind, source, name)?;
         }
+        if self.truncated_search && !doc.string_is(kind, "message_delta")? && !doc.string_is(kind, "ping")? {
+            return Err(Error::Truncated);
+        }
         if doc.string_is(kind, "error")? {
             return self.upstream_error(owner, &doc);
         }
@@ -244,13 +247,17 @@ impl State {
         )?;
         Ok(())
     }
-    pub(super) fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
-        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
-            self.finish_unstated(owner)?;
+    pub(super) fn update_usage(&mut self, owner: &mut Writer, doc: &Document, parent: usize) -> Result<()> {
+        if let Some(usage) = doc.member(parent, "usage")? {
+            self.usage.update(owner, doc, usage)?;
+            // Hold usage reported after the invalid input until the stop reason confirms a cut.
+            if !self.truncated_search {
+                self.publish_usage(owner, false)?;
+            }
         }
-        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
-            return Err(Error::Truncated);
-        }
+        Ok(())
+    }
+    pub(super) fn publish_usage(&mut self, owner: &mut Writer, final_snapshot: bool) -> Result<()> {
         if self.usage.seen() {
             self.emitter.emit(
                 owner,
@@ -258,11 +265,21 @@ impl State {
                 Scope::default(),
                 |e| {
                     e.bytes(b",\"usage\":")?;
-                    self.usage.write(e, true)
+                    self.usage.write(e, final_snapshot)
                 },
                 |_| Ok(()),
             )?;
         }
+        Ok(())
+    }
+    pub(super) fn done(&mut self, owner: &mut Writer, origin: Origin<'_>) -> Result<()> {
+        if origin.is_some() && self.message_started && !self.finished && self.operation == Operation::Generate {
+            self.finish_unstated(owner)?;
+        }
+        if self.base.is_none() || !self.finished || self.blocks.iter().any(|b| b.open) {
+            return Err(Error::Truncated);
+        }
+        self.publish_usage(owner, true)?;
         self.emitter.emit(
             owner,
             Kind::Done,

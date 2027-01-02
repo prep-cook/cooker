@@ -527,3 +527,6 @@ async fn claude_continues_after_a_foreign_search() {
     assert!(parts[2].get("citations").is_none());
     server.abort();
 }
+
+#[path = "claude_cut_search.rs"]
+mod claude_cut_search;

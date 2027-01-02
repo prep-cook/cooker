@@ -106,12 +106,15 @@ impl Reduction {
                 return self.chunk(event, x, Some(arguments));
             }
             Kind::ToolEnd => {
+                // A query cut off by the output limit is no JSON; without its input the search is not replayed.
+                let cut = is(event, event.root(), "status", "incomplete")?;
                 if let Some(query) = event.member(x, "web_search_query")? {
                     let adopted = doc.adopt_record(event)?;
                     let query = doc.copy_adopted(event, query, adopted, Some(Name::Static("query")))?;
                     doc.append(doc.required(search.public, "action")?, query)?;
                 }
                 if let Some(call) = search.call
+                    && !cut
                     && doc.node(search.arguments)?.first.is_some()
                 {
                     let lease = arguments(stored, doc, search.arguments)?;
