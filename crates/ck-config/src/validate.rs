@@ -5,17 +5,19 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde_yaml_ng::Value;
 use url::{Host, Url};
 
 use super::go_url;
 use super::schema::ValidationPath;
 
+const RELAY_POINTER: &str = "/oauth/providers/codex/live-media-relay";
+
 /// Runs the media relay check on the canonical v8 document.
 pub(super) fn go_custom(doc: &Value) -> Result<()> {
-    let at = |path: &[&str]| path.iter().try_fold(doc, |node, part| node.get(*part));
-    live_media_relay(at(&["oauth", "providers", "codex", "live-media-relay"]))
+    let section = RELAY_POINTER[1..].split('/').try_fold(doc, |node, key| node.get(key));
+    live_media_relay(section)
 }
 
 /// `management.allowed-hosts`: each entry is a host name or address with an optional port, as a
@@ -41,10 +43,10 @@ pub(super) fn requests_proxy(requests: Option<&Value>) -> Result<()> {
     if usable_proxy(&text(requests, "proxy-url", "")) {
         return Ok(());
     }
-    let error = anyhow::anyhow!(
-        "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host"
-    );
-    Err(ValidationPath::at(error, "/requests/proxy-url".to_owned()))
+    Err(ValidationPath::message(
+        "/requests/proxy-url",
+        "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host",
+    ))
 }
 
 /// `management.passkey-origin`: empty, or an origin on which browsers offer passkeys, written as
@@ -68,8 +70,10 @@ pub(super) fn passkey_origin(management: Option<&Value>) -> Result<()> {
              http://localhost:8317: in lower case, without a path, a slash at the end or the scheme's default port"
         }
     };
-    let error = anyhow::anyhow!("management.passkey-origin {problem}");
-    Err(ValidationPath::at(error, "/management/passkey-origin".to_owned()))
+    Err(ValidationPath::message(
+        "/management/passkey-origin",
+        format!("management.passkey-origin {problem}"),
+    ))
 }
 
 fn host_and_port(text: &str) -> bool {
@@ -102,13 +106,11 @@ pub fn catalog_sources(section: Option<&Value>) -> Result<()> {
         }
         let url = go_url::parse(&source);
         if !url.is_some_and(|u| matches!(u.scheme.as_str(), "http" | "https") && !u.hostname().is_empty()) {
-            if name == "prices" {
-                return Err(crate::ValidationPath::at(
-                    anyhow::anyhow!("models.prices must be off, an http(s) URL or an absolute local path"),
-                    "/models/prices".to_owned(),
-                ));
-            }
-            bail!("models.{name} must be an http(s) URL or an absolute local path");
+            let off = if name == "prices" { "off, " } else { "" };
+            return Err(ValidationPath::message(
+                format!("/models/{name}"),
+                format!("models.{name} must be {off}an http(s) URL or an absolute local path"),
+            ));
         }
     }
     Ok(())
@@ -193,19 +195,19 @@ fn text(section: Option<&Value>, key: &str, default: &str) -> String {
     }
 }
 
-/// Checks Go makes while decoding: the Codex Live media relay's UDP ports are Go
-/// `uint16` fields, so decoding rejects out-of-range values whether or not the relay is
-/// enabled, and `Config.UnmarshalYAML` validates the model catalog sources.
+/// The relay's UDP ports must fit in `u16` even when the relay is disabled.
+/// Other relay settings only matter when the relay is enabled.
 pub(super) fn decoded(doc: &Value) -> Result<()> {
     catalog_sources(doc.get("models"))?;
     super::model_catalog::check(doc)?;
     super::metadata::check(doc)?;
-    let section = ["oauth", "providers", "codex", "live-media-relay"]
-        .iter()
-        .try_fold(doc, |node, part| node.get(*part));
+    let section = RELAY_POINTER[1..].split('/').try_fold(doc, |node, key| node.get(key));
     for key in ["udp-port-min", "udp-port-max"] {
         if !(0..=65_535).contains(&int(section, key, 0)) {
-            bail!("codex.live-media-relay.{key} must be between 0 and 65535");
+            return Err(ValidationPath::message(
+                format!("{RELAY_POINTER}/{key}"),
+                format!("codex.live-media-relay.{key} must be between 0 and 65535"),
+            ));
         }
     }
     Ok(())
@@ -213,59 +215,72 @@ pub(super) fn decoded(doc: &Value) -> Result<()> {
 
 /// `CodexLiveMediaRelayConfig.Validate`; only an enabled relay is checked.
 fn live_media_relay(section: Option<&Value>) -> Result<()> {
-    if !section
-        .and_then(|s| s.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if section.and_then(|s| s.get("enabled")).and_then(Value::as_bool) != Some(true) {
         return Ok(());
     }
     let max_sessions = int(section, "max-sessions", 0);
     if max_sessions < 0 {
-        bail!("codex.live-media-relay.max-sessions must not be negative");
+        return Err(ValidationPath::message(
+            format!("{RELAY_POINTER}/max-sessions"),
+            "codex.live-media-relay.max-sessions must not be negative",
+        ));
     }
     let public_ip = text(section, "public-ip", "");
     let public_ip = public_ip.trim();
     if !public_ip.is_empty() && public_ip.parse::<std::net::IpAddr>().is_err() {
-        bail!("codex.live-media-relay.public-ip is invalid");
+        return Err(ValidationPath::message(
+            format!("{RELAY_POINTER}/public-ip"),
+            "codex.live-media-relay.public-ip is invalid",
+        ));
     }
     let (min, max) = (int(section, "udp-port-min", 0), int(section, "udp-port-max", 0));
-    if (min == 0) != (max == 0) {
-        bail!("codex.live-media-relay UDP port minimum and maximum must both be set");
-    }
-    if min > max {
-        bail!("codex.live-media-relay.udp-port-min must not exceed udp-port-max");
+    let port_error = if (min == 0) != (max == 0) {
+        Some("codex.live-media-relay UDP port minimum and maximum must both be set")
+    } else if min > max {
+        Some("codex.live-media-relay.udp-port-min must not exceed udp-port-max")
+    } else {
+        None
+    };
+    if let Some(message) = port_error {
+        return Err(ValidationPath::message(
+            format!("{RELAY_POINTER}/udp-port-min"),
+            message,
+        ));
     }
     if min != 0 {
         let sessions = if max_sessions > 0 { max_sessions } else { 32 };
         // Go int arithmetic wraps.
         let required = sessions.wrapping_mul(2);
         if max - min + 1 < required {
-            bail!("codex.live-media-relay UDP range requires at least {required} ports for {sessions} sessions");
+            return Err(ValidationPath::message(
+                format!("{RELAY_POINTER}/udp-port-min"),
+                format!("codex.live-media-relay UDP range requires at least {required} ports for {sessions} sessions"),
+            ));
         }
     }
-    let servers = section
-        .and_then(|s| s.get("ice-servers"))
-        .and_then(Value::as_sequence)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for (i, server) in servers.iter().enumerate() {
+    let servers = section.and_then(|s| s.get("ice-servers")).and_then(Value::as_sequence);
+    for (i, server) in servers.into_iter().flatten().enumerate() {
         let urls = server
             .get("urls")
             .and_then(Value::as_sequence)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or(&[][..], Vec::as_slice);
         if urls.is_empty() {
-            bail!("codex.live-media-relay.ice-servers[{i}].urls is required");
+            return Err(ValidationPath::message(
+                format!("{RELAY_POINTER}/ice-servers/{i}/urls"),
+                format!("codex.live-media-relay.ice-servers[{i}].urls is required"),
+            ));
         }
-        for raw in urls {
+        for (j, raw) in urls.iter().enumerate() {
             let parsed = go_url::parse(super::go_string(raw).trim()).filter(|u| !u.scheme.is_empty());
-            let Some(parsed) = parsed else {
-                bail!("codex.live-media-relay.ice-servers[{i}] contains an invalid URL");
+            let problem = match parsed {
+                None => "contains an invalid URL",
+                Some(url) if matches!(url.scheme.as_str(), "stun" | "stuns" | "turn" | "turns") => continue,
+                Some(_) => "uses an unsupported scheme",
             };
-            if !matches!(parsed.scheme.as_str(), "stun" | "stuns" | "turn" | "turns") {
-                bail!("codex.live-media-relay.ice-servers[{i}] uses an unsupported scheme");
-            }
+            return Err(ValidationPath::message(
+                format!("{RELAY_POINTER}/ice-servers/{i}/urls/{j}"),
+                format!("codex.live-media-relay.ice-servers[{i}] {problem}"),
+            ));
         }
     }
     Ok(())
@@ -309,12 +324,9 @@ pub(super) fn codex_bootstrap_timeout(upstream: Option<&Value>) -> Result<()> {
     if stream_bootstrap_timeout(&text(codex, "stream-bootstrap-timeout", "")).is_some() {
         return Ok(());
     }
-    let error = anyhow::anyhow!(
-        "upstream.codex.stream-bootstrap-timeout must be a duration such as 10s, a number of seconds or off"
-    );
-    Err(ValidationPath::at(
-        error,
-        "/upstream/codex/stream-bootstrap-timeout".to_owned(),
+    Err(ValidationPath::message(
+        "/upstream/codex/stream-bootstrap-timeout",
+        "upstream.codex.stream-bootstrap-timeout must be a duration such as 10s, a number of seconds or off",
     ))
 }
 

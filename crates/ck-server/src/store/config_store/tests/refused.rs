@@ -126,8 +126,8 @@ fn a_multi_resource_write_reports_the_whole_config_error() {
         (
             json!([balancer("smart")]),
             "load-balancers[0].name \"smart\" conflicts with model-routers[0].name",
-            None,
-            None,
+            Some("setting/load-balancers"),
+            Some("/0/name"),
         ),
     ] {
         let ops = [

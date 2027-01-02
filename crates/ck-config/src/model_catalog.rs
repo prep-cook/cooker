@@ -12,7 +12,7 @@
 
 use serde_yaml_ng::Value;
 
-use super::Config;
+use super::{Config, ValidationPath};
 
 /// Whether a rule leaves `default-max-tokens` alone, sets it or removes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,10 +104,16 @@ pub(super) fn check(doc: &Value) -> anyhow::Result<()> {
     let entries = doc.get("model-catalog").and_then(Value::as_sequence);
     for (i, entry) in entries.into_iter().flatten().enumerate() {
         if entry.get("match").and_then(Value::as_str).is_none_or(str::is_empty) {
-            anyhow::bail!("model-catalog[{i}].match must be a non-empty glob");
+            return Err(ValidationPath::message(
+                format!("/model-catalog/{i}/match"),
+                format!("model-catalog[{i}].match must be a non-empty glob"),
+            ));
         }
         if Rule::parse(entry).is_none() {
-            anyhow::bail!("model-catalog[{i}].overrides.default-max-tokens must be a positive integer or null");
+            return Err(ValidationPath::message(
+                format!("/model-catalog/{i}/overrides/default-max-tokens"),
+                format!("model-catalog[{i}].overrides.default-max-tokens must be a positive integer or null"),
+            ));
         }
     }
     Ok(())

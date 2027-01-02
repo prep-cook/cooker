@@ -327,14 +327,17 @@ fn compat_entries(root: &Mapping) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-fn reject_router_name(root: &Mapping, name: &str, at: &str) -> anyhow::Result<()> {
+fn reject_router_name(root: &Mapping, name: &str, at: &str, pointer: &str) -> anyhow::Result<()> {
     let routers = lookup(root, "model-routers").and_then(Value::as_sequence);
     for (i, router) in routers.into_iter().flatten().enumerate() {
         if router
             .get("name")
             .is_some_and(|other| eq_fold(go_string(other).trim(), name))
         {
-            bail!("{at}.name {name:?} conflicts with model-routers[{i}].name");
+            return Err(ValidationPath::message(
+                format!("{pointer}/name"),
+                format!("{at}.name {name:?} conflicts with model-routers[{i}].name"),
+            ));
         }
     }
     Ok(())
@@ -388,42 +391,59 @@ pub(crate) fn load_balancers(document: &Value) -> anyhow::Result<Vec<LoadBalance
     let items = match lookup(root, "load-balancers") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Sequence(items)) => items,
-        Some(_) => bail!("load-balancers must be a list"),
+        Some(_) => {
+            return Err(ValidationPath::message(
+                "/load-balancers",
+                "load-balancers must be a list",
+            ));
+        }
     };
     let entries = compat_entries(root);
     let mut out: Vec<LoadBalancer> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let at = format!("load-balancers[{i}]");
+        let pointer = format!("/load-balancers/{i}");
         let Value::Mapping(map) = item else {
-            bail!("{at} must be a mapping");
+            return Err(ValidationPath::message(pointer, format!("{at} must be a mapping")));
         };
         for key in map.keys() {
             let key = go_string(key);
             if key != "name" && key != "targets" {
-                bail!("{at}.{key} is not a load-balancer field (name, targets)");
+                return Err(ValidationPath::message(
+                    format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    format!("{at}.{key} is not a load-balancer field (name, targets)"),
+                ));
             }
         }
         let name = map.get("name").map(go_string).unwrap_or_default().trim().to_owned();
         if name.is_empty() || name.contains('/') || thinking(&name) {
-            bail!("{at}.name must be a model name without '/' or a thinking suffix");
-        }
-        if out.iter().any(|lb| eq_fold(&lb.name, &name)) {
-            return Err(ValidationPath::at(
-                anyhow::anyhow!("{at}.name {name:?} is used by another load-balancer"),
-                format!("/load-balancers/{i}/name"),
+            return Err(ValidationPath::message(
+                format!("{pointer}/name"),
+                format!("{at}.name must be a model name without '/' or a thinking suffix"),
             ));
         }
-        reject_router_name(root, &name, &at)?;
+        if out.iter().any(|lb| eq_fold(&lb.name, &name)) {
+            return Err(ValidationPath::message(
+                format!("{pointer}/name"),
+                format!("{at}.name {name:?} is used by another load-balancer"),
+            ));
+        }
+        reject_router_name(root, &name, &at, &pointer)?;
         let raw = match map.get("targets") {
             Some(Value::Sequence(t)) if !t.is_empty() => t,
-            _ => bail!("{at}.targets must be a non-empty list"),
+            _ => {
+                return Err(ValidationPath::message(
+                    format!("{pointer}/targets"),
+                    format!("{at}.targets must be a non-empty list"),
+                ));
+            }
         };
         let mut targets: Vec<Target> = Vec::new();
         for (j, t) in raw.iter().enumerate() {
             // The path keeps the fault on this setting: alone, without the providers, the
             // setting fails for another reason.
             let target = read_target(t, &at, j, &name, &entries, &targets)
-                .map_err(|error| ValidationPath::at(error, format!("/load-balancers/{i}/targets/{j}")))?;
+                .map_err(|error| ValidationPath::at(error, format!("{pointer}/targets/{j}")))?;
             targets.push(target);
         }
         out.push(LoadBalancer { name, targets });
