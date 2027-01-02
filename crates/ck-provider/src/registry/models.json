@@ -5606,7 +5606,13 @@
       "type": "xai",
       "display_name": "Grok STT",
       "name": "grok-stt",
-      "description": "Transcribes audio."
+      "description": "Transcribes audio.",
+      "supportedInputModalities": [
+        "audio"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ]
     },
     {
       "id": "grok-4.7",
