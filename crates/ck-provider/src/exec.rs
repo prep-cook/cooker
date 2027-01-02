@@ -331,6 +331,8 @@ pub enum FailureScope {
     Credential,
     /// This credential is out of quota, even if the upstream did not use HTTP 429.
     CredentialQuotaExhausted,
+    /// An upstream service failure that should route like a 503 without changing its reported status.
+    UpstreamUnavailable,
     /// Connection/transport lifecycle fault: may fail over, must not cool credentials.
     Transport,
     /// Upstream web protection refused the caller, not the credential.

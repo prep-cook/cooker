@@ -49,6 +49,7 @@ pub fn go_status(e: &ExecError) -> u16 {
     match e.scope {
         FailureScope::Transport => 0,
         FailureScope::CredentialQuotaExhausted => 429,
+        FailureScope::UpstreamUnavailable => 503,
         _ => e.status,
     }
 }
