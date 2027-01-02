@@ -55,7 +55,7 @@ impl<'a> Ctx<'a> {
         if !confirmed {
             body = body::prepare_content(body, self.first_party, translated, default_hour);
         }
-        let body = self.join_turns(body);
+        let (body, history_retry) = self.translated_history(req, self.join_turns(body));
         let (body, extra_betas) = self.seal(body, cch, confirmed)?;
         let fast = betas::uses_fast_mode(&body, &betas::requested("", &[]));
         let (headers, order) = self
@@ -76,7 +76,7 @@ impl<'a> Ctx<'a> {
             body,
             headers,
             order,
-            thinking_recovery,
+            thinking_recovery: thinking_recovery || history_retry,
             recovered: false,
             cch,
             reverse,
@@ -310,6 +310,20 @@ impl<'a> Ctx<'a> {
             return enable_prefix_drop(body, &self.base_model);
         }
         (body, false)
+    }
+
+    /// Translated clients cannot set binding policy. Check after payload rules so the
+    /// operator can. Relays may reject the beta, and a request that leaves the thinking mode
+    /// to the model cannot carry the policy: both only retry on a history error.
+    pub(super) fn translated_history(&self, req: &Input<'_>, body: String) -> (String, bool) {
+        if self.legacy_body() || self.bearer || req.client_format == Format::Claude || !body::unbound_thinking(&body) {
+            return (body, false);
+        }
+        if self.first_party && body::adaptive(&body) {
+            (body::with_prefix_drop(&body), false)
+        } else {
+            (body, true)
+        }
     }
 
     /// The CLI identity and the cloak's word obfuscation. Also says whether a rejected

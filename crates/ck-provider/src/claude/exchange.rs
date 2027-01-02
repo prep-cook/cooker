@@ -27,7 +27,13 @@ impl ClaudeExecutor {
         let prepared = &mut *prepared;
         let route = |hop: &url::Url| self.hop_route(ctx, &prepared.order, hop);
         for attempt in 0..=1 {
-            let recovery_headers = (attempt == 1).then(|| without_binding_beta(&prepared.headers));
+            let recovery_headers = (attempt == 1).then(|| {
+                if ctx.legacy_body() {
+                    without_binding_beta(&prepared.headers)
+                } else {
+                    prepared.headers.clone()
+                }
+            });
             let request_headers = recovery_headers.as_ref().unwrap_or(&prepared.headers);
             let headers = go_request_headers(request_headers);
             record_attempt(ctx, capture, &url, request_headers, &body);
@@ -59,7 +65,7 @@ impl ClaudeExecutor {
                         && history_rejection(&error)
                         && ctx.resend.is_none_or(|live| live()) =>
                 {
-                    if let Some(recovered) = recovered_body(&body, prepared.cch, replay) {
+                    if let Some(recovered) = recovered_body(ctx, &body, prepared.cch, replay) {
                         body = recovered;
                         continue;
                     }
@@ -181,7 +187,14 @@ fn record_attempt(ctx: &Ctx<'_>, capture: &CaptureSink, url: &str, headers: &[(S
 
 /// The body to send again after the upstream rejected the restored thinking history, when
 /// there is one to drop.
-fn recovered_body(body: &Bytes, cch: bool, replay: Option<&replay::Scope>) -> Option<Bytes> {
+fn recovered_body(ctx: &Ctx<'_>, body: &Bytes, cch: bool, replay: Option<&replay::Scope>) -> Option<Bytes> {
+    // A payload rule can replace a shaped request's policy. A translated request
+    // opts into retry only after the rules run and carries no binding policy.
+    if ctx.legacy_body()
+        && &*crate::json::get(body, "thinking.block_binding.prefix_mismatch_behavior").bytes() != b"drop_block"
+    {
+        return None;
+    }
     let recovered = drop_completed_thinking(body, cch)?;
     // The first rejection invalidated restored history even if this
     // recovery later fails or loses its transport.
