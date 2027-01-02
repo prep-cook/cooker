@@ -38,7 +38,7 @@ cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模�
 你需要 Linux 5.14 或更新版本，以及 Docker。下載映像檔：
 
 ```sh
-docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.15
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.16
 ```
 
 設定一個高強度的管理頁密碼，並用具名磁碟區保存資料，然後啟動：
@@ -48,7 +48,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  ghcr.io/prep-cook/cooker:0.1.0-alpha.15
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.16
 curl http://127.0.0.1:8317/healthz
 ```
 
