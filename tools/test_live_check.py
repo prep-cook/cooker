@@ -48,6 +48,7 @@ REPLAY = "Compute 173 * 239 + 5. Think before replying with just the number."
 NEXT = {"role": "user", "content": "Add 1 to the answer you just gave. Reply with the number only."}
 USAGE = {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}
 SECRET = {"type": "reasoning", "id": "rs_1", "status": "completed", "encrypted_content": TOKEN, "summary": []}
+CALCULATED = "41,000 - 1,000 = **40,000**"
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/"
        "6X8C2UAAAAASUVORK5CYII=")
 
@@ -282,8 +283,8 @@ class Fixture(ToolFixture, BaseHTTPRequestHandler):
                 blocks = [] if self.server.fault == "no-thinking" else [THINK]
                 if self.server.fault == "empty-opaque":
                     blocks = [{**THINK, "signature": ""}]
-                return self.send({"model": model, "usage": USAGE, "content": [*blocks, msg("40000")]})
-            self.check(turns[1:] == [{"role": "assistant", "content": [THINK, msg("40000")]}, NEXT])
+                return self.send({"model": model, "usage": USAGE, "content": [*blocks, msg(CALCULATED)]})
+            self.check(turns[1:] == [{"role": "assistant", "content": [THINK, msg(CALCULATED)]}, NEXT])
             if self.server.fault == "messages-replay-refused":
                 return self.refuse("invalid_request", "Replay thinking refused")
             return self.send({"model": model, "usage": USAGE, "content": [msg("40002" if self.server.fault == "wrong-replay" else "40001")]})
@@ -501,7 +502,7 @@ class LiveCheck(ToolCases, unittest.TestCase):
 
     def test_opaque_reasoning_is_required_for_reasoning_families(self):
         required = ["gpt-10", "o3", "grok-4.7", "claude-sonnet-4.6", GEMINI]
-        rows = [{"id": name} for name in [*required, "gpt-4o"]]
+        rows = [{"id": name} for name in [*required, "gpt-4o", "k3"]]
         run, report = self.run_probe("--only", "replay", "--parallel", "4", fault="empty-opaque", rows=rows)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertEqual(report["requests"], 1 + len(rows) * 2)
@@ -511,8 +512,8 @@ class LiveCheck(ToolCases, unittest.TestCase):
             self.assertEqual({(c["state"], c["detail"]) for c in row["checks"]}, {(expected, reason)}, row)
 
     def test_expected_count_and_vision_exceptions(self):
-        rows = ROWS + [{"id": name} for name in ("codex-auto-review", "grok-4.5", "grok-4.7", "muse-spark-1.3", "deepseek-flash")]
-        for check, fault, states in (("count", "no-count", {TEXT: "n/a", GEMINI: "n/a", "codex-auto-review": "n/a",
+        rows = ROWS + [{"id": name} for name in ("k3", "codex-auto-review", "grok-4.5", "grok-4.7", "muse-spark-1.3", "deepseek-flash")]
+        for check, fault, states in (("count", "no-count", {"k3": "n/a", TEXT: "n/a", GEMINI: "n/a", "codex-auto-review": "n/a",
                                                           "muse-spark-1.3": "n/a", "deepseek-flash": "n/a", "grok-4.7": "FAIL"}),
                 ("count", None, {"grok-4.7": "ok"}), ("vision", "wrong-color", {"grok-4.5": "n/a", "grok-4.7": "FAIL"})):
             with self.subTest(check=check, fault=fault):
