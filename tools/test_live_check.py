@@ -225,7 +225,7 @@ class Fixture(ToolFixture, BaseHTTPRequestHandler):
         if isinstance(content, list) and len(content) > 1 and content[1].get("type") == "compaction":
             self.check(len(content) == 3 and content[-1] == {"role": "user", "content": "Repeat the exact code word only."})
             code = content[1]["encrypted_content"].split(":")[1]
-            return self.send(response(model, "forgotten" if self.server.fault == "forgot" else code))
+            return self.send(response(model, "forgotten" if self.server.fault == "forgot" else f"`{code}`."))
         if body.get("include"):
             self.check(body["include"] == ["reasoning.encrypted_content"] and body["max_output_tokens"] == 6000)
             if model == TEXT:
